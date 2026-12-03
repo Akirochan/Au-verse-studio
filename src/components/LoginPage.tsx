@@ -15,6 +15,7 @@ import {
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   updateProfile,
 } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
@@ -22,7 +23,7 @@ import { BrandLogo } from './BrandLogo';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
 
-function mapAuthError(err: unknown): string {
+export function mapAuthError(err: unknown): string {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code: unknown }).code)
@@ -35,19 +36,25 @@ function mapAuthError(err: unknown): string {
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
-      return 'Incorrect email or password.';
+      return 'Incorrect email or password. If your account uses Gmail, click "Continue with Google" below or use "Forgot password?" to set a password.';
     case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Try signing in instead.';
+      return 'An account with this email already exists. Try signing in or click "Continue with Google" below.';
     case 'auth/weak-password':
       return 'Password must be at least 6 characters long.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment and try again.';
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in popup was closed before finishing.';
+      return 'Google sign-in popup was closed before finishing. Try again or use "Google Redirect Sign-In" below.';
     case 'auth/popup-blocked':
-      return 'Popup was blocked by your browser. Please allow popups for this site.';
+      return 'Popup was blocked by your browser. Use "Google Redirect Sign-In" below.';
+    case 'auth/account-exists-with-different-credential':
+      return 'This email is already linked to another sign-in method. Sign in with your original method or Google.';
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password). Use "Continue with Google" below or enable it in your Firebase project settings.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'your Vercel domain';
+      return `This domain (${host}) is not authorized for Google sign-in yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
     default:
       return err instanceof Error ? err.message : 'Unable to authenticate. Please try again.';
   }
@@ -55,8 +62,10 @@ function mapAuthError(err: unknown): string {
 
 export function LoginPage({
   onSuccessToast,
+  initialError,
 }: {
   onSuccessToast: (title: string, message?: string) => void;
+  initialError?: string;
 }) {
   const [mode, setMode] = useState<AuthMode>('signin');
   const [name, setName] = useState('');
@@ -64,19 +73,39 @@ export function LoginPage({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(initialError || '');
   const [infoMsg, setInfoMsg] = useState('');
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (preferRedirect = false) => {
     setErrorMsg('');
     setInfoMsg('');
     setSubmitting(true);
     try {
       await setPersistence(auth, browserLocalPersistence);
+      if (preferRedirect) {
+        await signInWithRedirect(auth, googleAuthProvider);
+        return;
+      }
       await signInWithPopup(auth, googleAuthProvider);
       onSuccessToast('Welcome back', 'Signed in with Google');
     } catch (err) {
-      setErrorMsg(mapAuthError(err));
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch (redirectErr) {
+          setErrorMsg(mapAuthError(redirectErr));
+        }
+      } else {
+        setErrorMsg(mapAuthError(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -375,32 +404,43 @@ export function LoginPage({
           </div>
 
           {/* Google OAuth Button */}
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleGoogleSignIn}
-            className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1424] hover:border-sky-400 text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors disabled:opacity-50"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-              />
-            </svg>
-            <span>Continue with Google</span>
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleGoogleSignIn(false)}
+              className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1424] hover:border-sky-400 text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors disabled:opacity-50"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+              <span>Continue with Google</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleGoogleSignIn(true)}
+              className="w-full py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-sky-500 transition-colors"
+            >
+              Popup not opening on mobile? Use Google Redirect Sign-In
+            </button>
+          </div>
 
           <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 pt-1">
             Secured by Firebase Authentication · Developer: arce

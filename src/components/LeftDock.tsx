@@ -5,6 +5,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  GripVertical,
   History,
   ImagePlus,
   Layers,
@@ -61,6 +62,12 @@ export function LeftDock({
     deleteAsset,
     createVersionSnapshot,
     restoreVersionSnapshot,
+    updateProjectMeta,
+    isLeftDockOpen,
+    setLeftDockOpen,
+    panX,
+    panY,
+    zoom,
     setPan,
     setStyleModalOpen,
     pushToast,
@@ -123,10 +130,37 @@ export function LeftDock({
     { id: 'versions', label: 'History', icon: <History className="w-4 h-4" /> },
   ];
 
+  if (!isLeftDockOpen) return null;
+
   return (
-    <aside className="w-80 border-r border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#0A101F]/90 backdrop-blur-xl flex flex-col shrink-0 min-h-0">
-      {/* Tab Strip */}
-      <div className="grid grid-cols-6 border-b border-slate-200 dark:border-white/10 p-1.5 gap-1">
+    <>
+      <div
+        onClick={() => setLeftDockOpen(false)}
+        className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] z-30 lg:hidden"
+      />
+      <aside className="fixed inset-y-14 left-0 w-[86vw] max-w-xs z-40 shadow-2xl lg:static lg:inset-auto lg:w-72 xl:w-80 lg:z-auto lg:shadow-none border-r border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0A101F]/95 lg:bg-white/85 lg:dark:bg-[#0A101F]/90 backdrop-blur-xl flex flex-col shrink-0 min-h-0">
+        {/* Compact Project Name Field & Mobile Close */}
+        <div className="px-3 py-2 border-b border-slate-200 dark:border-white/10 flex items-center gap-1.5">
+          <input
+            value={project.name}
+            onChange={(e) => updateProjectMeta(project.id, { name: e.target.value })}
+            placeholder="Project title..."
+            aria-label="Project title"
+            className="flex-1 min-w-0 text-xs font-bold font-display bg-slate-100/70 dark:bg-white/5 border border-transparent focus:border-sky-500 rounded-lg px-2.5 py-1.5 outline-none truncate"
+          />
+          <button
+            type="button"
+            onClick={() => setLeftDockOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 shrink-0"
+            title="Close tools drawer"
+            aria-label="Close tools drawer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Tab Strip */}
+        <div className="grid grid-cols-6 border-b border-slate-200 dark:border-white/10 p-1.5 gap-1">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -611,10 +645,26 @@ export function LeftDock({
                 filteredTemplates.map((tmpl) => (
                   <div
                     key={tmpl.skin}
-                    className="p-3 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-2"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(
+                        'application/auverse-template',
+                        JSON.stringify({
+                          category: tmpl.category,
+                          skin: tmpl.skin,
+                          name: tmpl.name,
+                        })
+                      );
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    className="p-3 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-2 cursor-grab active:cursor-grabbing hover:border-sky-400/50 transition-colors"
+                    title="Drag onto canvas or tap + Insert New"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">{tmpl.name}</span>
+                      <span className="text-xs font-semibold flex items-center gap-1.5 min-w-0">
+                        <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{tmpl.name}</span>
+                      </span>
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: tmpl.accent }}
@@ -625,7 +675,14 @@ export function LeftDock({
                     </p>
                     <div className="flex gap-1.5">
                       <button
-                        onClick={() => addPanel(tmpl.category, tmpl.skin)}
+                        onClick={() => {
+                          const targetX = Math.max(20, Math.round((-panX + 48) / zoom));
+                          const targetY = Math.max(20, Math.round((-panY + 48) / zoom));
+                          addPanel(tmpl.category, tmpl.skin, { x: targetX, y: targetY });
+                          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                            setLeftDockOpen(false);
+                          }
+                        }}
                         className="flex-1 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-[11px] font-semibold hover:bg-sky-400"
                       >
                         + Insert New
@@ -796,5 +853,6 @@ export function LeftDock({
         )}
       </div>
     </aside>
+    </>
   );
 }

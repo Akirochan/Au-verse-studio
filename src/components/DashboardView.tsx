@@ -192,6 +192,7 @@ export function DashboardView({
               onClick={() => {
                 setFilter(key);
                 setSelectedFolderId('');
+                if (key === 'explore') onRefreshPublished();
               }}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors border-b-2 ${
                 filter === key && !selectedFolderId
@@ -216,11 +217,11 @@ export function DashboardView({
           {isAdmin && (
             <button
               onClick={onOpenAdminPanel}
-              className="px-3 py-2 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 hover:bg-sky-500/20 whitespace-nowrap shrink-0"
+              className="px-2.5 sm:px-3 py-2 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 hover:bg-sky-500/20 whitespace-nowrap shrink-0"
               title="Open Admin Panel"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Admin</span>
+              <span>Admin</span>
             </button>
           )}
           <button
@@ -440,6 +441,7 @@ export function DashboardView({
                 onClick={() => {
                   setFilter(key);
                   setSelectedFolderId('');
+                  if (key === 'explore') onRefreshPublished();
                 }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap ${
                   filter === key

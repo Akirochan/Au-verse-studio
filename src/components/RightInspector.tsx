@@ -165,7 +165,7 @@ export function RightInspector({ project }: { project: Project }) {
 
   if (!panel) {
     return (
-      <aside className="w-88 border-l border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#0A101F]/90 backdrop-blur-xl p-6 flex flex-col shrink-0">
+      <aside className="fixed inset-x-0 bottom-10 h-[44vh] z-40 rounded-t-3xl border-t shadow-2xl lg:static lg:inset-auto lg:h-auto lg:w-80 xl:w-88 lg:rounded-none lg:border-t-0 lg:border-l lg:z-auto lg:shadow-none border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0A101F]/95 lg:bg-white/85 lg:dark:bg-[#0A101F]/90 backdrop-blur-xl p-6 flex flex-col shrink-0">
         <div className="flex justify-end">
           <button
             onClick={() => setRightInspectorOpen(false)}
@@ -225,7 +225,7 @@ export function RightInspector({ project }: { project: Project }) {
   };
 
   return (
-    <aside className="w-88 border-l border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#0A101F]/90 backdrop-blur-xl flex flex-col shrink-0 min-h-0">
+    <aside className="fixed inset-x-0 bottom-10 h-[54vh] z-40 rounded-t-3xl border-t shadow-2xl lg:static lg:inset-auto lg:h-auto lg:w-80 xl:w-88 lg:rounded-none lg:border-t-0 lg:border-l lg:z-auto lg:shadow-none border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0A101F]/95 lg:bg-white/85 lg:dark:bg-[#0A101F]/90 backdrop-blur-xl flex flex-col shrink-0 min-h-0">
       {/* Inspector Header & Tabs */}
       <div className="p-3 border-b border-slate-200 dark:border-white/10 space-y-2.5">
         <div className="flex items-center gap-1.5">

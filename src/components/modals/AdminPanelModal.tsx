@@ -91,7 +91,7 @@ export function AdminPanelModal({
     if (!isAdmin) return;
     setLoading(true);
     try {
-      const [tktList, userList, inviteList, pubList, projList, annList] = await Promise.all([
+      const results = await Promise.allSettled([
         listAllSupportTickets(),
         listAllUsersAdmin(),
         listAdminInvites(),
@@ -99,6 +99,13 @@ export function AdminPanelModal({
         listAllProjectsAdmin(),
         listAnnouncements(),
       ]);
+      const tktList = results[0].status === 'fulfilled' ? results[0].value : [];
+      const userList = results[1].status === 'fulfilled' ? results[1].value : [];
+      const inviteList = results[2].status === 'fulfilled' ? results[2].value : [];
+      const pubList = results[3].status === 'fulfilled' ? results[3].value : [];
+      const projList = results[4].status === 'fulfilled' ? results[4].value : [];
+      const annList = results[5].status === 'fulfilled' ? results[5].value : [];
+
       setTickets(tktList);
       setUsers(userList);
       setInvites(inviteList);
@@ -114,12 +121,19 @@ export function AdminPanelModal({
       }
       setReplyDrafts(nextReplies);
       setStatusDrafts(nextStatuses);
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Admin load failed',
-        message: err instanceof Error ? err.message : undefined,
-      });
+
+      const firstError = results.find((r) => r.status === 'rejected');
+      if (firstError && firstError.status === 'rejected') {
+        const msg =
+          firstError.reason instanceof Error
+            ? firstError.reason.message
+            : String(firstError.reason);
+        pushToast({
+          type: 'warning',
+          title: 'Some admin sections could not load',
+          message: msg.slice(0, 140),
+        });
+      }
     } finally {
       setLoading(false);
     }

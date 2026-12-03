@@ -5,16 +5,20 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   sendEmailVerification,
+  signInWithPopup,
+  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
 import { LogOut, MailCheck, RefreshCw } from 'lucide-react';
-import { auth } from './lib/firebase';
+import { auth, googleAuthProvider } from './lib/firebase';
 import {
   AnnouncementRecord,
   fetchCurrentUserRole,
+  isOwnerEmail,
   listAnnouncements,
   listPublishedAus,
   loadCloudProjects,
@@ -26,7 +30,7 @@ import {
 import { useStudioStore } from './store/useStudioStore';
 import { DashboardView } from './components/DashboardView';
 import { StudioWorkspace } from './components/StudioWorkspace';
-import { LoginPage } from './components/LoginPage';
+import { LoginPage, mapAuthError } from './components/LoginPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastStack } from './components/ToastStack';
 import { BrandLogo } from './components/BrandLogo';
@@ -52,31 +56,47 @@ export default function App() {
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authRedirectError, setAuthRedirectError] = useState('');
+  const [, setVerifyTick] = useState(0);
   const [userRole, setUserRole] = useState<UserRole>('user');
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [publishedAus, setPublishedAus] = useState<PublishedAuRecord[]>([]);
   const [readingAu, setReadingAu] = useState<PublishedAuRecord | null>(null);
   const [checkingVerify, setCheckingVerify] = useState(false);
 
-  const isAdmin = userRole === 'owner' || userRole === 'admin';
+  const effectiveEmail =
+    authUser?.email || authUser?.providerData?.find((p) => p?.email)?.email || null;
+  const effectiveRole: UserRole =
+    authUser?.emailVerified && isOwnerEmail(effectiveEmail) ? 'owner' : userRole;
+  const isAdmin = effectiveRole === 'owner' || effectiveRole === 'admin';
 
   const hydrateVerifiedUser = useCallback(
     async (user: User) => {
+      const userEmail =
+        user.email || user.providerData?.find((p) => p?.email)?.email || null;
+      if (isOwnerEmail(userEmail)) {
+        setUserRole('owner');
+      }
       try {
         setSaveStatus('syncing');
         await syncUserProfileToCloud({
           uid: user.uid,
           displayName: user.displayName,
-          email: user.email,
+          email: userEmail,
           photoURL: user.photoURL,
+        }).catch((err) => {
+          console.error('User profile sync error:', err);
         });
+
         const [role, cloudProjects, annList, pubList] = await Promise.all([
-          fetchCurrentUserRole(user.uid, user.email),
-          loadCloudProjects(user.uid),
+          fetchCurrentUserRole(user.uid, userEmail).catch(
+            () => (isOwnerEmail(userEmail) ? 'owner' : 'user') as UserRole
+          ),
+          loadCloudProjects(user.uid).catch(() => []),
           listAnnouncements().catch(() => [] as AnnouncementRecord[]),
           listPublishedAus().catch(() => [] as PublishedAuRecord[]),
         ]);
-        setUserRole(role);
+        setUserRole(isOwnerEmail(userEmail) ? 'owner' : role);
         mergeCloudProjects(cloudProjects);
         setAnnouncements(annList);
         setPublishedAus(pubList);
@@ -91,6 +111,11 @@ export default function App() {
 
   useEffect(() => {
     hydrateFromStorage();
+    getRedirectResult(auth).catch((err) => {
+      if (err) {
+        setAuthRedirectError(mapAuthError(err));
+      }
+    });
     const unsub = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
       setAuthLoading(false);
@@ -135,6 +160,7 @@ export default function App() {
   const handleSignOut = async () => {
     try {
       await signOut(auth);
+      useStudioStore.getState().setViewMode('dashboard');
       setUserRole('user');
       setAdminModalOpen(false);
       setSupportModalOpen(false);
@@ -184,7 +210,8 @@ export default function App() {
       await auth.currentUser.reload();
       await auth.currentUser.getIdToken(true);
       const refreshed = auth.currentUser;
-      setAuthUser({ ...refreshed } as User);
+      setAuthUser(refreshed);
+      setVerifyTick((t) => t + 1);
       if (refreshed.emailVerified) {
         pushToast({ type: 'success', title: 'Email verified', message: 'Loading your studio...' });
         await hydrateVerifiedUser(refreshed);
@@ -217,6 +244,30 @@ export default function App() {
         title: 'Unable to send email right now',
         message: err instanceof Error ? err.message : undefined,
       });
+    }
+  };
+
+  const handleVerifyWithGoogle = async () => {
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+      pushToast({ type: 'success', title: 'Signed in with Google' });
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        await signInWithRedirect(auth, googleAuthProvider);
+      } else {
+        pushToast({
+          type: 'error',
+          title: 'Google sign-in failed',
+          message: mapAuthError(err),
+        });
+      }
     }
   };
 
@@ -268,6 +319,7 @@ export default function App() {
         </div>
       ) : !authUser ? (
         <LoginPage
+          initialError={authRedirectError}
           onSuccessToast={(title, message) =>
             pushToast({ type: 'success', title, message })
           }
@@ -286,7 +338,7 @@ export default function App() {
                 <span className="font-semibold text-slate-900 dark:text-white">
                   {authUser.email}
                 </span>
-                . Click the link in your email, then press refresh below to unlock your cloud workspace.
+                . Check Spam/Junk if you don&apos;t see it, click the link, then press refresh below. Or sign in with Google below for instant verification.
               </p>
             </div>
             <div className="space-y-2.5">
@@ -299,6 +351,12 @@ export default function App() {
                 {checkingVerify ? 'Checking...' : 'I Verified — Enter Studio'}
               </button>
               <button
+                onClick={handleVerifyWithGoogle}
+                className="w-full py-2.5 px-4 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/20"
+              >
+                Continue with Google (Instant Verify)
+              </button>
+              <button
                 onClick={handleResendVerification}
                 className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400"
               >
@@ -309,7 +367,7 @@ export default function App() {
                 className="w-full py-2 text-xs text-slate-500 hover:text-rose-400 flex items-center justify-center gap-1.5"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                Sign Out
+                Sign Out / Switch Account
               </button>
             </div>
             <div className="pt-2 border-t border-slate-200 dark:border-white/10 text-center text-[11px] text-slate-400">
@@ -320,7 +378,7 @@ export default function App() {
       ) : viewMode === 'dashboard' ? (
         <DashboardView
           authUser={authUser}
-          userRole={userRole}
+          userRole={effectiveRole}
           isAdmin={isAdmin}
           latestAnnouncement={announcements[0] || null}
           publishedAus={publishedAus}
@@ -334,7 +392,7 @@ export default function App() {
       ) : (
         <StudioWorkspace
           authUser={authUser}
-          userRole={userRole}
+          userRole={effectiveRole}
           isAdmin={isAdmin}
           onSyncNow={handleSyncNow}
           onSignOut={handleSignOut}
@@ -352,21 +410,21 @@ export default function App() {
           />
           <AdminPanelModal
             authUser={authUser}
-            userRole={userRole}
+            userRole={effectiveRole}
             isAdmin={isAdmin}
             onAnnouncementChanged={reloadAnnouncements}
             onPublishedChanged={reloadPublishedAus}
           />
           <PublishAuModal
             authUser={authUser}
-            userRole={userRole}
+            userRole={effectiveRole}
             onPublished={reloadPublishedAus}
           />
           <OnlineAuReaderModal
             au={readingAu}
             onClose={() => setReadingAu(null)}
             authUser={authUser}
-            userRole={userRole}
+            userRole={effectiveRole}
             isAdmin={isAdmin}
             onDeleted={(id) =>
               setPublishedAus((prev) => prev.filter((item) => item.id !== id))

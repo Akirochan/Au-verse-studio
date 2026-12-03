@@ -65,6 +65,7 @@ interface StudioState {
   isSearchModalOpen: boolean;
   isPreviewModalOpen: boolean;
   isCanvaModalOpen: boolean;
+  isLeftDockOpen: boolean;
   isRightInspectorOpen: boolean;
   isAdminModalOpen: boolean;
   isSupportModalOpen: boolean;
@@ -87,6 +88,7 @@ interface StudioState {
   setSearchModalOpen: (open: boolean) => void;
   setPreviewModalOpen: (open: boolean) => void;
   setCanvaModalOpen: (open: boolean) => void;
+  setLeftDockOpen: (open: boolean) => void;
   setRightInspectorOpen: (open: boolean) => void;
   setAdminModalOpen: (open: boolean) => void;
   setSupportModalOpen: (open: boolean) => void;
@@ -116,7 +118,7 @@ interface StudioState {
 
   // Panels
   selectPanel: (panelId: string, multi?: boolean) => void;
-  addPanel: (category?: PanelCategory, skin?: string) => string;
+  addPanel: (category?: PanelCategory, skin?: string, coords?: { x: number; y: number }) => string;
   updatePanel: (panelId: string, patch: Partial<Panel>, recordHistory?: boolean) => void;
   updatePanelPayload: (panelId: string, patch: Partial<PanelPayload>, recordHistory?: boolean) => void;
   updatePanelStyle: (panelId: string, patch: Partial<PanelStyleSettings>, recordHistory?: boolean) => void;
@@ -147,7 +149,25 @@ function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function persistLocal(state: Pick<StudioState, 'projects' | 'folders' | 'assets' | 'uiTheme'>) {
+function isDesktopViewport(): boolean {
+  return typeof window === 'undefined' ? true : window.innerWidth >= 1024;
+}
+
+function persistLocal(
+  state: Pick<
+    StudioState,
+    | 'projects'
+    | 'folders'
+    | 'assets'
+    | 'uiTheme'
+    | 'viewMode'
+    | 'activeProjectId'
+    | 'selectedPanelIds'
+    | 'editorLayout'
+    | 'leftTab'
+    | 'rightTab'
+  >
+) {
   try {
     localStorage.setItem(
       STORAGE_KEY,
@@ -156,6 +176,12 @@ function persistLocal(state: Pick<StudioState, 'projects' | 'folders' | 'assets'
         folders: state.folders,
         assets: state.assets,
         uiTheme: state.uiTheme,
+        viewMode: state.viewMode,
+        activeProjectId: state.activeProjectId,
+        selectedPanelIds: state.selectedPanelIds,
+        editorLayout: state.editorLayout,
+        leftTab: state.leftTab,
+        rightTab: state.rightTab,
       })
     );
   } catch {
@@ -194,7 +220,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isSearchModalOpen: false,
   isPreviewModalOpen: false,
   isCanvaModalOpen: false,
-  isRightInspectorOpen: true,
+  isLeftDockOpen: isDesktopViewport(),
+  isRightInspectorOpen: isDesktopViewport(),
   isAdminModalOpen: false,
   isSupportModalOpen: false,
   isPublishModalOpen: false,
@@ -212,10 +239,26 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     });
   },
 
-  setViewMode: (viewMode) => set({ viewMode }),
-  setEditorLayout: (editorLayout) => set({ editorLayout }),
-  setLeftTab: (leftTab) => set({ leftTab }),
-  setRightTab: (rightTab) => set({ rightTab }),
+  setViewMode: (viewMode) =>
+    set((s) => {
+      persistLocal({ ...s, viewMode });
+      return { viewMode };
+    }),
+  setEditorLayout: (editorLayout) =>
+    set((s) => {
+      persistLocal({ ...s, editorLayout });
+      return { editorLayout };
+    }),
+  setLeftTab: (leftTab) =>
+    set((s) => {
+      persistLocal({ ...s, leftTab });
+      return { leftTab };
+    }),
+  setRightTab: (rightTab) =>
+    set((s) => {
+      persistLocal({ ...s, rightTab });
+      return { rightTab };
+    }),
   setUserUid: (userUid) => set({ userUid }),
   setSaveStatus: (saveStatus) => set({ saveStatus }),
 
@@ -225,13 +268,37 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.projects) && parsed.projects.length > 0) {
-        const firstProj = parsed.projects[0];
+        const savedProj =
+          parsed.projects.find((p: Project) => p.id === parsed.activeProjectId) ||
+          parsed.projects[0];
+        const savedPanels: Panel[] = Array.isArray(savedProj.panels) ? savedProj.panels : [];
+        const validSelected = Array.isArray(parsed.selectedPanelIds)
+          ? parsed.selectedPanelIds.filter((id: string) => savedPanels.some((p) => p.id === id))
+          : [];
+        const resolvedSelected =
+          validSelected.length > 0
+            ? validSelected
+            : savedPanels[0]?.id
+              ? [savedPanels[0].id]
+              : [];
+
         set({
           projects: parsed.projects,
           folders: Array.isArray(parsed.folders) ? parsed.folders : SEED_FOLDERS,
           assets: Array.isArray(parsed.assets) ? parsed.assets : SEED_ASSETS,
-          activeProjectId: firstProj.id,
-          selectedPanelIds: firstProj.panels?.[0]?.id ? [firstProj.panels[0].id] : [],
+          activeProjectId: savedProj.id,
+          selectedPanelIds: resolvedSelected,
+          viewMode: parsed.viewMode === 'editor' ? 'editor' : 'dashboard',
+          editorLayout: parsed.editorLayout === 'storyboard' ? 'storyboard' : 'canvas',
+          leftTab:
+            parsed.leftTab &&
+            ['panels', 'cast', 'templates', 'assets', 'ai', 'versions'].includes(parsed.leftTab)
+              ? parsed.leftTab
+              : 'panels',
+          rightTab:
+            parsed.rightTab && ['content', 'style', 'layout'].includes(parsed.rightTab)
+              ? parsed.rightTab
+              : 'content',
           uiTheme: parsed.uiTheme === 'light' ? 'light' : 'dark',
         });
         if (parsed.uiTheme === 'light') {
@@ -253,8 +320,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         byId.set(cp.id, cp);
       }
       const merged = Array.from(byId.values());
-      persistLocal({ ...s, projects: merged });
-      return { projects: merged };
+      const activeProj = merged.find((p) => p.id === s.activeProjectId) || merged[0];
+      const nextActiveId = activeProj ? activeProj.id : s.activeProjectId;
+      const nextSelected =
+        s.selectedPanelIds.length > 0
+          ? s.selectedPanelIds
+          : activeProj?.panels?.[0]?.id
+            ? [activeProj.panels[0].id]
+            : [];
+      persistLocal({
+        ...s,
+        projects: merged,
+        activeProjectId: nextActiveId,
+        selectedPanelIds: nextSelected,
+      });
+      return {
+        projects: merged,
+        activeProjectId: nextActiveId,
+        selectedPanelIds: nextSelected,
+      };
     });
   },
 
@@ -263,6 +347,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setSearchModalOpen: (isSearchModalOpen) => set({ isSearchModalOpen }),
   setPreviewModalOpen: (isPreviewModalOpen) => set({ isPreviewModalOpen }),
   setCanvaModalOpen: (isCanvaModalOpen) => set({ isCanvaModalOpen }),
+  setLeftDockOpen: (isLeftDockOpen) => set({ isLeftDockOpen }),
   setRightInspectorOpen: (isRightInspectorOpen) => set({ isRightInspectorOpen }),
   setAdminModalOpen: (isAdminModalOpen) => set({ isAdminModalOpen }),
   setSupportModalOpen: (isSupportModalOpen) => set({ isSupportModalOpen }),
@@ -286,12 +371,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openProject: (projectId) => {
     const proj = get().projects.find((p) => p.id === projectId);
     if (!proj) return;
-    set({
-      activeProjectId: projectId,
-      selectedPanelIds: proj.panels[0]?.id ? [proj.panels[0].id] : [],
-      past: [],
-      future: [],
-      viewMode: 'editor',
+    const nextSelected = proj.panels[0]?.id ? [proj.panels[0].id] : [];
+    set((s) => {
+      persistLocal({
+        ...s,
+        activeProjectId: projectId,
+        selectedPanelIds: nextSelected,
+        viewMode: 'editor',
+      });
+      return {
+        activeProjectId: projectId,
+        selectedPanelIds: nextSelected,
+        past: [],
+        future: [],
+        viewMode: 'editor',
+      };
     });
   },
 
@@ -391,11 +485,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     set((s) => {
       const projects = [newProj, ...s.projects];
-      persistLocal({ ...s, projects });
+      const nextSelected = [firstPanel.id];
+      persistLocal({
+        ...s,
+        projects,
+        activeProjectId: id,
+        selectedPanelIds: nextSelected,
+        viewMode: 'editor',
+      });
       return {
         projects,
         activeProjectId: id,
-        selectedPanelIds: [firstPanel.id],
+        selectedPanelIds: nextSelected,
         past: [],
         future: [],
         viewMode: 'editor',
@@ -439,11 +540,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const projects = s.projects.filter((p) => p.id !== projectId);
       const nextActive =
         s.activeProjectId === projectId ? projects[0]?.id ?? '' : s.activeProjectId;
-      persistLocal({ ...s, projects });
+      const nextViewMode = projects.length === 0 ? 'dashboard' : s.viewMode;
+      persistLocal({ ...s, projects, activeProjectId: nextActive, viewMode: nextViewMode });
       return {
         projects,
         activeProjectId: nextActive,
-        viewMode: projects.length === 0 ? 'dashboard' : s.viewMode,
+        viewMode: nextViewMode,
       };
     });
     get().pushToast({ type: 'info', title: 'Project removed' });
@@ -461,7 +563,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     };
     set((s) => {
       const projects = [imported, ...s.projects];
-      persistLocal({ ...s, projects });
+      persistLocal({ ...s, projects, activeProjectId: newId, viewMode: 'editor' });
       return { projects, activeProjectId: newId, viewMode: 'editor' };
     });
     get().pushToast({ type: 'success', title: 'Project imported', message: imported.name });
@@ -517,7 +619,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     });
   },
 
-  addPanel: (category = 'chat', skin = 'imessage') => {
+  addPanel: (category = 'chat', skin = 'imessage', coords) => {
     const s = get();
     const proj = s.projects.find((p) => p.id === s.activeProjectId);
     if (!proj) return '';
@@ -528,6 +630,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const row = Math.floor(idx / 3);
     const charA = proj.characters[0]?.id || 'char_1';
     const charB = proj.characters[1]?.id || charA;
+    const posX = coords ? Math.round(coords.x) : 60 + col * 440;
+    const posY = coords ? Math.round(coords.y) : 60 + row * 580;
 
     const newPanel: Panel = {
       id: uid('panel'),
@@ -536,8 +640,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       category: tmpl.category || category,
       skin: tmpl.skin,
       order: idx,
-      x: 60 + col * 440,
-      y: 60 + row * 580,
+      x: posX,
+      y: posY,
       width: tmpl.defaultWidth,
       locked: false,
       hidden: false,
@@ -559,10 +663,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ? { ...p, panels: [...p.panels, newPanel], updatedAt: now }
           : p
       );
-      persistLocal({ ...state, projects });
+      const nextSelected = [newPanel.id];
+      persistLocal({ ...state, projects, selectedPanelIds: nextSelected });
       return {
         projects,
-        selectedPanelIds: [newPanel.id],
+        selectedPanelIds: nextSelected,
         past: [...state.past.slice(-24), snapshot],
         future: [],
         lastSavedAt: now,

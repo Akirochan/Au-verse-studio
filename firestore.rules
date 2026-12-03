@@ -28,7 +28,7 @@ service cloud.firestore {
     }
 
     function isOwnerAccount() {
-      return isSignedIn() && request.auth.token.email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com'];
+      return isSignedIn() && request.auth.token.email is string && request.auth.token.email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com'];
     }
 
     function isAdmin() {
