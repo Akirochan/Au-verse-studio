@@ -1,642 +1,586 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   CheckCircle2,
-  Columns2,
-  ExternalLink,
   EyeOff,
-  FileWarning,
+  Flag,
   Lock,
-  MessageSquare,
-  Search,
-  Send,
-  X,
+  MessageSquarePlus,
+  Scale,
+  ShieldAlert,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
-import { PublishedAuRecord } from '../../lib/firestoreSync';
 import {
-  addReportStaffNote,
-  issueUserWarning,
-  listAllReportsStaff,
-  listReportStaffNotes,
+  addReportNote,
+  createUserNotification,
+  issueBan,
+  issueWarning,
+  listReportNotes,
   moderatePublishedAu,
-  updateReportStaff,
+  reviewAppealAdmin,
+  revokeBan,
+  updateReportAdmin,
+  writeAuditLog,
 } from '../../lib/moderationSync';
+import { useStudioStore } from '../../store/useStudioStore';
 import {
+  AppealStatus,
   ModerationReportRecord,
   REPORT_CATEGORIES,
+  ReportInternalNote,
   ReportPriority,
-  ReportStaffNoteRecord,
   ReportStatus,
   sanitizeSafeHttpUrl,
-  UserRole,
 } from '../../types/moderation';
-import { useStudioStore } from '../../store/useStudioStore';
+import { AdminWorkspaceContext } from './adminTypes';
 
-export function AdminReportsTab({
-  authUser,
-  actorRole,
-  reports,
-  publishedAus,
-  onReportsUpdated,
-  onPublishedUpdated,
-}: {
-  authUser: { uid: string; displayName: string | null; email: string | null };
-  actorRole: UserRole;
-  reports: ModerationReportRecord[];
-  publishedAus: PublishedAuRecord[];
-  onReportsUpdated: (r: ModerationReportRecord[]) => void;
-  onPublishedUpdated: () => void;
-}) {
+export function AdminReportsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const { pushToast } = useStudioStore();
-  const [priorityFilter, setPriorityFilter] = useState('all');
-  const [categoryFilter, setCategoryFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [reporterQuery, setReporterQuery] = useState('');
-  const [reportedQuery, setReportedQuery] = useState('');
-  const [dateWindow, setDateWindow] = useState('all');
+  const [subView, setSubView] = useState<'reports' | 'appeals'>('reports');
+  const [statusFilter, setStatusFilter] = useState<'all' | ReportStatus>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
 
-  const [selectedReport, setSelectedReport] = useState<ModerationReportRecord | null>(null);
-  const [staffNotes, setStaffNotes] = useState<ReportStaffNoteRecord[]>([]);
-  const [newInternalNote, setNewInternalNote] = useState('');
-  const [comparisonSummary, setComparisonSummary] = useState('');
-  const [responseDraft, setResponseDraft] = useState('');
-  const [outcomeDraft, setOutcomeDraft] = useState('');
-  const [actionReason, setActionReason] = useState('');
-  const [priorityDraft, setPriorityDraft] = useState<ReportPriority>('medium');
-  const [busy, setBusy] = useState(false);
-
-  const actor = {
-    uid: authUser.uid,
-    name: authUser.displayName || authUser.email || 'Moderator',
-    role: actorRole,
-  };
-
-  const repeatCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of reports) {
-      map.set(r.reportedUserId, (map.get(r.reportedUserId) || 0) + 1);
-    }
-    return map;
-  }, [reports]);
+  const [activeReport, setActiveReport] = useState<ModerationReportRecord | null>(null);
+  const [notes, setNotes] = useState<ReportInternalNote[]>([]);
+  const [newNote, setNewNote] = useState('');
+  const [resolutionText, setResolutionText] = useState('');
+  const [appealNotes, setAppealNotes] = useState<Record<string, string>>({});
 
   const filteredReports = useMemo(() => {
-    const rq = reporterQuery.trim().toLowerCase();
-    const rdq = reportedQuery.trim().toLowerCase();
-    const now = Date.now();
-    return reports.filter((r) => {
-      if (priorityFilter !== 'all' && r.priority !== priorityFilter) return false;
-      if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
+    return ctx.reports.filter((r) => {
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
-      if (dateWindow === 'today' && now - new Date(r.createdAt).getTime() > 86400000) return false;
-      if (dateWindow === '7d' && now - new Date(r.createdAt).getTime() > 7 * 86400000) return false;
-      if (rq && !r.reporterName.toLowerCase().includes(rq) && !(r.reporterEmail || '').toLowerCase().includes(rq)) {
-        return false;
-      }
-      if (rdq && !r.reportedUserName.toLowerCase().includes(rdq) && !r.reportedContentTitle.toLowerCase().includes(rdq)) {
-        return false;
-      }
+      if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
       return true;
     });
-  }, [reports, priorityFilter, categoryFilter, statusFilter, reporterQuery, reportedQuery, dateWindow]);
+  }, [ctx.reports, statusFilter, categoryFilter]);
 
-  useEffect(() => {
-    if (selectedReport) {
-      setResponseDraft(selectedReport.moderatorResponse || '');
-      setOutcomeDraft(selectedReport.resolutionOutcome || '');
-      setPriorityDraft(selectedReport.priority);
-      setActionReason('');
-      listReportStaffNotes(selectedReport.id)
-        .then(setStaffNotes)
-        .catch(() => setStaffNotes([]));
-    }
-  }, [selectedReport]);
-
-  const reloadReports = async () => {
-    const latest = await listAllReportsStaff();
-    onReportsUpdated(latest);
-    if (selectedReport) {
-      setSelectedReport(latest.find((x) => x.id === selectedReport.id) || null);
+  const openReport = async (rpt: ModerationReportRecord) => {
+    setActiveReport(rpt);
+    setResolutionText(rpt.resolutionSummary || '');
+    try {
+      const list = await listReportNotes(rpt.id);
+      setNotes(list);
+    } catch {
+      setNotes([]);
     }
   };
 
-  const handleStatusUpdate = async (nextStatus: ReportStatus) => {
-    if (!selectedReport) return;
-    const reason = actionReason.trim() || `Report status updated to ${nextStatus}`;
-    setBusy(true);
-    try {
-      await updateReportStaff(
-        selectedReport,
-        {
-          status: nextStatus,
-          priority: priorityDraft,
-          moderatorResponse: responseDraft,
-          resolutionOutcome: outcomeDraft || `Marked ${nextStatus.replace('_', ' ')}`,
-        },
-        actor,
-        reason
-      );
-      await reloadReports();
-      pushToast({ type: 'success', title: `Report ${nextStatus.replace('_', ' ')}` });
-    } catch {
-      pushToast({ type: 'error', title: 'Could not update report' });
-    } finally {
-      setBusy(false);
-    }
+  const handleAssignToMe = async (rpt: ModerationReportRecord) => {
+    await updateReportAdmin(rpt.id, {
+      assignedToUid: ctx.authUser.uid,
+      assignedToName: ctx.authUser.displayName || 'Moderator',
+      status: rpt.status === 'pending' ? 'reviewing' : rpt.status,
+    });
+    await writeAuditLog({
+      actorId: ctx.authUser.uid,
+      actorName: ctx.authUser.displayName || 'Staff',
+      actorRole: ctx.userRole,
+      action: 'assign_report',
+      targetType: 'report',
+      targetId: rpt.id,
+      targetLabel: rpt.targetTitle,
+      reason: 'Assigned report for moderation review',
+    });
+    pushToast({ type: 'info', title: 'Report assigned to you' });
+    await ctx.refreshAll();
+  };
+
+  const handleUpdateReportStatus = async (rpt: ModerationReportRecord, nextStatus: ReportStatus) => {
+    const summary = resolutionText.trim() || `Marked as ${nextStatus.replace('_', ' ')}`;
+    await updateReportAdmin(rpt.id, {
+      status: nextStatus,
+      resolutionSummary: summary,
+    });
+    await writeAuditLog({
+      actorId: ctx.authUser.uid,
+      actorName: ctx.authUser.displayName || 'Staff',
+      actorRole: ctx.userRole,
+      action: `report_${nextStatus}`,
+      targetType: 'report',
+      targetId: rpt.id,
+      targetLabel: rpt.targetTitle,
+      reason: summary,
+    });
+    // Notify reporter anonymously without leaking internal notes
+    await createUserNotification({
+      userId: rpt.reporterId,
+      type: 'report_update',
+      title: `Report ${nextStatus.replace('_', ' ')}`,
+      message: `Your confidential report (${rpt.id}) status is now ${nextStatus.replace('_', ' ')}.`,
+      targetType: 'report',
+      targetId: rpt.id,
+    }).catch(() => undefined);
+
+    pushToast({ type: 'success', title: `Report marked ${nextStatus}` });
+    setActiveReport((prev) =>
+      prev && prev.id === rpt.id ? { ...prev, status: nextStatus, resolutionSummary: summary } : prev
+    );
+    await ctx.refreshAll();
   };
 
   const handleAddInternalNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedReport || !newInternalNote.trim()) return;
-    setBusy(true);
-    try {
-      await addReportStaffNote(selectedReport.id, {
-        staffId: actor.uid,
-        staffName: actor.name,
-        note: newInternalNote.trim(),
-        comparisonSummary: comparisonSummary.trim() || undefined,
-      });
-      setNewInternalNote('');
-      setComparisonSummary('');
-      const notes = await listReportStaffNotes(selectedReport.id);
-      setStaffNotes(notes);
-      pushToast({ type: 'success', title: 'Internal staff note saved' });
-    } finally {
-      setBusy(false);
-    }
+    if (!activeReport || !newNote.trim()) return;
+    await addReportNote(activeReport.id, {
+      authorId: ctx.authUser.uid,
+      authorName: ctx.authUser.displayName || 'Moderator',
+      note: newNote.trim(),
+    });
+    setNewNote('');
+    const list = await listReportNotes(activeReport.id);
+    setNotes(list);
+    pushToast({ type: 'success', title: 'Private staff note added' });
   };
 
-  const targetAu = selectedReport
-    ? publishedAus.find((a) => a.id === selectedReport.reportedContentId)
-    : undefined;
-
-  const handlePlagiarismModerationAction = async (
-    mode: 'revision_requested' | 'removed' | 'warn'
+  const handleEnforceFromReport = (
+    rpt: ModerationReportRecord,
+    action: 'warn' | 'ban7' | 'hide_au'
   ) => {
-    if (!selectedReport) return;
-    const reason = actionReason.trim();
-    if (!reason) {
-      pushToast({ type: 'warning', title: 'Enter a moderation reason first' });
-      return;
-    }
-    setBusy(true);
-    try {
-      if (mode === 'warn') {
-        await issueUserWarning({
-          targetUserId: selectedReport.reportedUserId,
-          targetUserName: selectedReport.reportedUserName,
-          category: selectedReport.category,
+    ctx.requestConfirm({
+      title:
+        action === 'warn'
+          ? `Issue Warning to ${rpt.reportedUserName}`
+          : action === 'ban7'
+            ? `7-Day Ban for ${rpt.reportedUserName}`
+            : `Hide Reported AU: ${rpt.targetTitle}`,
+      description: `Action taken from Confidential Report ${rpt.id} (${rpt.category}). Reporter identity remains strictly confidential.`,
+      confirmLabel: 'Confirm Enforcement',
+      destructive: true,
+      requireReason: true,
+      defaultReason: `Confirmed violation under ${rpt.category.replace('_', ' ')}.`,
+      onConfirm: async (reason) => {
+        if (action === 'warn') {
+          await issueWarning({
+            userId: rpt.reportedUserId,
+            userName: rpt.reportedUserName,
+            level: 'first_warning',
+            reason,
+            moderatorId: ctx.authUser.uid,
+            moderatorName: ctx.authUser.displayName || 'Moderator',
+          });
+        } else if (action === 'ban7') {
+          await issueBan({
+            userId: rpt.reportedUserId,
+            userName: rpt.reportedUserName,
+            type: 'temporary_ban',
+            reason,
+            durationDays: 7,
+            appealEligible: true,
+            moderatorId: ctx.authUser.uid,
+            moderatorName: ctx.authUser.displayName || 'Moderator',
+          });
+        } else if (action === 'hide_au' && rpt.targetType === 'au') {
+          await moderatePublishedAu(rpt.targetId, {
+            moderationStatus: 'hidden',
+            moderationReason: reason,
+            shadowHidden: true,
+          });
+        }
+        await updateReportAdmin(rpt.id, {
+          status: 'resolved',
+          resolutionSummary: reason,
+        });
+        await writeAuditLog({
+          actorId: ctx.authUser.uid,
+          actorName: ctx.authUser.displayName || 'Staff',
+          actorRole: ctx.userRole,
+          action: `report_enforce_${action}`,
+          targetType: 'report',
+          targetId: rpt.id,
+          targetLabel: rpt.reportedUserName,
           reason,
-          evidenceSummary: selectedReport.referenceWorkUrl
-            ? `Comparison Ref: ${selectedReport.referenceWorkUrl}`
-            : undefined,
-          relatedContentId: selectedReport.reportedContentId,
-          relatedContentTitle: selectedReport.reportedContentTitle,
-          actor,
         });
-        pushToast({ type: 'success', title: 'Warning issued & user notified' });
-      } else if (targetAu) {
-        await moderatePublishedAu(
-          targetAu.id,
-          targetAu.title,
-          targetAu.authorId,
-          { moderationStatus: mode, moderationReason: reason },
-          actor,
-          reason
-        );
-        onPublishedUpdated();
-        pushToast({
-          type: 'success',
-          title: mode === 'removed' ? 'Content removed' : 'Revisions requested from author',
-        });
-      }
-    } finally {
-      setBusy(false);
+        pushToast({ type: 'success', title: 'Enforcement action applied & report resolved' });
+        ctx.onPublishedChanged?.();
+        await ctx.refreshAll();
+      },
+    });
+  };
+
+  const handleReviewAppeal = async (
+    appealId: string,
+    targetUserId: string,
+    banId: string | undefined,
+    status: AppealStatus
+  ) => {
+    const response =
+      appealNotes[appealId]?.trim() ||
+      (status === 'approved'
+        ? 'Appeal approved and account standing restored.'
+        : status === 'needs_info'
+          ? 'Please provide additional clarification or original drafts.'
+          : 'Appeal reviewed and original decision upheld.');
+
+    await reviewAppealAdmin(appealId, {
+      status,
+      staffResponse: response,
+      reviewedBy: ctx.authUser.displayName || 'Staff',
+      targetUserId,
+    });
+    if (status === 'approved' && banId) {
+      await revokeBan(banId, targetUserId).catch(() => undefined);
+    }
+    await writeAuditLog({
+      actorId: ctx.authUser.uid,
+      actorName: ctx.authUser.displayName || 'Staff',
+      actorRole: ctx.userRole,
+      action: `appeal_${status}`,
+      targetType: 'appeal',
+      targetId: appealId,
+      targetLabel: appealId,
+      reason: response,
+    });
+    pushToast({ type: 'success', title: `Appeal marked ${status}` });
+    await ctx.refreshAll();
+  };
+
+  const priorityBadge = (p: ReportPriority) => {
+    switch (p) {
+      case 'critical':
+        return 'text-rose-400';
+      case 'high':
+        return 'text-amber-300';
+      case 'medium':
+        return 'text-sky-300';
+      default:
+        return 'text-slate-400';
     }
   };
 
   return (
-    <div className="space-y-4">
-      {/* Multi-Filters */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-        <select
-          value={priorityFilter}
-          onChange={(e) => setPriorityFilter(e.target.value)}
-          className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs"
-        >
-          <option value="all">All Priorities</option>
-          <option value="critical">Critical</option>
-          <option value="high">High</option>
-          <option value="medium">Medium</option>
-          <option value="low">Low</option>
-        </select>
-
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs"
-        >
-          <option value="all">All Categories</option>
-          {REPORT_CATEGORIES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs"
-        >
-          <option value="all">All Statuses</option>
-          <option value="submitted">Submitted</option>
-          <option value="under_review">Under Review</option>
-          <option value="needs_info">Needs Info</option>
-          <option value="accepted">Accepted</option>
-          <option value="rejected">Rejected</option>
-          <option value="resolved">Resolved</option>
-          <option value="archived">Archived</option>
-        </select>
-
-        <div className="relative">
-          <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            value={reporterQuery}
-            onChange={(e) => setReporterQuery(e.target.value)}
-            placeholder="Reporter..."
-            className="w-full pl-7 pr-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
-          />
+    <div className="space-y-5">
+      {/* Switcher: Confidential Reports vs Appeals */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 p-1 rounded-xl bg-[#0D162B]/85 border border-white/10 text-xs">
+          <button
+            type="button"
+            onClick={() => setSubView('reports')}
+            className={`px-3.5 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 ${
+              subView === 'reports' ? 'bg-sky-500 text-slate-950' : 'text-slate-300'
+            }`}
+          >
+            <Flag className="w-3.5 h-3.5" />
+            Confidential Reports ({ctx.reports.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('appeals')}
+            className={`px-3.5 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 ${
+              subView === 'appeals' ? 'bg-sky-500 text-slate-950' : 'text-slate-300'
+            }`}
+          >
+            <Scale className="w-3.5 h-3.5" />
+            Appeals Queue ({ctx.appeals.length})
+          </button>
         </div>
 
-        <div className="relative">
-          <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            value={reportedQuery}
-            onChange={(e) => setReportedQuery(e.target.value)}
-            placeholder="Reported user/AU..."
-            className="w-full pl-7 pr-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
-          />
-        </div>
-
-        <select
-          value={dateWindow}
-          onChange={(e) => setDateWindow(e.target.value)}
-          className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs"
-        >
-          <option value="all">Any Date</option>
-          <option value="today">Today</option>
-          <option value="7d">Last 7 Days</option>
-        </select>
-      </div>
-
-      {/* Reports Queue */}
-      <div className="divide-y divide-slate-200 dark:divide-white/10 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-[#0D1424] overflow-hidden">
-        {filteredReports.map((r) => {
-          const repeats = repeatCounts.get(r.reportedUserId) || 1;
-          return (
-            <div
-              key={r.id}
-              className="p-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-100/70 dark:hover:bg-white/[0.03]"
+        {subView === 'reports' && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | ReportStatus)}
+              className="px-3 py-1.5 rounded-xl bg-[#0D162B]/85 border border-white/15 text-white outline-none"
             >
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-xs font-bold flex items-center gap-2 flex-wrap">
-                  <span
-                    className={`uppercase font-mono-nums ${
-                      r.priority === 'critical'
-                        ? 'text-rose-500'
-                        : r.priority === 'high'
-                          ? 'text-amber-500'
-                          : 'text-sky-500'
-                    }`}
-                  >
-                    [{r.priority}]
-                  </span>
-                  <span>{r.category}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{r.reportedContentTitle}</span>
-                  {repeats > 1 && (
-                    <span className="text-[11px] font-mono-nums text-rose-400">
-                      ({repeats} reports on user)
-                    </span>
-                  )}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-nums">
-                  {r.id} · Reported: {r.reportedUserName} · Confidential Reporter: {r.reporterName} ·{' '}
-                  {new Date(r.createdAt).toLocaleString()}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[11px] font-mono-nums uppercase text-sky-500 font-semibold">
-                  {r.status.replace('_', ' ')}
-                </span>
-                <button
-                  onClick={() => setSelectedReport(r)}
-                  className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold"
-                >
-                  Review Case
-                </button>
-              </div>
-            </div>
-          );
-        })}
-        {filteredReports.length === 0 && (
-          <div className="p-8 text-center text-xs text-slate-400">
-            No moderation reports match these filters.
+              <option value="all">All Statuses</option>
+              <option value="pending">Pending</option>
+              <option value="reviewing">Reviewing</option>
+              <option value="needs_info">Needs Info</option>
+              <option value="escalated">Escalated</option>
+              <option value="resolved">Resolved</option>
+              <option value="rejected">Rejected</option>
+            </select>
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-xl bg-[#0D162B]/85 border border-white/15 text-white outline-none"
+            >
+              <option value="all">All Categories</option>
+              {REPORT_CATEGORIES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
           </div>
         )}
       </div>
 
-      {/* Report Review & Plagiarism Comparison Modal */}
-      {selectedReport && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-md flex items-center justify-center p-3"
-          onClick={() => setSelectedReport(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-w-4xl w-full max-h-[92vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
-          >
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-bold flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  Case {selectedReport.id} · {selectedReport.category}
-                </div>
-                <div className="text-[11px] font-mono-nums text-slate-400">
-                  Target: {selectedReport.reportedContentTitle} by {selectedReport.reportedUserName}{' '}
-                  ({repeatCounts.get(selectedReport.reportedUserId) || 1} total user reports)
-                </div>
-              </div>
+      {subView === 'reports' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+          {/* Reports List */}
+          <div className="lg:col-span-2 divide-y divide-white/10 rounded-2xl border border-white/10 overflow-hidden bg-[#0D162B]/85 h-fit max-h-[68vh] overflow-y-auto">
+            {filteredReports.map((rpt) => (
               <button
-                onClick={() => setSelectedReport(null)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-white"
+                key={rpt.id}
+                type="button"
+                onClick={() => openReport(rpt)}
+                className={`w-full text-left p-4 space-y-1 transition-colors ${
+                  activeReport?.id === rpt.id ? 'bg-sky-500/15' : 'hover:bg-white/[0.03]'
+                }`}
               >
-                <X className="w-5 h-5" />
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className={`font-bold uppercase ${priorityBadge(rpt.priority)}`}>
+                    {rpt.priority} · {rpt.category.replace('_', ' ')}
+                  </span>
+                  <span className="text-slate-400 uppercase font-semibold">{rpt.status}</span>
+                </div>
+                <div className="text-xs font-bold text-white truncate">{rpt.targetTitle}</div>
+                <div className="text-[11px] text-slate-400 truncate">
+                  Target: {rpt.reportedUserName} ({rpt.targetType})
+                </div>
               </button>
-            </div>
+            ))}
+            {filteredReports.length === 0 && (
+              <div className="p-8 text-center text-xs text-slate-400">
+                No reports match your filter.
+              </div>
+            )}
+          </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Confidential Staff-Only Details */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-2 text-xs">
-                  <div className="font-bold flex items-center gap-1.5 text-emerald-500">
-                    <Lock className="w-3.5 h-3.5" />
-                    Staff-Only Reporter Details (Hidden From Reported User)
-                  </div>
+          {/* Active Report Detail Workspace */}
+          <div className="lg:col-span-3 p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-4">
+            {!activeReport ? (
+              <div className="py-16 text-center text-xs text-slate-400 space-y-2">
+                <Lock className="w-6 h-6 mx-auto text-sky-400 opacity-75" />
+                <div>Select a confidential report from the left queue to inspect evidence and take action.</div>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-3">
                   <div>
-                    <span className="text-slate-400">Reporter: </span>
-                    <span className="font-semibold">{selectedReport.reporterName}</span>
-                    {selectedReport.reporterEmail ? ` (${selectedReport.reporterEmail})` : ''}
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Reason: </span>
-                    <span>{selectedReport.reason}</span>
-                  </div>
-                  {selectedReport.additionalNotes && (
-                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 whitespace-pre-wrap">
-                      {selectedReport.additionalNotes}
+                    <div className="text-[11px] text-sky-300 font-semibold uppercase flex items-center gap-1.5">
+                      <Lock className="w-3 h-3" /> Confidential Report · {activeReport.id}
                     </div>
-                  )}
-                  {selectedReport.evidenceUrls.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="text-slate-400">Evidence Links:</div>
-                      {selectedReport.evidenceUrls.map((url, idx) => {
+                    <h3 className="text-base font-bold text-white mt-0.5">
+                      {activeReport.targetTitle}
+                    </h3>
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      Reported User: <span className="text-white">{activeReport.reportedUserName}</span> ·
+                      Submitted by <span className="text-sky-300">{activeReport.reporterName}</span> (Staff-Only)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleAssignToMe(activeReport)}
+                    className="px-3 py-1.5 rounded-xl border border-white/15 hover:border-sky-400 text-xs font-medium text-slate-200 flex items-center gap-1.5"
+                  >
+                    <UserCheck className="w-3.5 h-3.5 text-sky-400" />
+                    {activeReport.assignedToName ? `Assigned: ${activeReport.assignedToName}` : 'Assign to Me'}
+                  </button>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2">
+                  <div className="text-[11px] font-bold text-slate-400 uppercase">
+                    Reporter Description
+                  </div>
+                  <p className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
+                    {activeReport.description}
+                  </p>
+                  {activeReport.evidenceUrls.length > 0 && (
+                    <div className="pt-2 space-y-1">
+                      <div className="text-[11px] font-bold text-slate-400">Reference Links</div>
+                      {activeReport.evidenceUrls.map((url, idx) => {
                         const safe = sanitizeSafeHttpUrl(url);
-                        if (!safe) return null;
-                        return (
+                        return safe ? (
                           <a
                             key={idx}
                             href={safe}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="flex items-center gap-1 text-sky-400 hover:underline truncate"
+                            className="block text-xs text-sky-400 hover:underline truncate"
                           >
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{safe}</span>
+                            {safe}
                           </a>
-                        );
+                        ) : null;
                       })}
                     </div>
                   )}
                 </div>
 
-                {/* Plagiarism / Side-by-Side Comparison Workspace */}
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-2.5 text-xs">
-                  <div className="font-bold flex items-center gap-1.5 text-sky-400">
-                    <Columns2 className="w-3.5 h-3.5" />
-                    Plagiarism & Content Comparison
+                {/* Staff Triage & Enforcement Controls */}
+                <div className="space-y-3">
+                  <input
+                    value={resolutionText}
+                    onChange={(e) => setResolutionText(e.target.value)}
+                    placeholder="Internal resolution summary or request for info..."
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+                  />
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateReportStatus(activeReport, 'resolved')}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-semibold flex items-center gap-1"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Resolve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateReportStatus(activeReport, 'escalated')}
+                      className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 font-semibold flex items-center gap-1"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" /> Escalate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateReportStatus(activeReport, 'needs_info')}
+                      className="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-400/35 text-sky-300 font-semibold"
+                    >
+                      Needs Info
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateReportStatus(activeReport, 'rejected')}
+                      className="px-3 py-1.5 rounded-xl bg-white/5 border border-white/15 text-slate-300 font-semibold flex items-center gap-1"
+                    >
+                      <XCircle className="w-3.5 h-3.5" /> Reject
+                    </button>
                   </div>
-                  {targetAu ? (
-                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 space-y-1 max-h-40 overflow-y-auto">
-                      <div className="font-bold">Reported AU: {targetAu.title}</div>
-                      <div className="text-[11px] text-slate-400">
-                        {targetAu.panelCount} panels · Status: {targetAu.moderationStatus}
-                      </div>
-                      <p className="text-[11px] text-slate-300">
-                        {targetAu.synopsis || 'No synopsis'}
-                      </p>
-                      {targetAu.panels.slice(0, 3).map((p) => (
-                        <div key={p.id} className="text-[11px] text-slate-400 pt-1 border-t border-white/5">
-                          [{p.skin}] {p.title}: {p.payload.postText || p.payload.noteBody || p.payload.messages?.[0]?.text || 'Panel media'}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-slate-400">
-                      Reported item snapshot: {selectedReport.reportedContentTitle}
-                    </div>
-                  )}
 
-                  {selectedReport.referenceWorkUrl && sanitizeSafeHttpUrl(selectedReport.referenceWorkUrl) && (
-                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1">
-                      <div className="font-semibold text-amber-400">Referenced Original Work</div>
-                      <a
-                        href={sanitizeSafeHttpUrl(selectedReport.referenceWorkUrl)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1 text-sky-400 hover:underline truncate"
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-white/10 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => handleEnforceFromReport(activeReport, 'warn')}
+                      className="px-3 py-1.5 rounded-xl border border-amber-400/40 text-amber-300 hover:bg-amber-500/10 flex items-center gap-1"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" /> Issue Warning
+                    </button>
+                    {activeReport.targetType === 'au' && (
+                      <button
+                        type="button"
+                        onClick={() => handleEnforceFromReport(activeReport, 'hide_au')}
+                        className="px-3 py-1.5 rounded-xl border border-rose-400/40 text-rose-300 hover:bg-rose-500/10 flex items-center gap-1"
                       >
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                        <span className="truncate">{selectedReport.referenceWorkUrl}</span>
-                      </a>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {targetAu && (
-                      <>
-                        <button
-                          disabled={busy}
-                          onClick={() => handlePlagiarismModerationAction('revision_requested')}
-                          className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-400 font-semibold"
-                        >
-                          Request Revisions
-                        </button>
-                        <button
-                          disabled={busy}
-                          onClick={() => handlePlagiarismModerationAction('removed')}
-                          className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-400 font-semibold flex items-center gap-1"
-                        >
-                          <EyeOff className="w-3 h-3" /> Remove AU
-                        </button>
-                      </>
+                        <EyeOff className="w-3.5 h-3.5" /> Hide AU & Resolve
+                      </button>
                     )}
                     <button
-                      disabled={busy}
-                      onClick={() => handlePlagiarismModerationAction('warn')}
-                      className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-400 font-semibold flex items-center gap-1"
+                      type="button"
+                      onClick={() => handleEnforceFromReport(activeReport, 'ban7')}
+                      className="px-3 py-1.5 rounded-xl border border-rose-500/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
                     >
-                      <FileWarning className="w-3 h-3" /> Issue Warning
+                      7-Day Ban & Resolve
                     </button>
                   </div>
                 </div>
-              </div>
 
-              {/* Resolution & Status Controls */}
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-3 text-xs">
-                <div className="font-bold">Case Decision & Safe Reporter Update</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Priority</label>
-                    <select
-                      value={priorityDraft}
-                      onChange={(e) => setPriorityDraft(e.target.value as ReportPriority)}
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-                    >
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
-                      <option value="critical">Critical</option>
-                    </select>
+                {/* Staff-Only Private Investigation Notes */}
+                <div className="pt-3 border-t border-white/10 space-y-2.5">
+                  <div className="text-xs font-bold text-slate-300">
+                    Private Moderator Investigation Notes (Never Visible to Users)
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Audit Reason (Internal Log)
-                    </label>
-                    <input
-                      value={actionReason}
-                      onChange={(e) => setActionReason(e.target.value)}
-                      placeholder="Required audit note for this decision..."
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
-                    />
+                  <div className="space-y-2 max-h-40 overflow-y-auto">
+                    {notes.map((n) => (
+                      <div
+                        key={n.id}
+                        className="p-2.5 rounded-xl bg-slate-950/60 border border-white/10 text-xs"
+                      >
+                        <div className="text-[10px] text-sky-300 font-semibold">
+                          {n.authorName} · {new Date(n.createdAt).toLocaleString()}
+                        </div>
+                        <div className="text-slate-200 mt-0.5">{n.note}</div>
+                      </div>
+                    ))}
+                    {notes.length === 0 && (
+                      <div className="text-[11px] text-slate-500">No internal notes yet.</div>
+                    )}
                   </div>
-                </div>
-                <input
-                  value={responseDraft}
-                  onChange={(e) => setResponseDraft(e.target.value)}
-                  placeholder="Sanitized message shown to the reporter (never exposes staff notes or handler ID)..."
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
-                />
-                <input
-                  value={outcomeDraft}
-                  onChange={(e) => setOutcomeDraft(e.target.value)}
-                  placeholder="Resolution outcome summary (e.g. Policy violation confirmed and content removed)..."
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
-                />
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    disabled={busy}
-                    onClick={() => handleStatusUpdate('under_review')}
-                    className="px-3 py-1.5 rounded-xl border border-sky-500/40 text-sky-400 font-semibold"
-                  >
-                    Mark Under Review
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => handleStatusUpdate('needs_info')}
-                    className="px-3 py-1.5 rounded-xl border border-amber-500/40 text-amber-400 font-semibold"
-                  >
-                    Request Additional Info
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => handleStatusUpdate('accepted')}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold flex items-center gap-1"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Accept
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => handleStatusUpdate('rejected')}
-                    className="px-3 py-1.5 rounded-xl border border-rose-500/40 text-rose-400 font-semibold flex items-center gap-1"
-                  >
-                    <XCircle className="w-3.5 h-3.5" /> Reject
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => handleStatusUpdate('resolved')}
-                    className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 font-semibold"
-                  >
-                    Mark Resolved
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => handleStatusUpdate('archived')}
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 font-semibold flex items-center gap-1"
-                  >
-                    <Archive className="w-3.5 h-3.5" /> Archive
-                  </button>
-                </div>
-              </div>
-
-              {/* Strictly Isolated Staff-Only Internal Notes */}
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-3 text-xs">
-                <div className="font-bold flex items-center gap-1.5">
-                  <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
-                  Internal Staff Notes (Never Visible to Reporters or Reported Users)
-                </div>
-                <form onSubmit={handleAddInternalNote} className="space-y-2">
-                  <input
-                    value={comparisonSummary}
-                    onChange={(e) => setComparisonSummary(e.target.value)}
-                    placeholder="Comparison / Plagiarism match summary (optional)..."
-                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
-                  />
-                  <div className="flex gap-2">
+                  <form onSubmit={handleAddInternalNote} className="flex gap-2">
                     <input
-                      required
-                      value={newInternalNote}
-                      onChange={(e) => setNewInternalNote(e.target.value)}
-                      placeholder="Add internal moderator note..."
-                      className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
+                      value={newNote}
+                      onChange={(e) => setNewNote(e.target.value)}
+                      placeholder="Add confidential moderator note..."
+                      className="flex-1 px-3 py-1.5 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
                     />
                     <button
                       type="submit"
-                      disabled={busy}
-                      className="px-3.5 py-2 rounded-xl bg-sky-500 text-slate-950 font-semibold flex items-center gap-1"
+                      className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-semibold flex items-center gap-1"
                     >
-                      <Send className="w-3.5 h-3.5" /> Save Note
+                      <MessageSquarePlus className="w-3.5 h-3.5" /> Add Note
+                    </button>
+                  </form>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Appeals Queue */
+        <div className="space-y-3">
+          {ctx.appeals.length === 0 ? (
+            <div className="p-10 rounded-2xl border border-dashed border-white/15 text-center text-xs text-slate-400">
+              No appeals have been submitted.
+            </div>
+          ) : (
+            ctx.appeals.map((apl) => (
+              <div
+                key={apl.id}
+                className="p-4 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">
+                      {apl.userName} · {apl.targetSummary}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Type: {apl.targetType} · Status:{' '}
+                      <span className="text-sky-300 uppercase font-semibold">{apl.status}</span> ·{' '}
+                      {new Date(apl.createdAt).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-200">{apl.reason}</p>
+                {apl.details && (
+                  <p className="text-xs text-slate-400 whitespace-pre-wrap">{apl.details}</p>
+                )}
+                {apl.status === 'pending' || apl.status === 'needs_info' ? (
+                  <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-white/10">
+                    <input
+                      value={appealNotes[apl.id] || ''}
+                      onChange={(e) =>
+                        setAppealNotes((prev) => ({ ...prev, [apl.id]: e.target.value }))
+                      }
+                      placeholder="Staff response visible to appellant..."
+                      className="flex-1 px-3 py-1.5 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleReviewAppeal(apl.id, apl.userId, apl.banId, 'approved')
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-semibold"
+                    >
+                      Approve & Restore
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleReviewAppeal(apl.id, apl.userId, apl.banId, 'needs_info')
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-400/35 text-sky-300 text-xs font-semibold"
+                    >
+                      Needs Info
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleReviewAppeal(apl.id, apl.userId, apl.banId, 'rejected')
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-300 text-xs font-semibold"
+                    >
+                      Reject
                     </button>
                   </div>
-                </form>
-
-                {staffNotes.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-white/10">
-                    {staffNotes.map((n) => (
-                      <div
-                        key={n.id}
-                        className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 space-y-1"
-                      >
-                        <div className="flex justify-between text-[11px] font-mono-nums text-slate-400">
-                          <span className="font-semibold text-sky-400">{n.staffName}</span>
-                          <span>{new Date(n.createdAt).toLocaleString()}</span>
-                        </div>
-                        {n.comparisonSummary && (
-                          <div className="text-[11px] text-amber-400">
-                            Comparison: {n.comparisonSummary}
-                          </div>
-                        )}
-                        <div className="text-slate-700 dark:text-slate-200">{n.note}</div>
-                      </div>
-                    ))}
-                  </div>
+                ) : (
+                  apl.staffResponse && (
+                    <div className="text-[11px] text-slate-300 pt-1 border-t border-white/10">
+                      Reviewed by {apl.reviewedBy}: {apl.staffResponse}
+                    </div>
+                  )
                 )}
               </div>
-            </div>
-          </div>
+            ))
+          )}
         </div>
       )}
     </div>

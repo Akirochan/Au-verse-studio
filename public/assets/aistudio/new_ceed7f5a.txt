@@ -1,0 +1,632 @@
+AUVERSE Studio — Complete Admin Panel
+
+Create a professional, secure, and production-ready Administration Dashboard that is completely separate from the normal user interface. Only authorized administrators and moderators may access it through a role-based permission system.
+
+The Admin Panel should feel like enterprise moderation software with a modern glassmorphism interface, smooth animations, real-time updates, and responsive layouts.
+
+---
+
+Administrator Roles
+
+Support customizable roles:
+
+- Owner
+- Super Admin
+- Administrator
+- Moderator
+- Content Moderator
+- Community Manager
+- Verified Creator
+- Creator
+- Reader
+
+Every permission must be configurable individually.
+
+Example permissions:
+
+- Manage Users
+- Manage Admins
+- Manage Moderators
+- View Reports
+- Resolve Reports
+- Delete Content
+- Restore Content
+- Send Announcements
+- Edit Announcements
+- Ban Users
+- Suspend Users
+- Reset Passwords
+- View Audit Logs
+- Manage Website Settings
+- Manage Templates
+- Manage Categories
+- View Analytics
+- Manage Verification Requests
+
+---
+
+Admin Dashboard
+
+Display live statistics including:
+
+- Total Users
+- Active Users
+- New Users Today
+- Published AUs
+- Drafts
+- Pending Reports
+- Resolved Reports
+- Banned Users
+- Suspended Users
+- Online Users
+- Comments Posted
+- Likes
+- Favorites
+- Reposts
+- Daily Traffic
+- Weekly Traffic
+- Monthly Traffic
+- Storage Usage
+- Server Status
+
+Include interactive charts and recent activity feeds.
+
+---
+
+User Management
+
+Administrators should be able to:
+
+- Search users instantly
+- Filter users
+- View profiles
+- Edit profiles
+- Change usernames
+- Change display names
+- Update profile pictures
+- Verify creators
+- Remove verification
+- Reset passwords by sending a secure password reset email
+- Disable accounts
+- Re-enable accounts
+- Suspend users temporarily
+- Permanently ban users
+- Delete accounts
+- Restore accounts (where applicable)
+- Force logout all active sessions
+- View login history
+- View connected devices
+- View published AUs
+- View comments
+- View warnings
+- View reports
+- View moderation history
+
+Every action should require confirmation.
+
+---
+
+Content Moderation
+
+Admins and moderators should be able to:
+
+- Remove published AUs
+- Hide content
+- Restore content
+- Delete comments
+- Lock comments
+- Pin comments
+- Disable interactions
+- Remove media
+- Edit tags
+- Edit categories
+- Archive content
+- Permanently delete content
+
+Every action must require a moderation reason.
+
+---
+
+Report System
+
+Users should be able to report:
+
+- Plagiarism
+- Copyright infringement
+- Spam
+- Harassment
+- Hate speech
+- Impersonation
+- NSFW content
+- Violence
+- Misinformation
+- Scam
+- Fake account
+- Other
+
+Reports should include:
+
+- Report ID
+- Report category
+- Reporter (visible only to moderators)
+- Reported user
+- Reported content
+- Optional evidence
+- Description
+- Submission date
+- Status
+- Priority
+
+---
+
+Report Review
+
+Administrators should be able to:
+
+- Accept reports
+- Reject reports
+- Request additional information
+- Mark reports as resolved
+- Escalate reports
+- Assign reports to moderators
+- Add private moderation notes
+- Filter reports
+- Search reports
+- Sort by priority
+
+Reporter identities must remain confidential.
+
+---
+
+Warning System
+
+Support:
+
+- First Warning
+- Second Warning
+- Final Warning
+
+Each warning should contain:
+
+- Reason
+- Moderator
+- Date
+- Expiration (optional)
+- Internal Notes
+
+Warnings should automatically notify affected users.
+
+---
+
+Ban System
+
+Support:
+
+- Temporary Ban
+- Permanent Ban
+- Publishing Restriction
+- Comment Restriction
+- Account Suspension
+
+Admins should define:
+
+- Reason
+- Duration
+- Appeal eligibility
+
+---
+
+Announcement System
+
+Admins should be able to:
+
+- Create announcements
+- Schedule announcements
+- Edit announcements
+- Delete announcements
+- Pin announcements
+- Send emergency announcements
+
+Announcements should appear as a premium glassmorphism banner sliding from the top of the screen with smooth spring animations and remain visible for approximately 10 seconds.
+
+Display:
+
+- Admin profile picture
+- Admin username
+- Verified badge
+- Title
+- Message
+- Timestamp
+- Optional action button
+
+---
+
+Notification Center
+
+Notify administrators about:
+
+- New user registrations
+- New reports
+- Appeals
+- Trending AUs
+- Server issues
+- Failed backups
+- Verification requests
+- Website errors
+- Security alerts
+
+Support:
+
+- Mark as read
+- Archive
+- Search
+- Filter
+
+---
+
+Audit Logs
+
+Record every administrative action.
+
+Include:
+
+- Administrator
+- Action
+- Target user
+- Target content
+- Date
+- Time
+- Reason
+- Result
+
+Logs should be searchable, filterable, and exportable.
+
+---
+
+Website Management
+
+Allow administrators to manage:
+
+- Homepage banners
+- Featured AUs
+- Featured creators
+- Categories
+- Genres
+- Tags
+- Community Guidelines
+- Terms of Service
+- Privacy Policy
+- Maintenance Mode
+- Site announcements
+
+---
+
+Security
+
+Implement:
+
+- Two-factor authentication for admins
+- Session management
+- Login history
+- Device management
+- Rate limiting
+- Secure password hashing
+- CSRF protection
+- XSS protection
+- Secure audit logging
+
+---
+
+UI & Experience
+
+The Admin Panel should use AUVERSE Studio's premium design language:
+
+- Navy blue and white theme
+- Glassmorphism
+- Frosted glass panels
+- Rounded corners
+- Smooth Framer Motion animations
+- Responsive layouts
+- Keyboard shortcuts
+- Fast search
+- Dark mode by default
+- Real-time updates
+
+The administration dashboard should feel like modern enterprise software, with an emphasis on security, moderation, usability, and efficient community management.
+
+AUVERSE Studio — Posting & Profile System
+
+Create a complete social publishing system that allows writers to publish their AUs, build their own profiles, interact with readers, and grow a community around their stories.
+
+The experience should feel modern, responsive, and polished while maintaining AUVERSE Studio's original identity.
+
+---
+
+Publishing System
+
+Every registered user should be able to publish their AU directly from the editor.
+
+Support:
+
+- Publish
+- Save as Draft
+- Schedule Publishing
+- Update Existing AU
+- Unpublish
+- Archive
+- Delete
+- Duplicate
+- Preview Before Publishing
+
+Every published AU should automatically generate its own public page.
+
+---
+
+AU Information
+
+Each published AU should include:
+
+- Cover Image
+- Banner Image (Optional)
+- Title
+- Subtitle
+- Description
+- Genre
+- Tags
+- Trigger Warnings
+- Characters
+- Chapters
+- Status (Ongoing, Completed, Hiatus, Cancelled)
+- Visibility (Public, Unlisted, Private)
+- Reading Direction
+- Language
+- Last Updated
+- Published Date
+- Estimated Reading Time
+- Word Count
+- Chapter Count
+
+---
+
+Community Interactions
+
+Readers should be able to:
+
+❤️ Like
+
+⭐ Favorite
+
+🔁 Repost
+
+💬 Comment
+
+📤 Share
+
+🔖 Bookmark
+
+👤 Follow Creator
+
+🔔 Receive Update Notifications
+
+Every interaction should update in real time.
+
+Display:
+
+- Total Likes
+- Total Favorites
+- Total Reposts
+- Total Comments
+- Total Views
+- Followers
+- Shares
+
+---
+
+Comment System
+
+Support:
+
+- Nested Replies
+- Edit Comments
+- Delete Own Comments
+- Like Comments
+- Pin Comments (Author/Admin)
+- Report Comments
+- Emoji Support
+- Mention Users
+- Sort by:
+  - Newest
+  - Oldest
+  - Most Liked
+  - Author Replies
+
+---
+
+User Profiles
+
+Every user should have a fully customizable creator profile.
+
+Editable fields:
+
+- Profile Picture
+- Banner / Cover Photo
+- Display Name
+- Username
+- Biography
+- Pronouns (Optional)
+- Website Link
+- Social Links
+- Favorite Quote
+- Status Message
+- Theme Accent Color
+- Privacy Settings
+
+Display:
+
+- Verified Badge (If applicable)
+- Join Date
+- Followers
+- Following
+- Total Published AUs
+- Total Likes Received
+- Total Views
+- Reading Lists
+- Favorite Genres
+- Achievements
+- Recently Published
+- Pinned AU
+
+---
+
+Profile Editing
+
+Users should be able to edit their profile at any time.
+
+Changes should instantly update everywhere on the website, including:
+
+- Posts
+- Comments
+- Replies
+- Notifications
+- Search Results
+- Followers List
+- Following List
+- Reading Lists
+- Author Cards
+- Trending Pages
+
+Whenever a user changes their profile picture, username, or display name, all future displays should automatically use the updated information.
+
+---
+
+Author Dashboard
+
+Each creator should have a private dashboard showing:
+
+- Total Views
+- Total Likes
+- Total Favorites
+- Total Reposts
+- Total Comments
+- Followers Gained
+- Recent Readers
+- Trending AUs
+- Reader Statistics
+- Publishing Schedule
+- Drafts
+- Analytics Charts
+
+---
+
+Admin Profiles
+
+Administrators should have the same editable profile features as normal users, plus additional administrator features.
+
+Admins can edit:
+
+- Profile Picture
+- Banner Image
+- Display Name
+- Username
+- Biography
+- Status
+- Social Links
+- Theme Accent
+- Custom Admin Banner
+
+Display:
+
+- Verified Administrator Badge
+- Administrator Role
+- Join Date
+- Staff Status
+
+---
+
+Admin Posts & Announcements
+
+Whenever an administrator publishes:
+
+- Website News
+- Announcements
+- Updates
+- Patch Notes
+- Events
+- Maintenance Notices
+- Community Guidelines
+- Emergency Notices
+
+the announcement should automatically display:
+
+- Admin Profile Picture
+- Admin Username
+- Display Name
+- Verified Admin Badge
+- Role (Owner, Admin, Moderator, etc.)
+- Timestamp
+- Announcement Title
+- Announcement Body
+
+If the admin changes their profile picture, display name, or username later, all future announcements should reflect the updated profile automatically.
+
+---
+
+Announcement Banner
+
+Whenever an announcement is published:
+
+- Display a premium floating banner at the top of every page.
+- Use glassmorphism with backdrop blur, soft shadows, rounded corners, and smooth spring animations.
+- Slide down from the top, fade in elegantly, remain visible for approximately 10 seconds, then fade and slide away automatically.
+- Allow users to close it manually.
+- Queue multiple announcements so they appear one after another without overlapping.
+
+---
+
+Notification System
+
+Users should receive notifications when:
+
+- Someone likes their AU.
+- Someone favorites their AU.
+- Someone reposts their AU.
+- Someone comments.
+- Someone replies to their comment.
+- Someone follows them.
+- Their AU is featured.
+- Their report is updated.
+- An admin publishes an announcement.
+- Website maintenance is scheduled.
+
+Provide notification settings so users can customize what they receive and how they receive it.
+
+---
+
+Profile Privacy
+
+Allow users to control:
+
+- Public or private profile.
+- Who can follow them.
+- Who can comment on their AUs.
+- Who can view their reading lists.
+- Activity visibility.
+- Online status.
+- Notification preferences.
+- Email notification preferences.
+
+---
+
+Design & Experience
+
+The posting system, profiles, and announcements should feel like a premium social platform with:
+
+- Navy blue & white branding
+- Glassmorphism
+- Smooth Framer Motion animations
+- Real-time updates
+- Responsive layouts
+- Modern creator-focused interface
+- Consistent UI across desktop, tablet, and mobile
+
+The goal is to create a polished community where writers can publish, interact, receive feedback, and build an audience while maintaining AUVERSE Studio's own unique identity.

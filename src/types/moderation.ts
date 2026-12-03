@@ -1,0 +1,533 @@
+export type UserRole =
+  | 'owner'
+  | 'super_admin'
+  | 'admin'
+  | 'moderator'
+  | 'content_moderator'
+  | 'community_manager'
+  | 'verified_creator'
+  | 'creator'
+  | 'reader'
+  | 'user';
+
+export type PermissionKey =
+  | 'manage_users'
+  | 'manage_admins'
+  | 'manage_moderators'
+  | 'view_reports'
+  | 'resolve_reports'
+  | 'delete_content'
+  | 'restore_content'
+  | 'send_announcements'
+  | 'edit_announcements'
+  | 'ban_users'
+  | 'suspend_users'
+  | 'reset_passwords'
+  | 'view_audit_logs'
+  | 'manage_website_settings'
+  | 'manage_templates'
+  | 'manage_categories'
+  | 'view_analytics'
+  | 'manage_verification_requests';
+
+export const ALL_PERMISSIONS: { key: PermissionKey; label: string; group: string }[] = [
+  { key: 'manage_users', label: 'Manage Users', group: 'Users & Access' },
+  { key: 'manage_admins', label: 'Manage Admins', group: 'Users & Access' },
+  { key: 'manage_moderators', label: 'Manage Moderators', group: 'Users & Access' },
+  { key: 'manage_verification_requests', label: 'Manage Verification Requests', group: 'Users & Access' },
+  { key: 'reset_passwords', label: 'Reset Passwords', group: 'Users & Access' },
+  { key: 'ban_users', label: 'Ban Users', group: 'Enforcement' },
+  { key: 'suspend_users', label: 'Suspend Users', group: 'Enforcement' },
+  { key: 'view_reports', label: 'View Reports', group: 'Moderation' },
+  { key: 'resolve_reports', label: 'Resolve Reports', group: 'Moderation' },
+  { key: 'delete_content', label: 'Delete Content', group: 'Moderation' },
+  { key: 'restore_content', label: 'Restore Content', group: 'Moderation' },
+  { key: 'send_announcements', label: 'Send Announcements', group: 'Communications' },
+  { key: 'edit_announcements', label: 'Edit Announcements', group: 'Communications' },
+  { key: 'view_audit_logs', label: 'View Audit Logs', group: 'Platform' },
+  { key: 'manage_website_settings', label: 'Manage Website Settings', group: 'Platform' },
+  { key: 'manage_templates', label: 'Manage Templates', group: 'Platform' },
+  { key: 'manage_categories', label: 'Manage Categories', group: 'Platform' },
+  { key: 'view_analytics', label: 'View Analytics', group: 'Platform' },
+];
+
+export const CONFIGURABLE_ROLES: { role: UserRole; label: string; description: string }[] = [
+  { role: 'owner', label: 'Owner', description: 'Full unrestricted platform ownership' },
+  { role: 'super_admin', label: 'Super Admin', description: 'Full platform & staff governance' },
+  { role: 'admin', label: 'Administrator', description: 'Full community, content, and user management' },
+  { role: 'moderator', label: 'Moderator', description: 'Report triage, warnings, suspensions, and content moderation' },
+  { role: 'content_moderator', label: 'Content Moderator', description: 'Review & moderate published AUs, tags, and comments' },
+  { role: 'community_manager', label: 'Community Manager', description: 'Announcements, featured content, and verification review' },
+  { role: 'verified_creator', label: 'Verified Creator', description: 'Verified AU author with trusted badge' },
+  { role: 'creator', label: 'Creator', description: 'Standard AU writer & publisher' },
+  { role: 'reader', label: 'Reader', description: 'Community reader & commenter' },
+];
+
+export type RolePermissionsMatrix = Record<string, Partial<Record<PermissionKey, boolean>>>;
+
+const ALL_TRUE = Object.fromEntries(ALL_PERMISSIONS.map((p) => [p.key, true])) as Record<
+  PermissionKey,
+  boolean
+>;
+
+export const DEFAULT_ROLE_PERMISSIONS: RolePermissionsMatrix = {
+  owner: { ...ALL_TRUE },
+  super_admin: { ...ALL_TRUE },
+  admin: {
+    ...ALL_TRUE,
+    manage_admins: false,
+  },
+  moderator: {
+    view_reports: true,
+    resolve_reports: true,
+    delete_content: true,
+    restore_content: true,
+    ban_users: true,
+    suspend_users: true,
+    view_audit_logs: true,
+    view_analytics: true,
+  },
+  content_moderator: {
+    view_reports: true,
+    resolve_reports: true,
+    delete_content: true,
+    restore_content: true,
+    manage_categories: true,
+  },
+  community_manager: {
+    view_reports: true,
+    send_announcements: true,
+    edit_announcements: true,
+    manage_verification_requests: true,
+    manage_categories: true,
+    view_analytics: true,
+  },
+  verified_creator: {},
+  creator: {},
+  reader: {},
+  user: {},
+};
+
+export const STAFF_ROLES: UserRole[] = [
+  'owner',
+  'super_admin',
+  'admin',
+  'moderator',
+  'content_moderator',
+  'community_manager',
+];
+
+export function isStaffRole(role: UserRole | string | undefined | null): boolean {
+  if (!role) return false;
+  return (STAFF_ROLES as string[]).includes(role);
+}
+
+export function isFullAdminRole(role: UserRole | string | undefined | null): boolean {
+  return role === 'owner' || role === 'super_admin' || role === 'admin';
+}
+
+export function hasPermission(
+  role: UserRole | string | undefined | null,
+  permission: PermissionKey,
+  roleMatrix?: RolePermissionsMatrix,
+  userOverrides?: Partial<Record<PermissionKey, boolean>>
+): boolean {
+  if (role === 'owner') return true;
+  if (userOverrides && typeof userOverrides[permission] === 'boolean') {
+    return Boolean(userOverrides[permission]);
+  }
+  const normalizedRole = role || 'creator';
+  const matrix = roleMatrix?.[normalizedRole] ?? DEFAULT_ROLE_PERMISSIONS[normalizedRole];
+  return Boolean(matrix?.[permission]);
+}
+
+export interface SocialLinks {
+  twitter?: string;
+  instagram?: string;
+  tiktok?: string;
+  discord?: string;
+  tumblr?: string;
+  carrd?: string;
+}
+
+export interface UserPrivacySettings {
+  profileVisibility: 'public' | 'private';
+  whoCanFollow: 'everyone' | 'verified_only' | 'nobody';
+  whoCanComment: 'everyone' | 'followers' | 'nobody';
+  whoCanViewReadingLists: 'everyone' | 'followers' | 'only_me';
+  showActivity: boolean;
+  showOnlineStatus: boolean;
+  notifyLikes: boolean;
+  notifyFavorites: boolean;
+  notifyReposts: boolean;
+  notifyComments: boolean;
+  notifyReplies: boolean;
+  notifyFollows: boolean;
+  notifyFeatured: boolean;
+  notifyAnnouncements: boolean;
+  emailNotifications: boolean;
+}
+
+export const DEFAULT_PRIVACY_SETTINGS: UserPrivacySettings = {
+  profileVisibility: 'public',
+  whoCanFollow: 'everyone',
+  whoCanComment: 'everyone',
+  whoCanViewReadingLists: 'everyone',
+  showActivity: true,
+  showOnlineStatus: true,
+  notifyLikes: true,
+  notifyFavorites: true,
+  notifyReposts: true,
+  notifyComments: true,
+  notifyReplies: true,
+  notifyFollows: true,
+  notifyFeatured: true,
+  notifyAnnouncements: true,
+  emailNotifications: false,
+};
+
+export interface LoginHistoryEntry {
+  timestamp: string;
+  device: string;
+  platform: string;
+  userAgent: string;
+}
+
+export interface PublicProfileRecord {
+  uid: string;
+  displayName: string;
+  username: string;
+  photoURL?: string;
+  bannerUrl?: string;
+  bio: string;
+  pronouns?: string;
+  website?: string;
+  socialLinks?: SocialLinks;
+  favoriteQuote?: string;
+  statusMessage?: string;
+  accentColor?: string;
+  role: UserRole;
+  verifiedCreator: boolean;
+  staffStatus?: string;
+  customAdminBanner?: string;
+  pinnedAuId?: string;
+  favoriteGenres?: string[];
+  privacy: UserPrivacySettings;
+  followersCount: number;
+  followingCount: number;
+  online?: boolean;
+  lastActiveAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AccountStatus = 'active' | 'disabled' | 'suspended' | 'banned' | 'deleted';
+
+export interface AdminUserRecord {
+  uid: string;
+  displayName: string;
+  username: string;
+  email: string;
+  photoURL?: string;
+  bannerUrl?: string;
+  bio?: string;
+  pronouns?: string;
+  website?: string;
+  socialLinks?: SocialLinks;
+  favoriteQuote?: string;
+  statusMessage?: string;
+  accentColor?: string;
+  role: UserRole;
+  verifiedCreator: boolean;
+  status: AccountStatus;
+  staffStatus?: string;
+  customAdminBanner?: string;
+  customPermissions?: Partial<Record<PermissionKey, boolean>>;
+  twoFactorEnabled?: boolean;
+  lastLoginAt?: string;
+  lastActiveAt?: string;
+  lastDeviceLabel?: string;
+  loginHistory?: LoginHistoryEntry[];
+  forceLogoutAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AuStoryStatus = 'ongoing' | 'completed' | 'hiatus' | 'cancelled';
+export type AuVisibility = 'public' | 'unlisted' | 'private';
+export type ReadingDirection = 'ltr' | 'rtl' | 'vertical';
+export type ModerationContentStatus = 'active' | 'hidden' | 'removed' | 'archived';
+
+export type ReportCategory =
+  | 'plagiarism'
+  | 'copyright'
+  | 'spam'
+  | 'harassment'
+  | 'hate_speech'
+  | 'impersonation'
+  | 'nsfw'
+  | 'violence'
+  | 'misinformation'
+  | 'scam'
+  | 'fake_account'
+  | 'other';
+
+export const REPORT_CATEGORIES: { id: ReportCategory; label: string; defaultPriority: ReportPriority }[] = [
+  { id: 'plagiarism', label: 'Plagiarism', defaultPriority: 'high' },
+  { id: 'copyright', label: 'Copyright Infringement', defaultPriority: 'high' },
+  { id: 'harassment', label: 'Harassment', defaultPriority: 'high' },
+  { id: 'hate_speech', label: 'Hate Speech', defaultPriority: 'critical' },
+  { id: 'violence', label: 'Violence / Threats', defaultPriority: 'critical' },
+  { id: 'nsfw', label: 'NSFW / Explicit Content', defaultPriority: 'medium' },
+  { id: 'impersonation', label: 'Impersonation', defaultPriority: 'high' },
+  { id: 'scam', label: 'Scam / Phishing', defaultPriority: 'critical' },
+  { id: 'misinformation', label: 'Misinformation', defaultPriority: 'medium' },
+  { id: 'spam', label: 'Spam / Flooding', defaultPriority: 'low' },
+  { id: 'fake_account', label: 'Fake Account', defaultPriority: 'medium' },
+  { id: 'other', label: 'Other', defaultPriority: 'low' },
+];
+
+export type ReportStatus =
+  | 'pending'
+  | 'reviewing'
+  | 'needs_info'
+  | 'escalated'
+  | 'resolved'
+  | 'rejected';
+
+export type ReportPriority = 'low' | 'medium' | 'high' | 'critical';
+
+export interface ModerationReportRecord {
+  id: string;
+  category: ReportCategory;
+  reporterId: string;
+  reporterName: string;
+  reportedUserId: string;
+  reportedUserName: string;
+  targetType: 'au' | 'comment' | 'user';
+  targetId: string;
+  targetTitle: string;
+  description: string;
+  evidenceUrls: string[];
+  status: ReportStatus;
+  priority: ReportPriority;
+  assignedToUid?: string;
+  assignedToName?: string;
+  resolutionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReportInternalNote {
+  id: string;
+  authorId: string;
+  authorName: string;
+  note: string;
+  createdAt: string;
+}
+
+export type WarningLevel = 'first_warning' | 'second_warning' | 'final_warning';
+
+export interface UserWarningRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  level: WarningLevel;
+  reason: string;
+  moderatorId: string;
+  moderatorName: string;
+  expiresAt?: string;
+  acknowledged: boolean;
+  createdAt: string;
+}
+
+export type BanType =
+  | 'temporary_ban'
+  | 'permanent_ban'
+  | 'publishing_restriction'
+  | 'comment_restriction'
+  | 'account_suspension';
+
+export interface UserBanRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  type: BanType;
+  reason: string;
+  durationDays?: number;
+  expiresAt?: string;
+  appealEligible: boolean;
+  active: boolean;
+  moderatorId: string;
+  moderatorName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AppealStatus = 'pending' | 'needs_info' | 'approved' | 'rejected';
+
+export interface AppealRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  banId?: string;
+  targetType: 'ban' | 'warning' | 'content';
+  targetSummary: string;
+  reason: string;
+  details: string;
+  proofUrl?: string;
+  status: AppealStatus;
+  staffResponse?: string;
+  reviewedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AnnouncementCategory =
+  | 'Website News'
+  | 'Announcement'
+  | 'Update'
+  | 'Patch Notes'
+  | 'Event'
+  | 'Maintenance Notice'
+  | 'Community Guidelines'
+  | 'Emergency Notice';
+
+export interface AnnouncementRecord {
+  id: string;
+  title: string;
+  body: string;
+  category: AnnouncementCategory;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorRole: UserRole;
+  authorPhotoUrl?: string;
+  pinned: boolean;
+  emergency: boolean;
+  active: boolean;
+  targetAudience: 'everyone' | 'verified_creators' | 'moderators' | 'selected_users';
+  targetUserIds: string[];
+  scheduledFor?: string;
+  actionLabel?: string;
+  actionUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type UserNotificationType =
+  | 'like'
+  | 'favorite'
+  | 'repost'
+  | 'comment'
+  | 'reply'
+  | 'follow'
+  | 'featured'
+  | 'report_update'
+  | 'announcement'
+  | 'maintenance'
+  | 'warning'
+  | 'appeal_update'
+  | 'verification';
+
+export interface UserNotificationRecord {
+  id: string;
+  userId: string;
+  type: UserNotificationType;
+  actorId?: string;
+  actorName?: string;
+  actorPhotoUrl?: string;
+  title: string;
+  message: string;
+  targetType?: 'au' | 'profile' | 'report' | 'appeal' | 'announcement';
+  targetId?: string;
+  read: boolean;
+  archived: boolean;
+  createdAt: string;
+}
+
+export type AdminNotificationType =
+  | 'new_user'
+  | 'new_report'
+  | 'appeal'
+  | 'trending_au'
+  | 'verification_request'
+  | 'security_alert'
+  | 'system_issue';
+
+export interface AdminNotificationRecord {
+  id: string;
+  type: AdminNotificationType;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  targetId?: string;
+  read: boolean;
+  archived: boolean;
+  createdAt: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  actorId: string;
+  actorName: string;
+  actorRole: UserRole;
+  action: string;
+  targetType: 'user' | 'au' | 'comment' | 'report' | 'announcement' | 'settings' | 'appeal' | 'verification';
+  targetId: string;
+  targetLabel: string;
+  reason: string;
+  result: 'success' | 'blocked' | 'failed';
+  createdAt: string;
+}
+
+export interface VerificationRequestRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  username: string;
+  portfolioUrl?: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  reviewNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebsiteSettingsRecord {
+  id: string;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  homepageBannerTitle: string;
+  homepageBannerSubtitle: string;
+  homepageBannerCta?: string;
+  featuredCreatorIds: string[];
+  categories: string[];
+  genres: string[];
+  popularTags: string[];
+  communityGuidelines: string;
+  termsOfService: string;
+  privacyPolicy: string;
+  rolePermissions: RolePermissionsMatrix;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export function sanitizeSafeHttpUrl(url: string | undefined | null): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}

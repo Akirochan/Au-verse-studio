@@ -1,0 +1,1688 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  cleanId,
+  normalizeRole,
+  stripUndefinedDeep,
+  toIso,
+} from './firestoreSync';
+import {
+  AccountStatus,
+  AdminNotificationRecord,
+  AdminNotificationType,
+  AppealRecord,
+  AppealStatus,
+  AuditLogRecord,
+  BanType,
+  DEFAULT_PRIVACY_SETTINGS,
+  DEFAULT_ROLE_PERMISSIONS,
+  ModerationContentStatus,
+  ModerationReportRecord,
+  PermissionKey,
+  PublicProfileRecord,
+  ReportCategory,
+  ReportInternalNote,
+  ReportPriority,
+  ReportStatus,
+  RolePermissionsMatrix,
+  SocialLinks,
+  UserBanRecord,
+  UserNotificationRecord,
+  UserNotificationType,
+  UserPrivacySettings,
+  UserRole,
+  UserWarningRecord,
+  VerificationRequestRecord,
+  WarningLevel,
+  WebsiteSettingsRecord,
+} from '../types/moderation';
+
+export const DEFAULT_WEBSITE_SETTINGS: WebsiteSettingsRecord = {
+  id: 'global',
+  maintenanceMode: false,
+  maintenanceMessage:
+    'AUVERSE Studio is undergoing scheduled maintenance. Please check back shortly.',
+  homepageBannerTitle: 'Welcome to AUVERSE Studio',
+  homepageBannerSubtitle:
+    'Design, publish, and explore Alternate Universe chat stories, social threads, and visual narratives.',
+  homepageBannerCta: 'Explore Community AUs',
+  featuredCreatorIds: [],
+  categories: [
+    'Campus Romance',
+    'Social Thread',
+    'Visual AU',
+    'Thriller / Drama',
+    'Slice of Life',
+    'Fantasy / Sci-Fi',
+    'Mystery',
+    'General AU',
+  ],
+  genres: [
+    'Angst',
+    'Fluff',
+    'Slow Burn',
+    'Mystery',
+    'Sci-Fi',
+    'Modern AU',
+    'Soulmate AU',
+    'Enemies to Lovers',
+  ],
+  popularTags: ['angst', 'slowburn', 'campus', 'textfic', 'twt-au', 'mystery', 'foundfamily'],
+  communityGuidelines:
+    'AUVERSE Studio is built for collaborative, creative Alternate Universe storytelling. Treat fellow writers, readers, and moderators with respect. Harassment, hate speech, doxxing, plagiarism, NSFW exploitation, and impersonation are prohibited.',
+  termsOfService:
+    'Creators retain rights to original writing and custom layouts published on AUVERSE Studio. By publishing online, you grant AUVERSE Studio permission to display your public AUs in the community Explore feed.',
+  privacyPolicy:
+    'Reports and moderator investigation notes are strictly confidential. Reporter identities are never disclosed to reported users. Private profile settings control follower, comment, and reading list visibility.',
+  rolePermissions: DEFAULT_ROLE_PERMISSIONS,
+  updatedAt: new Date().toISOString(),
+};
+
+// ============================================================================
+// Public Profiles, Followers, Following, Bookmarks
+// ============================================================================
+
+function mapPublicProfile(id: string, data: Record<string, unknown>): PublicProfileRecord {
+  const rawPrivacy = (data.privacy || {}) as Partial<UserPrivacySettings>;
+  return {
+    uid: String(data.uid || id),
+    displayName: String(data.displayName || 'AU Creator'),
+    username: String(data.username || 'au_creator'),
+    photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+    bannerUrl: typeof data.bannerUrl === 'string' ? data.bannerUrl : undefined,
+    bio: String(data.bio || ''),
+    pronouns: typeof data.pronouns === 'string' ? data.pronouns : undefined,
+    website: typeof data.website === 'string' ? data.website : undefined,
+    socialLinks:
+      data.socialLinks && typeof data.socialLinks === 'object'
+        ? (data.socialLinks as SocialLinks)
+        : undefined,
+    favoriteQuote:
+      typeof data.favoriteQuote === 'string' ? data.favoriteQuote : undefined,
+    statusMessage:
+      typeof data.statusMessage === 'string' ? data.statusMessage : undefined,
+    accentColor: typeof data.accentColor === 'string' ? data.accentColor : undefined,
+    role: normalizeRole(data.role),
+    verifiedCreator: Boolean(data.verifiedCreator),
+    staffStatus: typeof data.staffStatus === 'string' ? data.staffStatus : undefined,
+    customAdminBanner:
+      typeof data.customAdminBanner === 'string' ? data.customAdminBanner : undefined,
+    pinnedAuId: typeof data.pinnedAuId === 'string' ? data.pinnedAuId : undefined,
+    favoriteGenres: Array.isArray(data.favoriteGenres)
+      ? data.favoriteGenres.map(String)
+      : [],
+    privacy: {
+      ...DEFAULT_PRIVACY_SETTINGS,
+      ...rawPrivacy,
+    },
+    followersCount: Number(data.followersCount || 0),
+    followingCount: Number(data.followingCount || 0),
+    online: Boolean(data.online),
+    lastActiveAt:
+      typeof data.lastActiveAt === 'string' ? data.lastActiveAt : undefined,
+    createdAt: toIso(data.createdAt),
+    updatedAt: toIso(data.updatedAt),
+  };
+}
+
+export async function listPublicProfiles(): Promise<PublicProfileRecord[]> {
+  const path = 'public_profiles';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs.map((d) => mapPublicProfile(d.id, d.data() as Record<string, unknown>));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function getPublicProfile(uid: string): Promise<PublicProfileRecord | null> {
+  const clean = cleanId(uid);
+  const path = `public_profiles/${clean}`;
+  try {
+    const snap = await getDoc(doc(db, 'public_profiles', clean));
+    if (!snap.exists()) return null;
+    return mapPublicProfile(snap.id, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function updateMyProfile(
+  uid: string,
+  patch: Partial<{
+    displayName: string;
+    username: string;
+    photoURL: string;
+    bannerUrl: string;
+    bio: string;
+    pronouns: string;
+    website: string;
+    socialLinks: SocialLinks;
+    favoriteQuote: string;
+    statusMessage: string;
+    accentColor: string;
+    staffStatus: string;
+    customAdminBanner: string;
+    pinnedAuId: string;
+    favoriteGenres: string[];
+    privacy: UserPrivacySettings;
+    twoFactorEnabled: boolean;
+  }>
+): Promise<void> {
+  const clean = cleanId(uid);
+  const pubPayload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  const userPayload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (patch.displayName !== undefined) {
+    const val = patch.displayName.trim().slice(0, 100) || 'AU Creator';
+    pubPayload.displayName = val;
+    userPayload.displayName = val;
+  }
+  if (patch.username !== undefined) {
+    const val =
+      patch.username
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_.-]/g, '')
+        .slice(0, 64) || 'au_creator';
+    pubPayload.username = val;
+    userPayload.username = val;
+  }
+  if (patch.photoURL !== undefined) {
+    const val = patch.photoURL.slice(0, 240000);
+    pubPayload.photoURL = val;
+    userPayload.photoURL = val;
+  }
+  if (patch.bannerUrl !== undefined) {
+    const val = patch.bannerUrl.slice(0, 240000);
+    pubPayload.bannerUrl = val;
+    userPayload.bannerUrl = val;
+  }
+  if (patch.bio !== undefined) {
+    const val = patch.bio.slice(0, 600);
+    pubPayload.bio = val;
+    userPayload.bio = val;
+  }
+  if (patch.pronouns !== undefined) {
+    const val = patch.pronouns.slice(0, 40);
+    pubPayload.pronouns = val;
+    userPayload.pronouns = val;
+  }
+  if (patch.website !== undefined) {
+    const val = patch.website.slice(0, 300);
+    pubPayload.website = val;
+    userPayload.website = val;
+  }
+  if (patch.socialLinks !== undefined) {
+    const cleaned = stripUndefinedDeep(patch.socialLinks);
+    pubPayload.socialLinks = cleaned;
+    userPayload.socialLinks = cleaned;
+  }
+  if (patch.favoriteQuote !== undefined) {
+    const val = patch.favoriteQuote.slice(0, 240);
+    pubPayload.favoriteQuote = val;
+    userPayload.favoriteQuote = val;
+  }
+  if (patch.statusMessage !== undefined) {
+    const val = patch.statusMessage.slice(0, 140);
+    pubPayload.statusMessage = val;
+    userPayload.statusMessage = val;
+  }
+  if (patch.accentColor !== undefined) {
+    const val = patch.accentColor.slice(0, 32);
+    pubPayload.accentColor = val;
+    userPayload.accentColor = val;
+  }
+  if (patch.staffStatus !== undefined) {
+    const val = patch.staffStatus.slice(0, 80);
+    pubPayload.staffStatus = val;
+    userPayload.staffStatus = val;
+  }
+  if (patch.customAdminBanner !== undefined) {
+    const val = patch.customAdminBanner.slice(0, 240000);
+    pubPayload.customAdminBanner = val;
+    userPayload.customAdminBanner = val;
+  }
+  if (patch.pinnedAuId !== undefined) {
+    pubPayload.pinnedAuId = patch.pinnedAuId.slice(0, 128);
+  }
+  if (patch.favoriteGenres !== undefined) {
+    pubPayload.favoriteGenres = patch.favoriteGenres.slice(0, 12).map((g) => g.slice(0, 40));
+  }
+  if (patch.privacy !== undefined) {
+    pubPayload.privacy = stripUndefinedDeep(patch.privacy);
+  }
+  if (patch.twoFactorEnabled !== undefined) {
+    userPayload.twoFactorEnabled = Boolean(patch.twoFactorEnabled);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', clean), userPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${clean}`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'public_profiles', clean), pubPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `public_profiles/${clean}`);
+  }
+}
+
+export interface FollowEdgeRecord {
+  uid: string;
+  displayName?: string;
+  username?: string;
+  photoURL?: string;
+  createdAt: string;
+}
+
+export async function listFollowers(userId: string): Promise<FollowEdgeRecord[]> {
+  const clean = cleanId(userId);
+  const path = `public_profiles/${clean}/followers`;
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: String(data.uid || d.id),
+        displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+        username: typeof data.username === 'string' ? data.username : undefined,
+        photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+        createdAt: toIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listFollowing(userId: string): Promise<FollowEdgeRecord[]> {
+  const clean = cleanId(userId);
+  const path = `public_profiles/${clean}/following`;
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: String(data.uid || d.id),
+        displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+        username: typeof data.username === 'string' ? data.username : undefined,
+        photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+        createdAt: toIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function toggleFollowUser(input: {
+  followerUid: string;
+  followerName: string;
+  followerUsername?: string;
+  followerPhotoUrl?: string;
+  targetUid: string;
+  targetName: string;
+  targetUsername?: string;
+  targetPhotoUrl?: string;
+  currentlyFollowing: boolean;
+}): Promise<boolean> {
+  const fUid = cleanId(input.followerUid);
+  const tUid = cleanId(input.targetUid);
+  if (fUid === tUid) return false;
+
+  const followerRef = doc(db, `public_profiles/${tUid}/followers`, fUid);
+  const followingRef = doc(db, `public_profiles/${fUid}/following`, tUid);
+
+  try {
+    if (input.currentlyFollowing) {
+      await Promise.all([deleteDoc(followerRef), deleteDoc(followingRef)]);
+      return false;
+    } else {
+      await Promise.all([
+        setDoc(
+          followerRef,
+          stripUndefinedDeep({
+            uid: fUid,
+            displayName: input.followerName.slice(0, 100),
+            username: input.followerUsername?.slice(0, 64),
+            photoURL: input.followerPhotoUrl?.slice(0, 200000),
+            createdAt: serverTimestamp(),
+          })
+        ),
+        setDoc(
+          followingRef,
+          stripUndefinedDeep({
+            uid: tUid,
+            displayName: input.targetName.slice(0, 100),
+            username: input.targetUsername?.slice(0, 64),
+            photoURL: input.targetPhotoUrl?.slice(0, 200000),
+            createdAt: serverTimestamp(),
+          })
+        ),
+      ]);
+      await createUserNotification({
+        userId: tUid,
+        type: 'follow',
+        actorId: fUid,
+        actorName: input.followerName,
+        actorPhotoUrl: input.followerPhotoUrl,
+        title: `${input.followerName} followed you`,
+        message: 'You have a new follower in AUVERSE Studio.',
+        targetType: 'profile',
+        targetId: fUid,
+      }).catch(() => undefined);
+      return true;
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `public_profiles/${tUid}/followers/${fUid}`
+    );
+  }
+}
+
+export interface BookmarkRecord {
+  publishId: string;
+  title?: string;
+  authorName?: string;
+  category?: string;
+  coverColor?: string;
+  readingList?: string;
+  createdAt: string;
+}
+
+export async function listBookmarks(userId: string): Promise<BookmarkRecord[]> {
+  const clean = cleanId(userId);
+  const path = `public_profiles/${clean}/bookmarks`;
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        publishId: String(data.publishId || d.id),
+        title: typeof data.title === 'string' ? data.title : undefined,
+        authorName: typeof data.authorName === 'string' ? data.authorName : undefined,
+        category: typeof data.category === 'string' ? data.category : undefined,
+        coverColor: typeof data.coverColor === 'string' ? data.coverColor : undefined,
+        readingList: typeof data.readingList === 'string' ? data.readingList : 'Favorites',
+        createdAt: toIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function toggleBookmark(input: {
+  userId: string;
+  publishId: string;
+  title: string;
+  authorName: string;
+  category: string;
+  coverColor: string;
+  readingList?: string;
+  currentlyBookmarked: boolean;
+}): Promise<boolean> {
+  const uid = cleanId(input.userId);
+  const pubId = cleanId(input.publishId);
+  const ref = doc(db, `public_profiles/${uid}/bookmarks`, pubId);
+  const path = `public_profiles/${uid}/bookmarks/${pubId}`;
+  try {
+    if (input.currentlyBookmarked) {
+      await deleteDoc(ref);
+      return false;
+    } else {
+      await setDoc(
+        ref,
+        stripUndefinedDeep({
+          publishId: pubId,
+          title: input.title.slice(0, 140),
+          authorName: input.authorName.slice(0, 100),
+          category: input.category.slice(0, 60),
+          coverColor: input.coverColor.slice(0, 80),
+          readingList: (input.readingList || 'Reading List').slice(0, 60),
+          createdAt: serverTimestamp(),
+        })
+      );
+      return true;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ============================================================================
+// Published AU Social Interactions & Comment Controls
+// ============================================================================
+
+export async function fetchAuEngagements(publishId: string, currentUid: string) {
+  const clean = cleanId(publishId);
+  const [favSnap, repSnap] = await Promise.all([
+    getDocs(collection(db, `published_aus/${clean}/favorites`)),
+    getDocs(collection(db, `published_aus/${clean}/reposts`)),
+  ]);
+  return {
+    favoritesCount: favSnap.size,
+    favoritedByMe: favSnap.docs.some((d) => d.id === currentUid),
+    repostsCount: repSnap.size,
+    repostedByMe: repSnap.docs.some((d) => d.id === currentUid),
+  };
+}
+
+export async function togglePublishedAuFavorite(
+  publishId: string,
+  currentUid: string,
+  currentlyFavorited: boolean,
+  nextCountHint?: number
+): Promise<boolean> {
+  const clean = cleanId(publishId);
+  const ref = doc(db, `published_aus/${clean}/favorites`, currentUid);
+  try {
+    if (currentlyFavorited) {
+      await deleteDoc(ref);
+      if (typeof nextCountHint === 'number') {
+        await updateDoc(doc(db, 'published_aus', clean), {
+          favoritesCount: Math.max(0, nextCountHint),
+        }).catch(() => undefined);
+      }
+      return false;
+    } else {
+      await setDoc(ref, { userId: currentUid, createdAt: serverTimestamp() });
+      if (typeof nextCountHint === 'number') {
+        await updateDoc(doc(db, 'published_aus', clean), {
+          favoritesCount: Math.max(1, nextCountHint),
+        }).catch(() => undefined);
+      }
+      return true;
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `published_aus/${clean}/favorites/${currentUid}`
+    );
+  }
+}
+
+export async function togglePublishedAuRepost(
+  publishId: string,
+  currentUid: string,
+  currentlyReposted: boolean,
+  nextCountHint?: number
+): Promise<boolean> {
+  const clean = cleanId(publishId);
+  const ref = doc(db, `published_aus/${clean}/reposts`, currentUid);
+  try {
+    if (currentlyReposted) {
+      await deleteDoc(ref);
+      if (typeof nextCountHint === 'number') {
+        await updateDoc(doc(db, 'published_aus', clean), {
+          repostsCount: Math.max(0, nextCountHint),
+        }).catch(() => undefined);
+      }
+      return false;
+    } else {
+      await setDoc(ref, { userId: currentUid, createdAt: serverTimestamp() });
+      if (typeof nextCountHint === 'number') {
+        await updateDoc(doc(db, 'published_aus', clean), {
+          repostsCount: Math.max(1, nextCountHint),
+        }).catch(() => undefined);
+      }
+      return true;
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `published_aus/${clean}/reposts/${currentUid}`
+    );
+  }
+}
+
+export async function bumpAuCounter(
+  publishId: string,
+  field: 'viewsCount' | 'sharesCount' | 'commentsCount',
+  nextValue: number
+): Promise<void> {
+  const clean = cleanId(publishId);
+  try {
+    await updateDoc(doc(db, 'published_aus', clean), {
+      [field]: Math.max(0, nextValue),
+    });
+  } catch {
+    // Non-blocking counter update
+  }
+}
+
+export async function editPublishedAuComment(
+  publishId: string,
+  commentId: string,
+  text: string
+): Promise<void> {
+  const cleanPub = cleanId(publishId);
+  const cleanCmt = cleanId(commentId);
+  const path = `published_aus/${cleanPub}/comments/${cleanCmt}`;
+  try {
+    await updateDoc(doc(db, `published_aus/${cleanPub}/comments`, cleanCmt), {
+      text: text.trim().slice(0, 1000),
+      editedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function pinPublishedAuComment(
+  publishId: string,
+  commentId: string,
+  pinned: boolean
+): Promise<void> {
+  const cleanPub = cleanId(publishId);
+  const cleanCmt = cleanId(commentId);
+  const path = `published_aus/${cleanPub}/comments/${cleanCmt}`;
+  try {
+    await updateDoc(doc(db, `published_aus/${cleanPub}/comments`, cleanCmt), {
+      pinned,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchCommentLikes(
+  publishId: string,
+  commentId: string,
+  currentUid: string
+): Promise<{ count: number; likedByMe: boolean }> {
+  const cleanPub = cleanId(publishId);
+  const cleanCmt = cleanId(commentId);
+  const snap = await getDocs(
+    collection(db, `published_aus/${cleanPub}/comments/${cleanCmt}/likes`)
+  );
+  return {
+    count: snap.size,
+    likedByMe: snap.docs.some((d) => d.id === currentUid),
+  };
+}
+
+export async function toggleCommentLike(
+  publishId: string,
+  commentId: string,
+  currentUid: string,
+  currentlyLiked: boolean,
+  nextCount: number
+): Promise<boolean> {
+  const cleanPub = cleanId(publishId);
+  const cleanCmt = cleanId(commentId);
+  const likeRef = doc(
+    db,
+    `published_aus/${cleanPub}/comments/${cleanCmt}/likes`,
+    currentUid
+  );
+  const cmtRef = doc(db, `published_aus/${cleanPub}/comments`, cleanCmt);
+  if (currentlyLiked) {
+    await deleteDoc(likeRef);
+    await updateDoc(cmtRef, { likesCount: Math.max(0, nextCount) }).catch(() => undefined);
+    return false;
+  } else {
+    await setDoc(likeRef, { userId: currentUid, createdAt: serverTimestamp() });
+    await updateDoc(cmtRef, { likesCount: Math.max(1, nextCount) }).catch(() => undefined);
+    return true;
+  }
+}
+
+// ============================================================================
+// Confidential Reports & Internal Notes
+// ============================================================================
+
+export async function createReport(input: {
+  category: ReportCategory;
+  reporterId: string;
+  reporterName: string;
+  reportedUserId: string;
+  reportedUserName: string;
+  targetType: 'au' | 'comment' | 'user';
+  targetId: string;
+  targetTitle: string;
+  description: string;
+  evidenceUrls?: string[];
+  priority: ReportPriority;
+}): Promise<string> {
+  const reportId = cleanId(
+    `rpt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  const path = `reports/${reportId}`;
+  try {
+    await setDoc(doc(db, 'reports', reportId), {
+      id: reportId,
+      category: input.category,
+      reporterId: input.reporterId,
+      reporterName: (input.reporterName.trim() || 'Creator').slice(0, 100),
+      reportedUserId: cleanId(input.reportedUserId),
+      reportedUserName: (input.reportedUserName.trim() || 'User').slice(0, 100),
+      targetType: input.targetType,
+      targetId: input.targetId.slice(0, 128),
+      targetTitle: input.targetTitle.trim().slice(0, 160),
+      description: input.description.trim().slice(0, 2000),
+      evidenceUrls: (input.evidenceUrls || []).slice(0, 5).map((u) => u.slice(0, 400)),
+      status: 'pending',
+      priority: input.priority,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await createAdminNotification({
+      type: 'new_report',
+      severity: input.priority === 'critical' || input.priority === 'high' ? 'critical' : 'warning',
+      title: `New ${input.category.replace('_', ' ')} report`,
+      message: `${input.targetTitle.slice(0, 80)} (${input.targetType}) requires review.`,
+      targetId: reportId,
+    }).catch(() => undefined);
+    return reportId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+function mapReport(id: string, data: Record<string, unknown>): ModerationReportRecord {
+  return {
+    id,
+    category: (data.category as ReportCategory) || 'other',
+    reporterId: String(data.reporterId || ''),
+    reporterName: String(data.reporterName || 'Creator'),
+    reportedUserId: String(data.reportedUserId || ''),
+    reportedUserName: String(data.reportedUserName || 'User'),
+    targetType:
+      data.targetType === 'comment' || data.targetType === 'user' ? data.targetType : 'au',
+    targetId: String(data.targetId || ''),
+    targetTitle: String(data.targetTitle || 'Reported item'),
+    description: String(data.description || ''),
+    evidenceUrls: Array.isArray(data.evidenceUrls) ? data.evidenceUrls.map(String) : [],
+    status: (data.status as ReportStatus) || 'pending',
+    priority: (data.priority as ReportPriority) || 'medium',
+    assignedToUid:
+      typeof data.assignedToUid === 'string' ? data.assignedToUid : undefined,
+    assignedToName:
+      typeof data.assignedToName === 'string' ? data.assignedToName : undefined,
+    resolutionSummary:
+      typeof data.resolutionSummary === 'string' ? data.resolutionSummary : undefined,
+    createdAt: toIso(data.createdAt),
+    updatedAt: toIso(data.updatedAt),
+  };
+}
+
+export async function listReportsAdmin(): Promise<ModerationReportRecord[]> {
+  const path = 'reports';
+  const prioRank: Record<ReportPriority, number> = {
+    critical: 0,
+    high: 1,
+    medium: 2,
+    low: 3,
+  };
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => mapReport(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => {
+        const pd = prioRank[a.priority] - prioRank[b.priority];
+        if (pd !== 0) return pd;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listMyReports(reporterUid: string): Promise<ModerationReportRecord[]> {
+  const path = 'reports';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('reporterId', '==', reporterUid))
+    );
+    return snap.docs
+      .map((d) => mapReport(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateReportAdmin(
+  reportId: string,
+  patch: Partial<{
+    status: ReportStatus;
+    priority: ReportPriority;
+    assignedToUid: string;
+    assignedToName: string;
+    resolutionSummary: string;
+  }>
+): Promise<void> {
+  const clean = cleanId(reportId);
+  const path = `reports/${clean}`;
+  try {
+    await updateDoc(
+      doc(db, 'reports', clean),
+      stripUndefinedDeep({
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.assignedToUid !== undefined
+          ? { assignedToUid: patch.assignedToUid.slice(0, 128) }
+          : {}),
+        ...(patch.assignedToName !== undefined
+          ? { assignedToName: patch.assignedToName.slice(0, 100) }
+          : {}),
+        ...(patch.resolutionSummary !== undefined
+          ? { resolutionSummary: patch.resolutionSummary.slice(0, 800) }
+          : {}),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function addReportNote(
+  reportId: string,
+  input: { authorId: string; authorName: string; note: string }
+): Promise<string> {
+  const cleanRpt = cleanId(reportId);
+  const noteId = cleanId(`note_${Date.now().toString(36)}`);
+  const path = `reports/${cleanRpt}/notes/${noteId}`;
+  try {
+    await setDoc(doc(db, `reports/${cleanRpt}/notes`, noteId), {
+      id: noteId,
+      authorId: input.authorId,
+      authorName: (input.authorName.trim() || 'Moderator').slice(0, 100),
+      note: input.note.trim().slice(0, 1200),
+      createdAt: serverTimestamp(),
+    });
+    return noteId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listReportNotes(reportId: string): Promise<ReportInternalNote[]> {
+  const cleanRpt = cleanId(reportId);
+  const path = `reports/${cleanRpt}/notes`;
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          authorId: String(data.authorId || ''),
+          authorName: String(data.authorName || 'Moderator'),
+          note: String(data.note || ''),
+          createdAt: toIso(data.createdAt),
+        };
+      })
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// ============================================================================
+// Warnings, Bans & Appeals
+// ============================================================================
+
+export async function issueWarning(input: {
+  userId: string;
+  userName: string;
+  level: WarningLevel;
+  reason: string;
+  moderatorId: string;
+  moderatorName: string;
+  expiresAt?: string;
+}): Promise<string> {
+  const warningId = cleanId(
+    `wrn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  const path = `warnings/${warningId}`;
+  try {
+    await setDoc(
+      doc(db, 'warnings', warningId),
+      stripUndefinedDeep({
+        id: warningId,
+        userId: cleanId(input.userId),
+        userName: input.userName.trim().slice(0, 100),
+        level: input.level,
+        reason: input.reason.trim().slice(0, 600),
+        moderatorId: input.moderatorId,
+        moderatorName: input.moderatorName.trim().slice(0, 100),
+        expiresAt: input.expiresAt ? input.expiresAt.slice(0, 64) : undefined,
+        acknowledged: false,
+        createdAt: serverTimestamp(),
+      })
+    );
+    await createUserNotification({
+      userId: cleanId(input.userId),
+      type: 'warning',
+      title: `Account Notice: ${input.level.replace('_', ' ')}`,
+      message: input.reason.trim().slice(0, 300),
+      targetType: 'appeal',
+      targetId: warningId,
+    }).catch(() => undefined);
+    return warningId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+function mapWarning(id: string, data: Record<string, unknown>): UserWarningRecord {
+  return {
+    id,
+    userId: String(data.userId || ''),
+    userName: String(data.userName || 'User'),
+    level: (data.level as WarningLevel) || 'first_warning',
+    reason: String(data.reason || ''),
+    moderatorId: String(data.moderatorId || ''),
+    moderatorName: String(data.moderatorName || 'Moderator'),
+    expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined,
+    acknowledged: Boolean(data.acknowledged),
+    createdAt: toIso(data.createdAt),
+  };
+}
+
+export async function listWarningsAdmin(): Promise<UserWarningRecord[]> {
+  const path = 'warnings';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => mapWarning(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listMyWarnings(uid: string): Promise<UserWarningRecord[]> {
+  const path = 'warnings';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('userId', '==', uid))
+    );
+    return snap.docs
+      .map((d) => mapWarning(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function acknowledgeWarning(warningId: string): Promise<void> {
+  const clean = cleanId(warningId);
+  await updateDoc(doc(db, 'warnings', clean), { acknowledged: true });
+}
+
+export async function issueBan(input: {
+  userId: string;
+  userName: string;
+  type: BanType;
+  reason: string;
+  durationDays?: number;
+  appealEligible: boolean;
+  moderatorId: string;
+  moderatorName: string;
+}): Promise<string> {
+  const banId = cleanId(
+    `ban_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  const path = `bans/${banId}`;
+  const expiresAt =
+    input.durationDays && input.durationDays > 0
+      ? new Date(Date.now() + input.durationDays * 86400_000).toISOString()
+      : undefined;
+  try {
+    await setDoc(
+      doc(db, 'bans', banId),
+      stripUndefinedDeep({
+        id: banId,
+        userId: cleanId(input.userId),
+        userName: input.userName.trim().slice(0, 100),
+        type: input.type,
+        reason: input.reason.trim().slice(0, 600),
+        durationDays: input.durationDays,
+        expiresAt,
+        appealEligible: input.appealEligible,
+        active: true,
+        moderatorId: input.moderatorId,
+        moderatorName: input.moderatorName.trim().slice(0, 100),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const nextStatus: AccountStatus =
+      input.type === 'permanent_ban' || input.type === 'temporary_ban'
+        ? 'banned'
+        : input.type === 'account_suspension'
+          ? 'suspended'
+          : 'active';
+
+    if (nextStatus !== 'active') {
+      await updateDoc(doc(db, 'users', cleanId(input.userId)), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+
+    return banId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+function mapBan(id: string, data: Record<string, unknown>): UserBanRecord {
+  return {
+    id,
+    userId: String(data.userId || ''),
+    userName: String(data.userName || 'User'),
+    type: (data.type as BanType) || 'temporary_ban',
+    reason: String(data.reason || ''),
+    durationDays:
+      typeof data.durationDays === 'number' ? data.durationDays : undefined,
+    expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined,
+    appealEligible: Boolean(data.appealEligible),
+    active: Boolean(data.active),
+    moderatorId: String(data.moderatorId || ''),
+    moderatorName: String(data.moderatorName || 'Moderator'),
+    createdAt: toIso(data.createdAt),
+    updatedAt: toIso(data.updatedAt),
+  };
+}
+
+export async function listBansAdmin(): Promise<UserBanRecord[]> {
+  const path = 'bans';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => mapBan(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listMyBans(uid: string): Promise<UserBanRecord[]> {
+  const path = 'bans';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('userId', '==', uid))
+    );
+    return snap.docs
+      .map((d) => mapBan(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function revokeBan(banId: string, userId: string): Promise<void> {
+  const clean = cleanId(banId);
+  await updateDoc(doc(db, 'bans', clean), {
+    active: false,
+    updatedAt: serverTimestamp(),
+  });
+  await updateDoc(doc(db, 'users', cleanId(userId)), {
+    status: 'active',
+    updatedAt: serverTimestamp(),
+  }).catch(() => undefined);
+}
+
+export async function submitAppeal(input: {
+  userId: string;
+  userName: string;
+  banId?: string;
+  targetType: 'ban' | 'warning' | 'content';
+  targetSummary: string;
+  reason: string;
+  details?: string;
+  proofUrl?: string;
+}): Promise<string> {
+  const appealId = cleanId(
+    `apl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  const path = `appeals/${appealId}`;
+  try {
+    await setDoc(
+      doc(db, 'appeals', appealId),
+      stripUndefinedDeep({
+        id: appealId,
+        userId: input.userId,
+        userName: input.userName.trim().slice(0, 100),
+        banId: input.banId ? cleanId(input.banId) : undefined,
+        targetType: input.targetType,
+        targetSummary: input.targetSummary.trim().slice(0, 200),
+        reason: input.reason.trim().slice(0, 400),
+        details: input.details ? input.details.trim().slice(0, 2000) : undefined,
+        proofUrl: input.proofUrl ? input.proofUrl.trim().slice(0, 400) : undefined,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await createAdminNotification({
+      type: 'appeal',
+      severity: 'warning',
+      title: `New ${input.targetType} appeal submitted`,
+      message: `${input.userName}: ${input.targetSummary.slice(0, 80)}`,
+      targetId: appealId,
+    }).catch(() => undefined);
+    return appealId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+function mapAppeal(id: string, data: Record<string, unknown>): AppealRecord {
+  return {
+    id,
+    userId: String(data.userId || ''),
+    userName: String(data.userName || 'User'),
+    banId: typeof data.banId === 'string' ? data.banId : undefined,
+    targetType:
+      data.targetType === 'warning' || data.targetType === 'content'
+        ? data.targetType
+        : 'ban',
+    targetSummary: String(data.targetSummary || ''),
+    reason: String(data.reason || ''),
+    details: String(data.details || ''),
+    proofUrl: typeof data.proofUrl === 'string' ? data.proofUrl : undefined,
+    status: (data.status as AppealStatus) || 'pending',
+    staffResponse:
+      typeof data.staffResponse === 'string' ? data.staffResponse : undefined,
+    reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+    createdAt: toIso(data.createdAt),
+    updatedAt: toIso(data.updatedAt),
+  };
+}
+
+export async function listAppealsAdmin(): Promise<AppealRecord[]> {
+  const path = 'appeals';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => mapAppeal(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listMyAppeals(uid: string): Promise<AppealRecord[]> {
+  const path = 'appeals';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('userId', '==', uid))
+    );
+    return snap.docs
+      .map((d) => mapAppeal(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function reviewAppealAdmin(
+  appealId: string,
+  patch: {
+    status: AppealStatus;
+    staffResponse: string;
+    reviewedBy: string;
+    targetUserId: string;
+  }
+): Promise<void> {
+  const clean = cleanId(appealId);
+  await updateDoc(doc(db, 'appeals', clean), {
+    status: patch.status,
+    staffResponse: patch.staffResponse.trim().slice(0, 1000),
+    reviewedBy: patch.reviewedBy.trim().slice(0, 100),
+    updatedAt: serverTimestamp(),
+  });
+  await createUserNotification({
+    userId: cleanId(patch.targetUserId),
+    type: 'appeal_update',
+    title: `Appeal ${patch.status.replace('_', ' ')}`,
+    message: patch.staffResponse.trim().slice(0, 300),
+    targetType: 'appeal',
+    targetId: clean,
+  }).catch(() => undefined);
+}
+
+// ============================================================================
+// Notifications (User + Admin)
+// ============================================================================
+
+export async function createUserNotification(input: {
+  userId: string;
+  type: UserNotificationType;
+  actorId?: string;
+  actorName?: string;
+  actorPhotoUrl?: string;
+  title: string;
+  message: string;
+  targetType?: UserNotificationRecord['targetType'];
+  targetId?: string;
+}): Promise<string> {
+  const notifId = cleanId(
+    `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  const path = `notifications/${notifId}`;
+  try {
+    await setDoc(
+      doc(db, 'notifications', notifId),
+      stripUndefinedDeep({
+        id: notifId,
+        userId: cleanId(input.userId),
+        type: input.type,
+        actorId: input.actorId ? cleanId(input.actorId) : undefined,
+        actorName: input.actorName ? input.actorName.slice(0, 100) : undefined,
+        actorPhotoUrl: input.actorPhotoUrl
+          ? input.actorPhotoUrl.slice(0, 200000)
+          : undefined,
+        title: input.title.trim().slice(0, 140),
+        message: input.message.trim().slice(0, 500),
+        targetType: input.targetType,
+        targetId: input.targetId ? cleanId(input.targetId) : undefined,
+        read: false,
+        archived: false,
+        createdAt: serverTimestamp(),
+      })
+    );
+    return notifId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listMyNotifications(uid: string): Promise<UserNotificationRecord[]> {
+  const path = 'notifications';
+  try {
+    const snap = await getDocs(query(collection(db, path), where('userId', '==', uid)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          userId: String(data.userId || ''),
+          type: (data.type as UserNotificationType) || 'announcement',
+          actorId: typeof data.actorId === 'string' ? data.actorId : undefined,
+          actorName: typeof data.actorName === 'string' ? data.actorName : undefined,
+          actorPhotoUrl:
+            typeof data.actorPhotoUrl === 'string' ? data.actorPhotoUrl : undefined,
+          title: String(data.title || ''),
+          message: String(data.message || ''),
+          targetType: data.targetType as UserNotificationRecord['targetType'],
+          targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
+          read: Boolean(data.read),
+          archived: Boolean(data.archived),
+          createdAt: toIso(data.createdAt),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function markUserNotification(
+  notifId: string,
+  patch: { read?: boolean; archived?: boolean }
+): Promise<void> {
+  const clean = cleanId(notifId);
+  await updateDoc(doc(db, 'notifications', clean), stripUndefinedDeep(patch));
+}
+
+export async function createAdminNotification(input: {
+  type: AdminNotificationType;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  targetId?: string;
+}): Promise<string> {
+  const notifId = cleanId(
+    `antf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  await setDoc(
+    doc(db, 'admin_notifications', notifId),
+    stripUndefinedDeep({
+      id: notifId,
+      type: input.type,
+      severity: input.severity,
+      title: input.title.trim().slice(0, 140),
+      message: input.message.trim().slice(0, 500),
+      targetId: input.targetId ? cleanId(input.targetId) : undefined,
+      read: false,
+      archived: false,
+      createdAt: serverTimestamp(),
+    })
+  );
+  return notifId;
+}
+
+export async function listAdminNotifications(): Promise<AdminNotificationRecord[]> {
+  const path = 'admin_notifications';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          type: (data.type as AdminNotificationType) || 'system_issue',
+          severity:
+            data.severity === 'critical' || data.severity === 'warning'
+              ? data.severity
+              : 'info',
+          title: String(data.title || ''),
+          message: String(data.message || ''),
+          targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
+          read: Boolean(data.read),
+          archived: Boolean(data.archived),
+          createdAt: toIso(data.createdAt),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function markAdminNotification(
+  notifId: string,
+  patch: { read?: boolean; archived?: boolean }
+): Promise<void> {
+  const clean = cleanId(notifId);
+  await updateDoc(doc(db, 'admin_notifications', clean), stripUndefinedDeep(patch));
+}
+
+// ============================================================================
+// Audit Logs, Verification Requests, Website Settings, Admin Moderation
+// ============================================================================
+
+export async function writeAuditLog(input: {
+  actorId: string;
+  actorName: string;
+  actorRole: UserRole;
+  action: string;
+  targetType: AuditLogRecord['targetType'];
+  targetId: string;
+  targetLabel: string;
+  reason: string;
+  result?: 'success' | 'blocked' | 'failed';
+}): Promise<void> {
+  const logId = cleanId(
+    `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
+  const path = `audit_logs/${logId}`;
+  try {
+    await setDoc(doc(db, 'audit_logs', logId), {
+      id: logId,
+      actorId: input.actorId,
+      actorName: (input.actorName.trim() || 'Staff').slice(0, 100),
+      actorRole: input.actorRole,
+      action: input.action.trim().slice(0, 80),
+      targetType: input.targetType,
+      targetId: (input.targetId || 'system').slice(0, 128),
+      targetLabel: (input.targetLabel || '').slice(0, 160),
+      reason: (input.reason.trim() || 'Administrative action').slice(0, 500),
+      result: input.result || 'success',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Audit log write skipped:', path, error);
+  }
+}
+
+export async function listAuditLogs(): Promise<AuditLogRecord[]> {
+  const path = 'audit_logs';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          actorId: String(data.actorId || ''),
+          actorName: String(data.actorName || 'Staff'),
+          actorRole: normalizeRole(data.actorRole),
+          action: String(data.action || ''),
+          targetType: (data.targetType as AuditLogRecord['targetType']) || 'settings',
+          targetId: String(data.targetId || ''),
+          targetLabel: String(data.targetLabel || ''),
+          reason: String(data.reason || ''),
+          result:
+            data.result === 'blocked' || data.result === 'failed'
+              ? data.result
+              : 'success',
+          createdAt: toIso(data.createdAt),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function submitVerificationRequest(input: {
+  userId: string;
+  userName: string;
+  username: string;
+  portfolioUrl?: string;
+  reason: string;
+}): Promise<string> {
+  const reqId = cleanId(`ver_${input.userId.slice(0, 12)}_${Date.now().toString(36)}`);
+  const path = `verification_requests/${reqId}`;
+  try {
+    await setDoc(
+      doc(db, 'verification_requests', reqId),
+      stripUndefinedDeep({
+        id: reqId,
+        userId: input.userId,
+        userName: input.userName.trim().slice(0, 100),
+        username: input.username.trim().slice(0, 64),
+        portfolioUrl: input.portfolioUrl ? input.portfolioUrl.trim().slice(0, 400) : undefined,
+        reason: input.reason.trim().slice(0, 800),
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await createAdminNotification({
+      type: 'verification_request',
+      severity: 'info',
+      title: `Verification request from ${input.userName}`,
+      message: input.reason.trim().slice(0, 200),
+      targetId: reqId,
+    }).catch(() => undefined);
+    return reqId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listVerificationRequestsAdmin(): Promise<VerificationRequestRecord[]> {
+  const path = 'verification_requests';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          userId: String(data.userId || ''),
+          userName: String(data.userName || 'Creator'),
+          username: String(data.username || 'creator'),
+          portfolioUrl:
+            typeof data.portfolioUrl === 'string' ? data.portfolioUrl : undefined,
+          reason: String(data.reason || ''),
+          status:
+            data.status === 'approved' || data.status === 'rejected'
+              ? data.status
+              : 'pending',
+          reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+          reviewNote: typeof data.reviewNote === 'string' ? data.reviewNote : undefined,
+          createdAt: toIso(data.createdAt),
+          updatedAt: toIso(data.updatedAt),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function reviewVerificationRequest(input: {
+  reqId: string;
+  userId: string;
+  approved: boolean;
+  reviewedBy: string;
+  reviewNote?: string;
+}): Promise<void> {
+  const clean = cleanId(input.reqId);
+  await updateDoc(
+    doc(db, 'verification_requests', clean),
+    stripUndefinedDeep({
+      status: input.approved ? 'approved' : 'rejected',
+      reviewedBy: input.reviewedBy.slice(0, 100),
+      reviewNote: input.reviewNote ? input.reviewNote.slice(0, 500) : undefined,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  if (input.approved) {
+    const uid = cleanId(input.userId);
+    await updateDoc(doc(db, 'users', uid), {
+      verifiedCreator: true,
+      role: 'verified_creator',
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+    await updateDoc(doc(db, 'public_profiles', uid), {
+      verifiedCreator: true,
+      role: 'verified_creator',
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
+  await createUserNotification({
+    userId: cleanId(input.userId),
+    type: 'verification',
+    title: input.approved
+      ? 'Creator verification approved!'
+      : 'Creator verification update',
+    message:
+      input.reviewNote ||
+      (input.approved
+        ? 'Your Verified Creator badge is now live across AUVERSE Studio.'
+        : 'Your verification request was not approved at this time.'),
+    targetType: 'profile',
+    targetId: cleanId(input.userId),
+  }).catch(() => undefined);
+}
+
+export async function getWebsiteSettings(): Promise<WebsiteSettingsRecord> {
+  const path = 'site_settings/global';
+  try {
+    const snap = await getDoc(doc(db, 'site_settings', 'global'));
+    if (!snap.exists()) return DEFAULT_WEBSITE_SETTINGS;
+    const data = snap.data();
+    return {
+      ...DEFAULT_WEBSITE_SETTINGS,
+      id: 'global',
+      maintenanceMode: Boolean(data.maintenanceMode),
+      maintenanceMessage:
+        typeof data.maintenanceMessage === 'string'
+          ? data.maintenanceMessage
+          : DEFAULT_WEBSITE_SETTINGS.maintenanceMessage,
+      homepageBannerTitle:
+        typeof data.homepageBannerTitle === 'string'
+          ? data.homepageBannerTitle
+          : DEFAULT_WEBSITE_SETTINGS.homepageBannerTitle,
+      homepageBannerSubtitle:
+        typeof data.homepageBannerSubtitle === 'string'
+          ? data.homepageBannerSubtitle
+          : DEFAULT_WEBSITE_SETTINGS.homepageBannerSubtitle,
+      homepageBannerCta:
+        typeof data.homepageBannerCta === 'string'
+          ? data.homepageBannerCta
+          : DEFAULT_WEBSITE_SETTINGS.homepageBannerCta,
+      featuredCreatorIds: Array.isArray(data.featuredCreatorIds)
+        ? data.featuredCreatorIds.map(String)
+        : [],
+      categories: Array.isArray(data.categories)
+        ? data.categories.map(String)
+        : DEFAULT_WEBSITE_SETTINGS.categories,
+      genres: Array.isArray(data.genres)
+        ? data.genres.map(String)
+        : DEFAULT_WEBSITE_SETTINGS.genres,
+      popularTags: Array.isArray(data.popularTags)
+        ? data.popularTags.map(String)
+        : DEFAULT_WEBSITE_SETTINGS.popularTags,
+      communityGuidelines:
+        typeof data.communityGuidelines === 'string'
+          ? data.communityGuidelines
+          : DEFAULT_WEBSITE_SETTINGS.communityGuidelines,
+      termsOfService:
+        typeof data.termsOfService === 'string'
+          ? data.termsOfService
+          : DEFAULT_WEBSITE_SETTINGS.termsOfService,
+      privacyPolicy:
+        typeof data.privacyPolicy === 'string'
+          ? data.privacyPolicy
+          : DEFAULT_WEBSITE_SETTINGS.privacyPolicy,
+      rolePermissions:
+        data.rolePermissions && typeof data.rolePermissions === 'object'
+          ? (data.rolePermissions as RolePermissionsMatrix)
+          : DEFAULT_ROLE_PERMISSIONS,
+      updatedAt: toIso(data.updatedAt),
+      updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+    };
+  } catch (error) {
+    console.warn('Using fallback website settings:', path, error);
+    return DEFAULT_WEBSITE_SETTINGS;
+  }
+}
+
+export async function saveWebsiteSettings(
+  settings: Partial<WebsiteSettingsRecord>,
+  updatedBy: string
+): Promise<void> {
+  const ref = doc(db, 'site_settings', 'global');
+  const existing = await getDoc(ref);
+  const payload = stripUndefinedDeep({
+    maintenanceMode: Boolean(settings.maintenanceMode),
+    maintenanceMessage: (
+      settings.maintenanceMessage ?? DEFAULT_WEBSITE_SETTINGS.maintenanceMessage
+    ).slice(0, 500),
+    homepageBannerTitle: (
+      settings.homepageBannerTitle ?? DEFAULT_WEBSITE_SETTINGS.homepageBannerTitle
+    ).slice(0, 140),
+    homepageBannerSubtitle: (
+      settings.homepageBannerSubtitle ?? DEFAULT_WEBSITE_SETTINGS.homepageBannerSubtitle
+    ).slice(0, 400),
+    homepageBannerCta: settings.homepageBannerCta
+      ? settings.homepageBannerCta.slice(0, 60)
+      : undefined,
+    featuredCreatorIds: (settings.featuredCreatorIds || []).slice(0, 20),
+    categories: (settings.categories || DEFAULT_WEBSITE_SETTINGS.categories).slice(0, 40),
+    genres: (settings.genres || DEFAULT_WEBSITE_SETTINGS.genres).slice(0, 40),
+    popularTags: (settings.popularTags || DEFAULT_WEBSITE_SETTINGS.popularTags).slice(0, 50),
+    communityGuidelines: (
+      settings.communityGuidelines ?? DEFAULT_WEBSITE_SETTINGS.communityGuidelines
+    ).slice(0, 15000),
+    termsOfService: (
+      settings.termsOfService ?? DEFAULT_WEBSITE_SETTINGS.termsOfService
+    ).slice(0, 15000),
+    privacyPolicy: (
+      settings.privacyPolicy ?? DEFAULT_WEBSITE_SETTINGS.privacyPolicy
+    ).slice(0, 15000),
+    rolePermissions: settings.rolePermissions || DEFAULT_ROLE_PERMISSIONS,
+    updatedBy: updatedBy.slice(0, 100),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (!existing.exists()) {
+    await setDoc(ref, { id: 'global', ...payload });
+  } else {
+    await updateDoc(ref, payload);
+  }
+}
+
+export async function adminUpdateUser(
+  uid: string,
+  patch: Partial<{
+    displayName: string;
+    username: string;
+    photoURL: string;
+    bannerUrl: string;
+    bio: string;
+    role: UserRole;
+    verifiedCreator: boolean;
+    status: AccountStatus;
+    staffStatus: string;
+    customAdminBanner: string;
+    customPermissions: Partial<Record<PermissionKey, boolean>>;
+    forceLogoutAt: string;
+  }>
+): Promise<void> {
+  const clean = cleanId(uid);
+  const userPatch = stripUndefinedDeep({
+    ...patch,
+    updatedAt: serverTimestamp(),
+  });
+  await updateDoc(doc(db, 'users', clean), userPatch);
+
+  const pubKeys = [
+    'displayName',
+    'username',
+    'photoURL',
+    'bannerUrl',
+    'bio',
+    'role',
+    'verifiedCreator',
+    'staffStatus',
+    'customAdminBanner',
+  ] as const;
+  const pubPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  let hasPubField = false;
+  for (const k of pubKeys) {
+    if (patch[k] !== undefined) {
+      pubPatch[k] = patch[k];
+      hasPubField = true;
+    }
+  }
+  if (hasPubField) {
+    await updateDoc(doc(db, 'public_profiles', clean), pubPatch).catch(() => undefined);
+  }
+}
+
+export async function forceLogoutUser(uid: string): Promise<void> {
+  const clean = cleanId(uid);
+  await updateDoc(doc(db, 'users', clean), {
+    forceLogoutAt: new Date().toISOString(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function moderatePublishedAu(
+  publishId: string,
+  patch: Partial<{
+    featured: boolean;
+    category: string;
+    tags: string[];
+    moderationStatus: ModerationContentStatus;
+    moderationReason: string;
+    commentsLocked: boolean;
+    interactionsDisabled: boolean;
+    shadowHidden: boolean;
+    archived: boolean;
+  }>
+): Promise<void> {
+  const clean = cleanId(publishId);
+  await updateDoc(
+    doc(db, 'published_aus', clean),
+    stripUndefinedDeep({
+      ...patch,
+      updatedAt: serverTimestamp(),
+    })
+  );
+}

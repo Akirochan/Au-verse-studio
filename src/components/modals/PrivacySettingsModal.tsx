@@ -1,45 +1,38 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Eye, Laptop, Lock, Save, Shield, X } from 'lucide-react';
+import { Lock, Save, ShieldCheck, X } from 'lucide-react';
+import { updateMyProfile } from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
-  listUserLoginHistory,
-  updateMyPrivacyAndNotifications,
-} from '../../lib/moderationSync';
-import {
-  AdminUserRecord,
-  DEFAULT_NOTIFICATION_PREFS,
   DEFAULT_PRIVACY_SETTINGS,
-  LoginHistoryRecord,
-  NotificationPrefs,
-  PrivacySettings,
+  PublicProfileRecord,
+  UserPrivacySettings,
 } from '../../types/moderation';
-import { BrandLogo } from '../BrandLogo';
 
 export function PrivacySettingsModal({
-  authUser,
-  userProfile,
+  authUserUid,
+  myProfile,
+  twoFactorEnabledInitial,
   onSaved,
 }: {
-  authUser: { uid: string };
-  userProfile: AdminUserRecord | null;
+  authUserUid: string;
+  myProfile: PublicProfileRecord | null;
+  twoFactorEnabledInitial?: boolean;
   onSaved: () => void;
 }) {
   const { isPrivacyModalOpen, setPrivacyModalOpen, pushToast } = useStudioStore();
-
-  const [privacy, setPrivacy] = useState<PrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
-  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(DEFAULT_NOTIFICATION_PREFS);
-  const [loginHistory, setLoginHistory] = useState<LoginHistoryRecord[]>([]);
+  const [privacy, setPrivacy] = useState<UserPrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (isPrivacyModalOpen) {
-      setPrivacy(userProfile?.privacySettings || DEFAULT_PRIVACY_SETTINGS);
-      setNotifPrefs(userProfile?.notificationPrefs || DEFAULT_NOTIFICATION_PREFS);
-      listUserLoginHistory(authUser.uid)
-        .then(setLoginHistory)
-        .catch(() => setLoginHistory([]));
+      setPrivacy({
+        ...DEFAULT_PRIVACY_SETTINGS,
+        ...(myProfile?.privacy || {}),
+      });
+      setTwoFactorEnabled(Boolean(twoFactorEnabledInitial));
     }
-  }, [isPrivacyModalOpen, userProfile, authUser.uid]);
+  }, [isPrivacyModalOpen, myProfile, twoFactorEnabledInitial]);
 
   if (!isPrivacyModalOpen) return null;
 
@@ -47,12 +40,19 @@ export function PrivacySettingsModal({
     e.preventDefault();
     setSaving(true);
     try {
-      await updateMyPrivacyAndNotifications(authUser.uid, privacy, notifPrefs);
-      pushToast({ type: 'success', title: 'Privacy & notification preferences saved' });
+      await updateMyProfile(authUserUid, {
+        privacy,
+        twoFactorEnabled,
+      });
       onSaved();
       setPrivacyModalOpen(false);
-    } catch {
-      pushToast({ type: 'error', title: 'Could not save privacy settings' });
+      pushToast({ type: 'success', title: 'Privacy & notification settings saved' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Failed to save privacy settings',
+        message: err instanceof Error ? err.message : undefined,
+      });
     } finally {
       setSaving(false);
     }
@@ -65,29 +65,29 @@ export function PrivacySettingsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-w-2xl w-full max-h-[90vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
+        className="max-w-xl w-full max-h-[90vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
-          <BrandLogo size={28} subtitle="Privacy, Notifications & Active Devices" />
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-sky-400" />
+            <h2 className="text-sm font-bold font-display">Privacy, Security & Notification Preferences</h2>
+          </div>
           <button
             onClick={() => setPrivacyModalOpen(false)}
             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white"
             aria-label="Close Privacy Settings"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-6">
-          <section className="space-y-3">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-sky-400" />
-              Profile & Audience Privacy Controls
-            </h3>
+        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+          <div className="space-y-3">
+            <div className="font-bold text-slate-900 dark:text-white">Account Privacy</div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
                   Profile Visibility
                 </label>
                 <select
@@ -95,18 +95,18 @@ export function PrivacySettingsModal({
                   onChange={(e) =>
                     setPrivacy((p) => ({
                       ...p,
-                      profileVisibility: e.target.value as 'public' | 'private',
+                      profileVisibility: e.target.value as UserPrivacySettings['profileVisibility'],
                     }))
                   }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
                 >
-                  <option value="public">Public Profile</option>
-                  <option value="private">Private Profile</option>
+                  <option value="public">Public (Everyone)</option>
+                  <option value="private">Private (Hidden bio & followers)</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
                   Who Can Follow You
                 </label>
                 <select
@@ -114,10 +114,10 @@ export function PrivacySettingsModal({
                   onChange={(e) =>
                     setPrivacy((p) => ({
                       ...p,
-                      whoCanFollow: e.target.value as PrivacySettings['whoCanFollow'],
+                      whoCanFollow: e.target.value as UserPrivacySettings['whoCanFollow'],
                     }))
                   }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
                 >
                   <option value="everyone">Everyone</option>
                   <option value="verified_only">Verified Creators Only</option>
@@ -126,7 +126,7 @@ export function PrivacySettingsModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
                   Who Can Comment on Your AUs
                 </label>
                 <select
@@ -134,30 +134,10 @@ export function PrivacySettingsModal({
                   onChange={(e) =>
                     setPrivacy((p) => ({
                       ...p,
-                      whoCanComment: e.target.value as PrivacySettings['whoCanComment'],
+                      whoCanComment: e.target.value as UserPrivacySettings['whoCanComment'],
                     }))
                   }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
-                >
-                  <option value="everyone">Everyone</option>
-                  <option value="followers">Followers Only</option>
-                  <option value="nobody">Comments Disabled</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">
-                  Who Can Message You (Direct Messages)
-                </label>
-                <select
-                  value={privacy.whoCanMessage}
-                  onChange={(e) =>
-                    setPrivacy((p) => ({
-                      ...p,
-                      whoCanMessage: e.target.value as PrivacySettings['whoCanMessage'],
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
                 >
                   <option value="everyone">Everyone</option>
                   <option value="followers">Followers Only</option>
@@ -166,144 +146,107 @@ export function PrivacySettingsModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">
-                  Reading List Visibility
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  Reading Lists Visibility
                 </label>
                 <select
-                  value={privacy.readingListVisibility}
+                  value={privacy.whoCanViewReadingLists}
                   onChange={(e) =>
                     setPrivacy((p) => ({
                       ...p,
-                      readingListVisibility: e.target.value as PrivacySettings['readingListVisibility'],
+                      whoCanViewReadingLists:
+                        e.target.value as UserPrivacySettings['whoCanViewReadingLists'],
                     }))
                   }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
                 >
-                  <option value="public">Public</option>
+                  <option value="everyone">Everyone</option>
                   <option value="followers">Followers Only</option>
-                  <option value="private">Private (Only Me)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">
-                  Activity Visibility
-                </label>
-                <select
-                  value={privacy.activityVisibility}
-                  onChange={(e) =>
-                    setPrivacy((p) => ({
-                      ...p,
-                      activityVisibility: e.target.value as PrivacySettings['activityVisibility'],
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
-                >
-                  <option value="public">Public Activity</option>
-                  <option value="followers">Followers Only</option>
-                  <option value="hidden">Hidden</option>
+                  <option value="only_me">Only Me</option>
                 </select>
               </div>
             </div>
 
-            <label className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs cursor-pointer">
-              <span className="flex items-center gap-2 font-medium">
-                <Eye className="w-3.5 h-3.5 text-sky-400" />
-                Show Online Status Visibility
-              </span>
-              <input
-                type="checkbox"
-                checked={privacy.onlineStatusVisible}
-                onChange={(e) =>
-                  setPrivacy((p) => ({ ...p, onlineStatusVisible: e.target.checked }))
-                }
-                className="accent-sky-500 w-4 h-4"
-              />
-            </label>
-          </section>
-
-          <section className="space-y-3">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Bell className="w-3.5 h-3.5 text-sky-400" />
-              Notification Preferences
-            </h3>
-            <div className="space-y-2">
+            <div className="space-y-2 pt-1">
               {(
                 [
-                  ['inApp', 'In-App Notifications (Reports, Appeals & Safety Alerts)'],
-                  ['email', 'Email Notifications (Security & Account Standing)'],
-                  ['push', 'Push Notifications (Upcoming Browser Support)'],
-                  ['announcements', 'Studio Announcements & Updates'],
-                ] as [keyof NotificationPrefs, string][]
+                  ['showOnlineStatus', 'Show online status indicator'],
+                  ['showActivity', 'Show activity & engagement counts publicly'],
+                ] as [keyof UserPrivacySettings, string][]
               ).map(([key, label]) => (
-                <label
-                  key={key}
-                  className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs cursor-pointer"
-                >
-                  <span className="font-medium">{label}</span>
+                <label key={key} className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <span>{label}</span>
                   <input
                     type="checkbox"
-                    checked={notifPrefs[key]}
+                    checked={Boolean(privacy[key])}
                     onChange={(e) =>
-                      setNotifPrefs((n) => ({ ...n, [key]: e.target.checked }))
+                      setPrivacy((p) => ({ ...p, [key]: e.target.checked }))
                     }
-                    className="accent-sky-500 w-4 h-4"
+                    className="rounded accent-sky-500"
                   />
                 </label>
               ))}
             </div>
-          </section>
+          </div>
 
-          <section className="space-y-2.5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Laptop className="w-3.5 h-3.5 text-sky-400" />
-              Recent Login History & Devices ({loginHistory.length})
-            </h3>
-            {loginHistory.length === 0 ? (
-              <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-white/10 text-xs text-slate-500">
-                No device sign-in records recorded yet.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-200 dark:divide-white/10 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0D1424] overflow-hidden">
-                {loginHistory.slice(0, 8).map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold flex items-center gap-1.5">
-                        <span className="truncate">{entry.deviceLabel}</span>
-                        {entry.suspicious && (
-                          <span className="text-[10px] font-bold text-amber-400 flex items-center gap-0.5">
-                            <Shield className="w-3 h-3" /> New Device Alert
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-500 font-mono-nums">
-                        {entry.timezone || 'UTC'} · {new Date(entry.createdAt).toLocaleString()}
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-mono-nums text-emerald-500 capitalize shrink-0">
-                      {entry.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <div className="pt-3 border-t border-slate-200 dark:border-white/10 space-y-2">
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-sky-400" />
+              Account Security
+            </div>
+            <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+              <span>Enable secondary session verification gate (recommended for Staff)</span>
+              <input
+                type="checkbox"
+                checked={twoFactorEnabled}
+                onChange={(e) => setTwoFactorEnabled(e.target.checked)}
+                className="rounded accent-sky-500"
+              />
+            </label>
+          </div>
 
-          <div className="pt-2 flex justify-end gap-2">
+          <div className="pt-3 border-t border-slate-200 dark:border-white/10 space-y-2">
+            <div className="font-bold text-slate-900 dark:text-white">Notification Toggles</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(
+                [
+                  ['notifyLikes', 'AU Likes'],
+                  ['notifyFavorites', 'AU Favorites'],
+                  ['notifyReposts', 'AU Reposts'],
+                  ['notifyComments', 'New Comments'],
+                  ['notifyReplies', 'Comment Replies'],
+                  ['notifyFollows', 'New Followers'],
+                  ['notifyFeatured', 'Featured AU Alerts'],
+                  ['notifyAnnouncements', 'Platform Announcements'],
+                ] as [keyof UserPrivacySettings, string][]
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center justify-between gap-2 py-1 cursor-pointer">
+                  <span className="text-slate-600 dark:text-slate-300">{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacy[key])}
+                    onChange={(e) =>
+                      setPrivacy((p) => ({ ...p, [key]: e.target.checked }))
+                    }
+                    className="rounded accent-sky-500"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-white/10 flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setPrivacyModalOpen(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium"
+              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-white/15 font-semibold"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+              className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" />
               {saving ? 'Saving...' : 'Save Preferences'}

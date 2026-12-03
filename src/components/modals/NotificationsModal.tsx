@@ -1,114 +1,99 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, CheckCheck, ShieldAlert, X } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore';
+import React, { useMemo, useState } from 'react';
 import {
-  listAllAppealsStaff,
-  listAllReportsStaff,
-  listMyNotifications,
-  markAllNotificationsRead,
-  markNotificationRead,
-} from '../../lib/moderationSync';
+  Archive,
+  Bell,
+  Check,
+  CheckCheck,
+  ExternalLink,
+  Megaphone,
+  MessageSquare,
+  ShieldAlert,
+  Sparkles,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { markUserNotification } from '../../lib/moderationSync';
+import { useStudioStore } from '../../store/useStudioStore';
 import { UserNotificationRecord } from '../../types/moderation';
-import { BrandLogo } from '../BrandLogo';
+
+type NotifTab = 'all' | 'unread' | 'archived';
 
 export function NotificationsModal({
-  authUser,
-  isStaff,
-  onOpenAdminPanel,
+  notifications,
+  onReload,
+  onOpenAuById,
+  onViewProfile,
+  onOpenAppeals,
 }: {
-  authUser: { uid: string };
-  isStaff: boolean;
-  onOpenAdminPanel: () => void;
+  notifications: UserNotificationRecord[];
+  onReload: () => void;
+  onOpenAuById: (publishId: string) => void;
+  onViewProfile: (uid: string) => void;
+  onOpenAppeals: () => void;
 }) {
-  const {
-    isNotificationsModalOpen,
-    setNotificationsModalOpen,
-    setAppealsModalOpen,
-    setReportModalTarget,
-  } = useStudioStore();
+  const { isNotificationsModalOpen, setNotificationsModalOpen, pushToast } = useStudioStore();
+  const [tab, setTab] = useState<NotifTab>('all');
+  const [busy, setBusy] = useState(false);
 
-  const [items, setItems] = useState<UserNotificationRecord[]>([]);
-  const [staffSummary, setStaffSummary] = useState<{
-    pendingReports: number;
-    highPriority: number;
-    repeatedTargets: number;
-    pendingAppeals: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const loadNotifications = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await listMyNotifications(authUser.uid);
-      setItems(list);
-      if (isStaff) {
-        const [reports, appeals] = await Promise.all([
-          listAllReportsStaff().catch(() => []),
-          listAllAppealsStaff().catch(() => []),
-        ]);
-        const openReports = reports.filter(
-          (r) => r.status === 'submitted' || r.status === 'under_review' || r.status === 'needs_info'
-        );
-        const highPri = openReports.filter(
-          (r) => r.priority === 'high' || r.priority === 'critical'
-        ).length;
-        const targetCounts = new Map<string, number>();
-        for (const r of openReports) {
-          targetCounts.set(r.reportedContentId, (targetCounts.get(r.reportedContentId) || 0) + 1);
-        }
-        const repeated = Array.from(targetCounts.values()).filter((c) => c >= 2).length;
-        const openAppeals = appeals.filter(
-          (a) => a.status === 'submitted' || a.status === 'under_review'
-        ).length;
-        setStaffSummary({
-          pendingReports: openReports.length,
-          highPriority: highPri,
-          repeatedTargets: repeated,
-          pendingAppeals: openAppeals,
-        });
-      }
-    } catch {
-      // Ignore quietly
-    } finally {
-      setLoading(false);
-    }
-  }, [authUser.uid, isStaff]);
-
-  useEffect(() => {
-    if (isNotificationsModalOpen) {
-      loadNotifications();
-    }
-  }, [isNotificationsModalOpen, loadNotifications]);
+  const filtered = useMemo(() => {
+    return notifications.filter((n) => {
+      if (tab === 'archived') return n.archived;
+      if (n.archived) return false;
+      if (tab === 'unread') return !n.read;
+      return true;
+    });
+  }, [notifications, tab]);
 
   if (!isNotificationsModalOpen) return null;
 
-  const handleMarkRead = async (n: UserNotificationRecord) => {
-    if (!n.read) {
-      await markNotificationRead(authUser.uid, n.id).catch(() => undefined);
-      setItems((prev) => prev.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+  const unreadCount = notifications.filter((n) => !n.read && !n.archived).length;
+
+  const handleMarkAllRead = async () => {
+    const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    setBusy(true);
+    try {
+      await Promise.all(unread.map((n) => markUserNotification(n.id, { read: true })));
+      onReload();
+      pushToast({ type: 'success', title: 'All notifications marked as read' });
+    } finally {
+      setBusy(false);
     }
-    if (n.type === 'report_update') {
+  };
+
+  const handleOpenTarget = async (n: UserNotificationRecord) => {
+    if (!n.read) {
+      await markUserNotification(n.id, { read: true }).catch(() => undefined);
+      onReload();
+    }
+    if (n.targetType === 'au' && n.targetId) {
       setNotificationsModalOpen(false);
-      setReportModalTarget({
-        contentId: 'my_reports',
-        contentType: 'au',
-        contentTitle: 'My Reports',
-        reportedUserId: authUser.uid,
-        reportedUserName: '',
-      });
-    } else if (
-      n.type === 'warning' ||
-      n.type === 'restriction' ||
-      n.type === 'suspension' ||
-      n.type === 'ban' ||
-      n.type === 'content_removed' ||
-      n.type === 'appeal_update'
-    ) {
+      onOpenAuById(n.targetId);
+    } else if (n.targetType === 'profile' && n.targetId) {
       setNotificationsModalOpen(false);
-      setAppealsModalOpen(true);
-    } else if (n.type === 'moderator_alert' && isStaff) {
+      onViewProfile(n.targetId);
+    } else if (n.targetType === 'appeal') {
       setNotificationsModalOpen(false);
-      onOpenAdminPanel();
+      onOpenAppeals();
+    }
+  };
+
+  const getTypeIcon = (type: UserNotificationRecord['type']) => {
+    switch (type) {
+      case 'follow':
+        return <UserPlus className="w-4 h-4 text-sky-400" />;
+      case 'comment':
+      case 'reply':
+        return <MessageSquare className="w-4 h-4 text-indigo-400" />;
+      case 'warning':
+      case 'appeal_update':
+      case 'report_update':
+        return <ShieldAlert className="w-4 h-4 text-amber-400" />;
+      case 'announcement':
+      case 'maintenance':
+        return <Megaphone className="w-4 h-4 text-sky-400" />;
+      default:
+        return <Sparkles className="w-4 h-4 text-emerald-400" />;
     }
   };
 
@@ -119,20 +104,26 @@ export function NotificationsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-w-xl w-full max-h-[86vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
+        className="max-w-2xl w-full max-h-[86vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
-          <BrandLogo size={28} subtitle="Notifications & Moderation Alerts" />
+          <div className="flex items-center gap-2.5">
+            <Bell className="w-5 h-5 text-sky-400" />
+            <div>
+              <h2 className="text-sm font-bold font-display">Notification Center</h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {unreadCount} unread updates
+              </p>
+            </div>
+          </div>
           <div className="flex items-center gap-2">
-            {items.some((n) => !n.read) && (
+            {unreadCount > 0 && (
               <button
-                onClick={async () => {
-                  await markAllNotificationsRead(authUser.uid, items);
-                  setItems((prev) => prev.map((x) => ({ ...x, read: true })));
-                }}
-                className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium flex items-center gap-1 hover:border-sky-400"
+                onClick={handleMarkAllRead}
+                disabled={busy}
+                className="px-3 py-1.5 rounded-xl bg-sky-500/15 text-sky-500 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 hover:bg-sky-500/25"
               >
-                <CheckCheck className="w-3.5 h-3.5 text-sky-400" />
+                <CheckCheck className="w-3.5 h-3.5" />
                 Mark all read
               </button>
             )}
@@ -141,71 +132,97 @@ export function NotificationsModal({
               className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white"
               aria-label="Close Notifications"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {isStaff && staffSummary && (
-            <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-500/25 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="text-xs font-bold text-sky-600 dark:text-sky-300 flex items-center gap-1.5">
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  Live Moderation Queue Summary
-                </div>
-                <div className="text-[11px] font-mono-nums text-slate-600 dark:text-slate-300">
-                  {staffSummary.pendingReports} awaiting review · {staffSummary.highPriority} high priority ·{' '}
-                  {staffSummary.repeatedTargets} repeat targets · {staffSummary.pendingAppeals} open appeals
-                </div>
-              </div>
-              <button
-                onClick={() => {
-                  setNotificationsModalOpen(false);
-                  onOpenAdminPanel();
-                }}
-                className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-semibold shrink-0"
-              >
-                Open Queue
-              </button>
-            </div>
-          )}
+        <div className="px-5 pt-3 flex items-center gap-4 border-b border-slate-200 dark:border-white/10 text-xs font-semibold shrink-0">
+          {(
+            [
+              ['all', 'All'],
+              ['unread', `Unread (${unreadCount})`],
+              ['archived', 'Archived'],
+            ] as [NotifTab, string][]
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => setTab(k)}
+              className={`pb-2.5 border-b-2 transition-colors ${
+                tab === k
+                  ? 'border-sky-500 text-slate-900 dark:text-white'
+                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
-          {loading ? (
-            <div className="p-8 text-center text-xs text-slate-400">Loading notifications...</div>
-          ) : items.length === 0 ? (
-            <div className="p-10 rounded-2xl border border-dashed border-slate-200 dark:border-white/10 text-center space-y-2">
-              <Bell className="w-6 h-6 text-slate-400 mx-auto" />
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                You&apos;re all caught up. Updates on reports, warnings, or appeals appear here.
-              </div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+          {filtered.length === 0 ? (
+            <div className="py-14 text-center text-xs text-slate-500 dark:text-slate-400">
+              No notifications in this view.
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {items.map((n) => (
-                <button
-                  key={n.id}
-                  onClick={() => handleMarkRead(n)}
-                  className={`w-full text-left p-3.5 rounded-2xl border transition-colors space-y-1 ${
-                    n.read
-                      ? 'bg-slate-50/70 dark:bg-[#0D1424]/70 border-slate-200 dark:border-white/10 opacity-80'
-                      : 'bg-white dark:bg-[#0D1424] border-sky-500/40'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white">
+            filtered.map((n) => (
+              <div
+                key={n.id}
+                className={`p-3.5 rounded-2xl border transition-colors flex items-start justify-between gap-3 ${
+                  n.read
+                    ? 'border-slate-200 dark:border-white/10 bg-slate-50/60 dark:bg-white/[0.02]'
+                    : 'border-sky-500/35 bg-sky-500/10'
+                }`}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="mt-0.5 shrink-0">{getTypeIcon(n.type)}</div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">
                       {n.title}
-                    </span>
-                    <span className="text-[11px] font-mono-nums text-slate-400 shrink-0">
-                      {new Date(n.createdAt).toLocaleDateString()}
-                    </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                      {n.message}
+                    </p>
+                    <div className="flex items-center gap-3 mt-1.5 text-[11px] text-slate-400">
+                      <span>{new Date(n.createdAt).toLocaleString()}</span>
+                      {n.targetType && n.targetId && (
+                        <button
+                          onClick={() => handleOpenTarget(n)}
+                          className="text-sky-400 hover:underline font-semibold inline-flex items-center gap-1"
+                        >
+                          Open <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    {n.message}
-                  </p>
-                </button>
-              ))}
-            </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {!n.read && (
+                    <button
+                      onClick={async () => {
+                        await markUserNotification(n.id, { read: true });
+                        onReload();
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-400"
+                      title="Mark read"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    onClick={async () => {
+                      await markUserNotification(n.id, { archived: !n.archived });
+                      onReload();
+                    }}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-amber-400"
+                    title={n.archived ? 'Unarchive' : 'Archive'}
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))
           )}
         </div>
       </div>

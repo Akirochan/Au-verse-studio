@@ -32,7 +32,7 @@ interface HistorySnapshot {
 
 interface StudioState {
   uiTheme: 'dark' | 'light';
-  viewMode: 'dashboard' | 'editor';
+  viewMode: 'dashboard' | 'editor' | 'admin';
   editorLayout: 'canvas' | 'storyboard';
   leftTab: 'panels' | 'cast' | 'templates' | 'assets' | 'ai' | 'versions';
   rightTab: 'content' | 'style' | 'layout';
@@ -74,6 +74,8 @@ interface StudioState {
   isPrivacyModalOpen: boolean;
   isTransparencyModalOpen: boolean;
   isAppealsModalOpen: boolean;
+  isProfileModalOpen: boolean;
+  viewingProfileUid: string | null;
   reportModalTarget: {
     contentId: string;
     contentType: 'au' | 'comment' | 'user';
@@ -84,7 +86,7 @@ interface StudioState {
 
   // Actions
   setUiTheme: (theme: 'dark' | 'light') => void;
-  setViewMode: (mode: 'dashboard' | 'editor') => void;
+  setViewMode: (mode: 'dashboard' | 'editor' | 'admin') => void;
   setEditorLayout: (layout: 'canvas' | 'storyboard') => void;
   setLeftTab: (tab: StudioState['leftTab']) => void;
   setRightTab: (tab: StudioState['rightTab']) => void;
@@ -108,6 +110,8 @@ interface StudioState {
   setPrivacyModalOpen: (open: boolean) => void;
   setTransparencyModalOpen: (open: boolean) => void;
   setAppealsModalOpen: (open: boolean) => void;
+  setProfileModalOpen: (open: boolean) => void;
+  setViewingProfileUid: (uid: string | null) => void;
   setReportModalTarget: (
     target: {
       contentId: string;
@@ -253,6 +257,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isPrivacyModalOpen: false,
   isTransparencyModalOpen: false,
   isAppealsModalOpen: false,
+  isProfileModalOpen: false,
+  viewingProfileUid: null,
   reportModalTarget: null,
 
   setUiTheme: (uiTheme) => {
@@ -317,7 +323,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           assets: Array.isArray(parsed.assets) ? parsed.assets : SEED_ASSETS,
           activeProjectId: savedProj.id,
           selectedPanelIds: resolvedSelected,
-          viewMode: parsed.viewMode === 'editor' ? 'editor' : 'dashboard',
+          viewMode:
+            parsed.viewMode === 'editor' || parsed.viewMode === 'admin'
+              ? parsed.viewMode
+              : 'dashboard',
           editorLayout: parsed.editorLayout === 'storyboard' ? 'storyboard' : 'canvas',
           leftTab:
             parsed.leftTab &&
@@ -385,6 +394,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setPrivacyModalOpen: (isPrivacyModalOpen) => set({ isPrivacyModalOpen }),
   setTransparencyModalOpen: (isTransparencyModalOpen) => set({ isTransparencyModalOpen }),
   setAppealsModalOpen: (isAppealsModalOpen) => set({ isAppealsModalOpen }),
+  setProfileModalOpen: (isProfileModalOpen) => set({ isProfileModalOpen }),
+  setViewingProfileUid: (viewingProfileUid) =>
+    set({ viewingProfileUid, isProfileModalOpen: Boolean(viewingProfileUid) }),
   setReportModalTarget: (reportModalTarget) => set({ reportModalTarget }),
 
   pushToast: (toast) => {

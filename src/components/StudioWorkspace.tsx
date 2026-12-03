@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import {
   ArrowLeft,
+  Bell,
   Check,
   Cloud,
   Download,
@@ -22,9 +23,11 @@ import {
   Sparkles,
   Sun,
   Undo2,
+  User as UserIcon,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { UserRole } from '../lib/firestoreSync';
+import { isStaffRole } from '../types/moderation';
 import { LeftDock } from './LeftDock';
 import { InfiniteCanvas } from './InfiniteCanvas';
 import { RightInspector } from './RightInspector';
@@ -40,19 +43,26 @@ import { MiniCanvaModal } from './modals/MiniCanvaModal';
 export function StudioWorkspace({
   userRole,
   isAdmin,
+  unreadNotificationsCount = 0,
   onSyncNow,
   onSignOut,
   onOpenSupport,
   onOpenAdminPanel,
+  onOpenProfile,
+  onOpenNotifications,
 }: {
   authUser: { uid: string };
   userRole: UserRole;
   isAdmin: boolean;
+  unreadNotificationsCount?: number;
   onSyncNow: () => void;
   onSignOut: () => void;
   onOpenSupport: () => void;
   onOpenAdminPanel: () => void;
+  onOpenProfile?: () => void;
+  onOpenNotifications?: () => void;
 }) {
+  const isStaff = isAdmin || isStaffRole(userRole);
   const {
     uiTheme,
     setUiTheme,
@@ -228,11 +238,34 @@ export function StudioWorkspace({
             <Cloud className="w-3.5 h-3.5 text-sky-400" />
             Sync
           </button>
-          {isAdmin && (
+          {onOpenNotifications && (
+            <button
+              onClick={onOpenNotifications}
+              className="relative p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
+              title="Notifications"
+            >
+              <Bell className="w-4 h-4 text-sky-400" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                  {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+          )}
+          {onOpenProfile && (
+            <button
+              onClick={onOpenProfile}
+              className="p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
+              title="Creator Profile"
+            >
+              <UserIcon className="w-4 h-4 text-sky-400" />
+            </button>
+          )}
+          {isStaff && (
             <button
               onClick={onOpenAdminPanel}
               className="p-2 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 dark:text-sky-300 hover:bg-sky-500/20 shrink-0"
-              title="Open Admin Panel"
+              title="Open Staff Admin Console"
             >
               <ShieldCheck className="w-4 h-4" />
             </button>

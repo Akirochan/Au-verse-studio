@@ -1,196 +1,233 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowUpRight, BadgeCheck, Megaphone, Pin, X } from 'lucide-react';
+import { AlertTriangle, Megaphone, Pin, X } from 'lucide-react';
 import {
   AnnouncementRecord,
   isStaffRole,
+  PublicProfileRecord,
   sanitizeSafeHttpUrl,
   UserRole,
 } from '../types/moderation';
+import { RoleTag } from './RoleTag';
 
-const DISMISSED_KEY = 'auverse_dismissed_announcements_v1';
+const DISMISSED_STORAGE_KEY = 'auverse_dismissed_announcements_v1';
 
-function getDismissedSet(): Set<string> {
+function readDismissedMap(): Record<string, string> {
   try {
-    const raw = sessionStorage.getItem(DISMISSED_KEY);
-    return raw ? new Set(JSON.parse(raw) as string[]) : new Set();
+    const raw = localStorage.getItem(DISMISSED_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
   } catch {
-    return new Set();
+    return {};
   }
 }
 
-function saveDismissedId(id: string) {
+function markAnnouncementDismissed(id: string, updatedAt: string) {
   try {
-    const set = getDismissedSet();
-    set.add(id);
-    sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(Array.from(set).slice(-30)));
+    const current = readDismissedMap();
+    current[id] = updatedAt;
+    localStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(current));
   } catch {
     // Ignore storage issues
   }
-}
-
-export function isAnnouncementVisibleToUser(
-  ann: AnnouncementRecord,
-  uid: string,
-  role: UserRole,
-  verifiedCreator: boolean
-): boolean {
-  if (!ann.active) return false;
-  if (ann.scheduledFor) {
-    const schedTime = new Date(ann.scheduledFor).getTime();
-    if (!Number.isNaN(schedTime) && schedTime > Date.now()) {
-      return false;
-    }
-  }
-  if (ann.targetAudience === 'everyone') return true;
-  if (ann.targetAudience === 'moderators') return isStaffRole(role);
-  if (ann.targetAudience === 'verified_creators') {
-    return verifiedCreator || role === 'verified_creator' || isStaffRole(role);
-  }
-  if (ann.targetAudience === 'selected_users') {
-    return ann.targetUserIds.includes(uid) || isStaffRole(role);
-  }
-  return true;
 }
 
 export function AnnouncementBanner({
   announcements,
   currentUid,
   currentRole,
-  verifiedCreator,
+  isVerifiedCreator,
+  publicProfiles,
+  onViewProfile,
 }: {
   announcements: AnnouncementRecord[];
   currentUid: string;
   currentRole: UserRole;
-  verifiedCreator: boolean;
+  isVerifiedCreator?: boolean;
+  publicProfiles: Record<string, PublicProfileRecord>;
+  onViewProfile?: (uid: string) => void;
 }) {
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => getDismissedSet());
+  const [dismissedIds, setDismissedIds] = useState<Record<string, string>>(() =>
+    readDismissedMap()
+  );
+  const [activeIdx, setActiveIdx] = useState(0);
 
-  const activeBanner = useMemo(() => {
-    const eligible = announcements.filter(
-      (a) =>
-        isAnnouncementVisibleToUser(a, currentUid, currentRole, verifiedCreator) &&
-        !dismissedIds.has(a.id)
-    );
-    return eligible[0] || null;
-  }, [announcements, currentUid, currentRole, verifiedCreator, dismissedIds]);
-
-  const dismissCurrent = (id: string) => {
-    saveDismissedId(id);
-    setDismissedIds((prev) => {
-      const next = new Set(prev);
-      next.add(id);
-      return next;
+  const visibleQueue = useMemo(() => {
+    const now = Date.now();
+    return announcements.filter((ann) => {
+      if (ann.active === false) return false;
+      if (ann.scheduledFor) {
+        const sched = new Date(ann.scheduledFor).getTime();
+        if (!Number.isNaN(sched) && sched > now) return false;
+      }
+      if (ann.targetAudience === 'verified_creators' && !isVerifiedCreator && !isStaffRole(currentRole)) {
+        return false;
+      }
+      if (ann.targetAudience === 'moderators' && !isStaffRole(currentRole)) {
+        return false;
+      }
+      if (
+        ann.targetAudience === 'selected_users' &&
+        !ann.targetUserIds.includes(currentUid) &&
+        !isStaffRole(currentRole)
+      ) {
+        return false;
+      }
+      if (!ann.emergency && dismissedIds[ann.id] === ann.updatedAt) {
+        return false;
+      }
+      return true;
     });
-  };
+  }, [announcements, currentRole, currentUid, dismissedIds, isVerifiedCreator]);
+
+  const safeIdx = Math.min(activeIdx, Math.max(0, visibleQueue.length - 1));
+  const current = visibleQueue[safeIdx] || null;
 
   useEffect(() => {
-    if (!activeBanner) return;
-    const timer = setTimeout(() => {
-      dismissCurrent(activeBanner.id);
-    }, 10000);
-    return () => clearTimeout(timer);
-  }, [activeBanner]);
+    if (!current) return;
+    const timeoutMs = current.emergency ? 14000 : 10000;
+    const timer = window.setTimeout(() => {
+      markAnnouncementDismissed(current.id, current.updatedAt);
+      setDismissedIds((prev) => ({ ...prev, [current.id]: current.updatedAt }));
+      setActiveIdx(0);
+    }, timeoutMs);
+    return () => window.clearTimeout(timer);
+  }, [current]);
 
-  const safeActionUrl = activeBanner ? sanitizeSafeHttpUrl(activeBanner.actionUrl) : '';
+  const handleDismiss = (ann: AnnouncementRecord) => {
+    markAnnouncementDismissed(ann.id, ann.updatedAt);
+    setDismissedIds((prev) => ({ ...prev, [ann.id]: ann.updatedAt }));
+    setActiveIdx(0);
+  };
+
+  const authorProfile = current?.authorId ? publicProfiles[current.authorId] : undefined;
+  const authorName = authorProfile?.displayName || current?.authorName || 'AUVERSE Staff';
+  const authorAvatar = authorProfile?.photoURL || current?.authorPhotoUrl;
+  const authorRole = authorProfile?.role || current?.authorRole || 'admin';
+  const safeActionUrl = sanitizeSafeHttpUrl(current?.actionUrl);
 
   return (
-    <div className="fixed top-3 left-0 right-0 z-50 pointer-events-none flex justify-center px-3 sm:px-6">
+    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[70] w-[min(94vw,680px)] pointer-events-none">
       <AnimatePresence mode="wait">
-        {activeBanner && (
+        {current && (
           <motion.div
-            key={activeBanner.id}
-            initial={{ y: -90, opacity: 0, scale: 0.96 }}
-            animate={{ y: 0, opacity: 1, scale: 1 }}
-            exit={{ y: -90, opacity: 0, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 320, damping: 28, mass: 0.9 }}
-            className="pointer-events-auto max-w-2xl w-full rounded-2xl bg-white/80 dark:bg-[#0A101F]/80 backdrop-blur-2xl border border-slate-200/80 dark:border-white/20 shadow-[0_18px_50px_-12px_rgba(15,23,42,0.45)] overflow-hidden"
-            role="status"
-            aria-live="polite"
+            key={`${current.id}-${current.updatedAt}`}
+            initial={{ opacity: 0, y: -28, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -24, scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+            className={`pointer-events-auto relative overflow-hidden rounded-2xl border backdrop-blur-2xl shadow-2xl px-4 py-3.5 ${
+              current.emergency
+                ? 'bg-[#1A0D16]/90 border-rose-400/50 text-white shadow-rose-950/50'
+                : 'bg-[#0B1528]/90 border-sky-400/35 text-white shadow-sky-950/50'
+            }`}
           >
-            <div className="p-3.5 sm:p-4 flex items-start gap-3">
-              {/* Admin Profile Picture */}
-              <div className="w-10 h-10 rounded-full overflow-hidden border border-sky-400/40 bg-gradient-to-br from-sky-500 to-indigo-500 flex items-center justify-center text-white font-bold text-sm shrink-0">
-                {activeBanner.authorPhotoUrl ? (
-                  <img
-                    src={activeBanner.authorPhotoUrl}
-                    alt={activeBanner.authorName}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                  current.emergency
+                    ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                    : 'bg-sky-500/20 border-sky-400/40 text-sky-300'
+                }`}
+              >
+                {current.emergency ? (
+                  <AlertTriangle className="w-4 h-4" />
                 ) : (
-                  (activeBanner.authorName[0] || 'A').toUpperCase()
+                  <Megaphone className="w-4 h-4" />
                 )}
               </div>
 
-              {/* Content */}
-              <div className="flex-1 min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="font-bold text-slate-900 dark:text-white truncate">
-                    {activeBanner.authorName}
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wider ${
+                      current.emergency ? 'text-rose-300' : 'text-sky-300'
+                    }`}
+                  >
+                    {current.category}
                   </span>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-300">
-                    <BadgeCheck className="w-3.5 h-3.5 text-sky-500" />
-                    Verified Admin
-                  </span>
-                  {activeBanner.pinned && (
-                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-500">
-                      <Pin className="w-3 h-3" /> Pinned
+                  {current.pinned && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300 font-semibold">
+                      <Pin className="w-2.5 h-2.5" /> Pinned
                     </span>
                   )}
-                  <span aria-hidden="true" className="text-slate-400">
-                    ·
-                  </span>
-                  <span className="text-[11px] font-mono-nums text-slate-500 dark:text-slate-400">
-                    {new Date(activeBanner.createdAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </span>
+                  {visibleQueue.length > 1 && (
+                    <span className="text-[10px] text-slate-400 font-mono-nums">
+                      · {safeIdx + 1} of {visibleQueue.length}
+                    </span>
+                  )}
                 </div>
 
-                <div className="text-sm font-bold font-display text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Megaphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span>{activeBanner.title}</span>
+                <div className="text-sm font-bold font-display leading-snug text-white">
+                  {current.title}
                 </div>
-
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  {activeBanner.body}
+                <p className="text-xs text-slate-200/90 leading-relaxed whitespace-pre-wrap">
+                  {current.body}
                 </p>
 
-                {activeBanner.actionLabel && safeActionUrl && (
-                  <div className="pt-1">
+                <div className="pt-1 flex items-center justify-between gap-3 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      current.authorId && onViewProfile?.(current.authorId)
+                    }
+                    className="inline-flex items-center gap-2 text-[11px] text-slate-300 hover:text-white transition-colors"
+                  >
+                    {authorAvatar ? (
+                      <img
+                        src={authorAvatar}
+                        alt={authorName}
+                        referrerPolicy="no-referrer"
+                        className="w-4 h-4 rounded-full object-cover border border-white/20"
+                      />
+                    ) : (
+                      <span className="w-4 h-4 rounded-full bg-sky-500/30 text-[9px] font-bold flex items-center justify-center">
+                        {authorName[0]?.toUpperCase() || 'A'}
+                      </span>
+                    )}
+                    <span className="font-medium">{authorName}</span>
+                    <RoleTag
+                      role={authorRole}
+                      verifiedCreator={authorProfile?.verifiedCreator}
+                      compact
+                    />
+                  </button>
+
+                  {safeActionUrl && current.actionLabel && (
                     <a
                       href={safeActionUrl}
-                      target={safeActionUrl.startsWith('/') ? undefined : '_blank'}
+                      target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors"
+                      className="text-xs font-semibold text-sky-300 hover:text-sky-200 underline underline-offset-2"
                     >
-                      <span>{activeBanner.actionLabel}</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      {current.actionLabel}
                     </a>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
 
-              {/* Close Manually */}
               <button
-                onClick={() => dismissCurrent(activeBanner.id)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/50 dark:hover:bg-white/10 shrink-0"
+                type="button"
+                onClick={() => handleDismiss(current)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
                 aria-label="Dismiss announcement"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* 10s Auto-Dismiss Progress Line */}
+            {/* 10s Auto-Dismiss Progress Bar */}
             <motion.div
-              key={`bar_${activeBanner.id}`}
+              key={`bar-${current.id}-${current.updatedAt}`}
               initial={{ scaleX: 1 }}
               animate={{ scaleX: 0 }}
-              transition={{ duration: 10, ease: 'linear' }}
+              transition={{
+                duration: current.emergency ? 14 : 10,
+                ease: 'linear',
+              }}
               style={{ transformOrigin: 'left' }}
-              className="h-0.5 bg-gradient-to-r from-sky-400 via-cyan-400 to-indigo-400"
+              className={`absolute bottom-0 left-0 right-0 h-0.5 ${
+                current.emergency ? 'bg-rose-400' : 'bg-sky-400'
+              }`}
             />
           </motion.div>
         )}

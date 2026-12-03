@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BookOpen, Copyright, FileCheck2, HelpCircle, Scale, Shield, X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
+import { WebsiteSettingsRecord } from '../../types/moderation';
 import { BrandLogo } from '../BrandLogo';
 
 type PolicySection =
@@ -9,6 +10,8 @@ type PolicySection =
   | 'copyright'
   | 'plagiarism'
   | 'appeals'
+  | 'tos'
+  | 'privacy'
   | 'enforcement'
   | 'faq';
 
@@ -71,6 +74,24 @@ const SECTIONS: {
     ],
   },
   {
+    id: 'tos',
+    label: 'Terms of Service',
+    title: 'AUVERSE Studio Terms of Service',
+    Icon: BookOpen,
+    paragraphs: [
+      'Creators retain rights to original writing and custom layouts published on AUVERSE Studio. By publishing online, you grant AUVERSE Studio permission to display your public AUs in the community Explore feed.',
+    ],
+  },
+  {
+    id: 'privacy',
+    label: 'Privacy Policy',
+    title: 'Privacy & Confidential Reporting Policy',
+    Icon: Shield,
+    paragraphs: [
+      'Reports and moderator investigation notes are strictly confidential. Reporter identities are never disclosed to reported users. Private profile settings control follower, comment, and reading list visibility.',
+    ],
+  },
+  {
     id: 'enforcement',
     label: 'Enforcement Process',
     title: 'Progressive Enforcement & Accountability',
@@ -95,13 +116,25 @@ const SECTIONS: {
   },
 ];
 
-export function TransparencyModal() {
+export function TransparencyModal({
+  websiteSettings,
+}: {
+  websiteSettings?: WebsiteSettingsRecord | null;
+} = {}) {
   const { isTransparencyModalOpen, setTransparencyModalOpen } = useStudioStore();
   const [active, setActive] = useState<PolicySection>('guidelines');
 
   if (!isTransparencyModalOpen) return null;
 
   const current = SECTIONS.find((s) => s.id === active) || SECTIONS[0];
+  const liveParagraphs =
+    active === 'guidelines' && websiteSettings?.communityGuidelines?.trim()
+      ? websiteSettings.communityGuidelines.split(/\n+/).filter(Boolean)
+      : active === 'tos' && websiteSettings?.termsOfService?.trim()
+        ? websiteSettings.termsOfService.split(/\n+/).filter(Boolean)
+        : active === 'privacy' && websiteSettings?.privacyPolicy?.trim()
+          ? websiteSettings.privacyPolicy.split(/\n+/).filter(Boolean)
+          : current.paragraphs;
 
   return (
     <div
@@ -146,10 +179,10 @@ export function TransparencyModal() {
               {current.title}
             </h2>
             <div className="space-y-3">
-              {current.paragraphs.map((p, i) => (
+              {liveParagraphs.map((p, i) => (
                 <p
                   key={i}
-                  className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed"
+                  className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap"
                 >
                   {p}
                 </p>

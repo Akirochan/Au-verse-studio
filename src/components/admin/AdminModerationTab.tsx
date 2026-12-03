@@ -1,732 +1,579 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Ban,
-  CheckCircle2,
-  Eye,
+  Archive,
+  BookOpen,
   EyeOff,
-  FileWarning,
   Lock,
-  MessageSquareOff,
+  MessageSquare,
   RotateCcw,
-  Scale,
-  Send,
+  Search,
+  Slash,
   Star,
+  Tag,
   Trash2,
   Unlock,
 } from 'lucide-react';
 import {
   deletePublishedAu,
   deletePublishedAuComment,
-  deleteSupportTicket,
-  isOwnerEmail,
   listPublishedAuComments,
   PublishedAuCommentRecord,
   PublishedAuRecord,
-  SupportTicketRecord,
-  SupportTicketStatus,
   togglePublishedAuFeatured,
-  updateSupportTicketAdmin,
 } from '../../lib/firestoreSync';
 import {
-  issueUserBanOrRestriction,
-  issueUserWarning,
-  liftUserBanOrRestriction,
-  listAllAppealsStaff,
-  listAllBansStaff,
-  listAllWarningsStaff,
+  createUserNotification,
   moderatePublishedAu,
-  reviewAppealStaff,
+  pinPublishedAuComment,
+  writeAuditLog,
 } from '../../lib/moderationSync';
-import {
-  AdminUserRecord,
-  AppealRecord,
-  AppealStatus,
-  BanType,
-  UserBanRecord,
-  UserRole,
-  UserWarningRecord,
-} from '../../types/moderation';
 import { useStudioStore } from '../../store/useStudioStore';
+import { ModerationContentStatus } from '../../types/moderation';
+import { AdminWorkspaceContext } from './adminTypes';
 import { RoleTag } from '../RoleTag';
 
-export function AdminModerationTab({
-  authUser,
-  actorRole,
-  users,
-  publishedAus,
-  warnings,
-  bans,
-  appeals,
-  tickets,
-  onPublishedUpdated,
-  onWarningsUpdated,
-  onBansUpdated,
-  onAppealsUpdated,
-  onTicketsUpdated,
-}: {
-  authUser: { uid: string; displayName: string | null; email: string | null };
-  actorRole: UserRole;
-  users: AdminUserRecord[];
-  publishedAus: PublishedAuRecord[];
-  warnings: UserWarningRecord[];
-  bans: UserBanRecord[];
-  appeals: AppealRecord[];
-  tickets: SupportTicketRecord[];
-  onPublishedUpdated: () => void;
-  onWarningsUpdated: (w: UserWarningRecord[]) => void;
-  onBansUpdated: (b: UserBanRecord[]) => void;
-  onAppealsUpdated: (a: AppealRecord[]) => void;
-  onTicketsUpdated: (t: SupportTicketRecord[]) => void;
-}) {
+export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const { pushToast } = useStudioStore();
-  const [subTab, setSubTab] = useState<'aus' | 'sanctions' | 'appeals' | 'support'>('aus');
-  const [modReason, setModReason] = useState('');
-  const [inspectAuId, setInspectAuId] = useState<string | null>(null);
-  const [auComments, setAuComments] = useState<PublishedAuCommentRecord[]>([]);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | ModerationContentStatus>('all');
+  const [inspectAu, setInspectAu] = useState<PublishedAuRecord | null>(null);
+  const [inspectComments, setInspectComments] = useState<PublishedAuCommentRecord[]>([]);
+  const [loadingComments, setLoadingComments] = useState(false);
 
-  // Sanctions form state
-  const [targetUid, setTargetUid] = useState(users[0]?.uid || '');
-  const [warnCategory, setWarnCategory] = useState('Community Guidelines');
-  const [warnReason, setWarnReason] = useState('');
-  const [warnEvidence, setWarnEvidence] = useState('');
-  const [warnExpires, setWarnExpires] = useState('');
-  const [banType, setBanType] = useState<BanType>('temporary');
-  const [banCategory, setBanCategory] = useState('Policy Violation');
-  const [banReason, setBanReason] = useState('');
-  const [banDays, setBanDays] = useState('7');
-  const [banAppealEligible, setBanAppealEligible] = useState(true);
+  const [editCat, setEditCat] = useState('');
+  const [editTags, setEditTags] = useState('');
 
-  // Appeal review state
-  const [appealNotes, setAppealNotes] = useState<Record<string, string>>({});
-  const [penaltyDrafts, setPenaltyDrafts] = useState<Record<string, string>>({});
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-
-  const actor = {
-    uid: authUser.uid,
-    name: authUser.displayName || authUser.email || 'Moderator',
-    role: actorRole,
-  };
-
-  const handleAuAction = async (
-    au: PublishedAuRecord,
-    action: 'hide' | 'remove' | 'restore' | 'lock_comments' | 'disable_interactions' | 'shadow' | 'delete'
-  ) => {
-    const reason = modReason.trim();
-    if (!reason) {
-      pushToast({ type: 'warning', title: 'Every moderation action requires a reason' });
-      return;
-    }
-    setBusy(true);
-    try {
-      if (action === 'delete') {
-        await deletePublishedAu(au.id);
-        pushToast({ type: 'info', title: 'AU permanently deleted' });
-      } else if (action === 'hide') {
-        await moderatePublishedAu(au.id, au.title, au.authorId, { moderationStatus: 'hidden', moderationReason: reason }, actor, reason);
-      } else if (action === 'remove') {
-        await moderatePublishedAu(au.id, au.title, au.authorId, { moderationStatus: 'removed', moderationReason: reason }, actor, reason);
-      } else if (action === 'restore') {
-        await moderatePublishedAu(au.id, au.title, au.authorId, { moderationStatus: 'active', moderationReason: '', shadowHidden: false }, actor, reason);
-      } else if (action === 'lock_comments') {
-        await moderatePublishedAu(au.id, au.title, au.authorId, { commentsLocked: !au.commentsLocked }, actor, reason);
-      } else if (action === 'disable_interactions') {
-        await moderatePublishedAu(au.id, au.title, au.authorId, { interactionsDisabled: !au.interactionsDisabled }, actor, reason);
-      } else if (action === 'shadow') {
-        await moderatePublishedAu(au.id, au.title, au.authorId, { shadowHidden: !au.shadowHidden }, actor, reason);
-      }
-      onPublishedUpdated();
-      pushToast({ type: 'success', title: 'Content moderation updated' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const openAuComments = async (auId: string) => {
-    if (inspectAuId === auId) {
-      setInspectAuId(null);
-      return;
-    }
-    setInspectAuId(auId);
-    const list = await listPublishedAuComments(auId).catch(() => []);
-    setAuComments(list);
-  };
-
-  const handleRemoveComment = async (auId: string, commentId: string) => {
-    await deletePublishedAuComment(auId, commentId);
-    setAuComments((prev) => prev.filter((c) => c.id !== commentId));
-    pushToast({ type: 'info', title: 'Comment removed' });
-  };
-
-  const selectedTargetUser = users.find((u) => u.uid === targetUid) || users.find((u) => !isOwnerEmail(u.email));
-
-  const handleIssueWarning = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedTargetUser || !warnReason.trim()) return;
-    setBusy(true);
-    try {
-      await issueUserWarning({
-        targetUserId: selectedTargetUser.uid,
-        targetUserName: selectedTargetUser.displayName,
-        category: warnCategory,
-        reason: warnReason.trim(),
-        evidenceSummary: warnEvidence.trim() || undefined,
-        expiresAt: warnExpires || undefined,
-        actor,
-      });
-      setWarnReason('');
-      setWarnEvidence('');
-      onWarningsUpdated(await listAllWarningsStaff());
-      pushToast({ type: 'success', title: 'Warning issued and user notified' });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleIssueBan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedTargetUser || !banReason.trim()) return;
-    setBusy(true);
-    try {
-      const expiresAt =
-        banType === 'temporary' || banType === 'mute'
-          ? new Date(Date.now() + Math.max(1, Number(banDays) || 7) * 86400000).toISOString()
-          : undefined;
-      await issueUserBanOrRestriction({
-        targetUserId: selectedTargetUser.uid,
-        targetUserName: selectedTargetUser.displayName,
-        targetUserEmail: selectedTargetUser.email,
-        banType,
-        category: banCategory,
-        reason: banReason.trim(),
-        appealEligible: banAppealEligible,
-        expiresAt,
-        actor,
-      });
-      setBanReason('');
-      onBansUpdated(await listAllBansStaff());
-      pushToast({ type: 'success', title: 'Restriction / Ban applied' });
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Action blocked',
-        message: err instanceof Error ? err.message : undefined,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleAppealDecision = async (
-    appeal: AppealRecord,
-    status: AppealStatus,
-    opts?: { restoreContent?: boolean; reinstateAccount?: boolean }
-  ) => {
-    const note = (appealNotes[appeal.id] || '').trim();
-    if (!note) {
-      pushToast({ type: 'warning', title: 'Please provide a decision note for the user' });
-      return;
-    }
-    setBusy(true);
-    try {
-      await reviewAppealStaff(
-        appeal,
-        {
-          status,
-          staffDecisionNote: note,
-          penaltyReducedTo: penaltyDrafts[appeal.id]?.trim(),
-          restoreContent: opts?.restoreContent,
-          reinstateAccount: opts?.reinstateAccount,
-        },
-        actor
+  const filteredAus = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return ctx.publishedAus.filter((au) => {
+      if (statusFilter !== 'all' && au.moderationStatus !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        au.title.toLowerCase().includes(q) ||
+        au.authorName.toLowerCase().includes(q) ||
+        au.category.toLowerCase().includes(q) ||
+        au.tags.some((t) => t.toLowerCase().includes(q))
       );
-      onAppealsUpdated(await listAllAppealsStaff());
-      onPublishedUpdated();
-      pushToast({ type: 'success', title: `Appeal updated: ${status.replace('_', ' ')}` });
+    });
+  }, [ctx.publishedAus, search, statusFilter]);
+
+  const openInspector = async (au: PublishedAuRecord) => {
+    setInspectAu(au);
+    setEditCat(au.category);
+    setEditTags(au.tags.join(', '));
+    setLoadingComments(true);
+    try {
+      const list = await listPublishedAuComments(au.id);
+      setInspectComments(list);
+    } catch {
+      setInspectComments([]);
     } finally {
-      setBusy(false);
+      setLoadingComments(false);
     }
+  };
+
+  const runAuModAction = (
+    au: PublishedAuRecord,
+    opts: {
+      title: string;
+      description: string;
+      confirmLabel: string;
+      destructive?: boolean;
+      patch: Parameters<typeof moderatePublishedAu>[1];
+      auditAction: string;
+      notifyAuthor?: boolean;
+    }
+  ) => {
+    ctx.requestConfirm({
+      title: opts.title,
+      description: opts.description,
+      confirmLabel: opts.confirmLabel,
+      destructive: opts.destructive,
+      requireReason: true,
+      defaultReason: 'Content moderation review.',
+      onConfirm: async (reason) => {
+        await moderatePublishedAu(au.id, {
+          ...opts.patch,
+          moderationReason: reason,
+        });
+        await writeAuditLog({
+          actorId: ctx.authUser.uid,
+          actorName: ctx.authUser.displayName || 'Staff',
+          actorRole: ctx.userRole,
+          action: opts.auditAction,
+          targetType: 'au',
+          targetId: au.id,
+          targetLabel: au.title,
+          reason,
+        });
+        if (opts.notifyAuthor) {
+          await createUserNotification({
+            userId: au.authorId,
+            type: 'report_update',
+            title: `Moderation update on "${au.title}"`,
+            message: reason,
+            targetType: 'au',
+            targetId: au.id,
+          }).catch(() => undefined);
+        }
+        pushToast({ type: 'success', title: `Updated "${au.title}"` });
+        ctx.onPublishedChanged?.();
+        await ctx.refreshAll();
+        if (inspectAu?.id === au.id) {
+          setInspectAu({ ...inspectAu, ...opts.patch, moderationReason: reason });
+        }
+      },
+    });
+  };
+
+  const handleToggleFeatured = async (au: PublishedAuRecord) => {
+    const next = !au.featured;
+    try {
+      await togglePublishedAuFeatured(au.id, next);
+      await writeAuditLog({
+        actorId: ctx.authUser.uid,
+        actorName: ctx.authUser.displayName || 'Staff',
+        actorRole: ctx.userRole,
+        action: next ? 'feature_au' : 'unfeature_au',
+        targetType: 'au',
+        targetId: au.id,
+        targetLabel: au.title,
+        reason: next ? 'Featured AU on Explore feed' : 'Removed Featured status',
+      });
+      ctx.onPublishedChanged?.();
+      await ctx.refreshAll();
+      pushToast({ type: 'success', title: next ? 'AU Featured' : 'Feature removed' });
+    } catch {
+      pushToast({ type: 'error', title: 'Could not update featured state' });
+    }
+  };
+
+  const handlePermanentDelete = (au: PublishedAuRecord) => {
+    ctx.requestConfirm({
+      title: `Permanently Delete AU: ${au.title}`,
+      description:
+        'Removes this published AU document permanently from Explore AUs and public links. This cannot be undone.',
+      confirmLabel: 'Delete Permanently',
+      destructive: true,
+      requireReason: true,
+      defaultReason: 'Severe policy violation or copyright removal.',
+      onConfirm: async (reason) => {
+        await deletePublishedAu(au.id);
+        await writeAuditLog({
+          actorId: ctx.authUser.uid,
+          actorName: ctx.authUser.displayName || 'Staff',
+          actorRole: ctx.userRole,
+          action: 'permanently_delete_au',
+          targetType: 'au',
+          targetId: au.id,
+          targetLabel: au.title,
+          reason,
+        });
+        await createUserNotification({
+          userId: au.authorId,
+          type: 'warning',
+          title: `Your published AU "${au.title}" was removed`,
+          message: reason,
+        }).catch(() => undefined);
+        pushToast({ type: 'info', title: 'Published AU permanently deleted' });
+        setInspectAu(null);
+        ctx.onPublishedChanged?.();
+        await ctx.refreshAll();
+      },
+    });
+  };
+
+  const handleSaveTagsCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectAu) return;
+    const tags = editTags
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, 15);
+    await moderatePublishedAu(inspectAu.id, {
+      category: editCat.trim() || inspectAu.category,
+      tags,
+    });
+    await writeAuditLog({
+      actorId: ctx.authUser.uid,
+      actorName: ctx.authUser.displayName || 'Staff',
+      actorRole: ctx.userRole,
+      action: 'edit_au_tags_category',
+      targetType: 'au',
+      targetId: inspectAu.id,
+      targetLabel: inspectAu.title,
+      reason: `Updated category to ${editCat} and normalized tags`,
+    });
+    pushToast({ type: 'success', title: 'Updated AU category & tags' });
+    ctx.onPublishedChanged?.();
+    await ctx.refreshAll();
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-white/10 pb-3">
-        {(
-          [
-            ['aus', `Published AUs & Comments (${publishedAus.length})`],
-            ['sanctions', `Warnings (${warnings.length}) & Bans (${bans.filter((b) => b.active).length})`],
-            ['appeals', `Appeals (${appeals.length})`],
-            ['support', `Support Tickets (${tickets.length})`],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            onClick={() => setSubTab(id)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold ${
-              subTab === id
-                ? 'bg-sky-500 text-slate-950'
-                : 'bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+    <div className="space-y-5">
+      {/* Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search published AUs by title, author, category, or tags..."
+            className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0D162B]/85 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+          />
+        </div>
+        <div className="flex items-center gap-1.5 text-xs">
+          {(['all', 'active', 'hidden', 'removed', 'archived'] as const).map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={`px-3 py-1.5 rounded-xl border font-semibold capitalize ${
+                statusFilter === st
+                  ? 'bg-sky-500 text-slate-950 border-sky-400'
+                  : 'bg-[#0D162B]/85 border-white/10 text-slate-300 hover:border-sky-400'
+              }`}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {subTab === 'aus' && (
-        <div className="space-y-4">
-          <input
-            value={modReason}
-            onChange={(e) => setModReason(e.target.value)}
-            placeholder="Required reason for any AU moderation action (e.g. Plagiarism review, Spam, Author request)..."
-            className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-          />
-
-          <div className="divide-y divide-slate-200 dark:divide-white/10 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-[#0D1424] overflow-hidden">
-            {publishedAus.map((au) => (
-              <div key={au.id} className="p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-bold flex items-center gap-2 flex-wrap">
-                      <span className="truncate">{au.title}</span>
-                      <span
-                        className={`text-[10px] font-mono-nums uppercase font-bold ${
-                          au.moderationStatus === 'active' ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {au.moderationStatus}
-                      </span>
-                      {au.commentsLocked && (
-                        <span className="text-[10px] text-amber-400">Comments Locked</span>
-                      )}
-                      {au.interactionsDisabled && (
-                        <span className="text-[10px] text-rose-400">Interactions Off</span>
-                      )}
-                      {au.shadowHidden && (
-                        <span className="text-[10px] text-violet-400">Shadow Hidden</span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
-                      <span>By {au.authorName}</span>
-                      <RoleTag role={au.authorRole} compact />
-                      <span>· {au.category} · {au.panelCount} panels</span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <button
-                      disabled={busy}
-                      onClick={async () => {
-                        await togglePublishedAuFeatured(au.id, !au.featured);
-                        onPublishedUpdated();
-                      }}
-                      className="px-2 py-1 rounded-lg border border-amber-400/40 text-amber-400 font-semibold flex items-center gap-1"
-                    >
-                      <Star className="w-3 h-3" fill={au.featured ? 'currentColor' : 'none'} />
-                      {au.featured ? 'Featured' : 'Feature'}
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => openAuComments(au.id)}
-                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-white/15 font-semibold"
-                    >
-                      Comments
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => handleAuAction(au, 'lock_comments')}
-                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-white/15 font-semibold flex items-center gap-1"
-                    >
-                      {au.commentsLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-                      {au.commentsLocked ? 'Unlock' : 'Lock Comments'}
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => handleAuAction(au, 'disable_interactions')}
-                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-white/15 font-semibold flex items-center gap-1"
-                    >
-                      <MessageSquareOff className="w-3 h-3" />
-                      {au.interactionsDisabled ? 'Enable Int.' : 'Disable Int.'}
-                    </button>
-                    {au.moderationStatus === 'active' ? (
-                      <>
-                        <button
-                          disabled={busy}
-                          onClick={() => handleAuAction(au, 'hide')}
-                          className="px-2 py-1 rounded-lg border border-amber-500/40 text-amber-400 font-semibold flex items-center gap-1"
-                        >
-                          <EyeOff className="w-3 h-3" /> Hide
-                        </button>
-                        <button
-                          disabled={busy}
-                          onClick={() => handleAuAction(au, 'remove')}
-                          className="px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-400 font-semibold"
-                        >
-                          Remove AU
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        disabled={busy}
-                        onClick={() => handleAuAction(au, 'restore')}
-                        className="px-2 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold flex items-center gap-1"
-                      >
-                        <RotateCcw className="w-3 h-3" /> Restore AU
-                      </button>
-                    )}
-                    <button
-                      disabled={busy}
-                      onClick={() => handleAuAction(au, 'shadow')}
-                      className="px-2 py-1 rounded-lg border border-violet-500/40 text-violet-400 font-semibold flex items-center gap-1"
-                    >
-                      <Eye className="w-3 h-3" /> {au.shadowHidden ? 'Unshadow' : 'Shadow Hide'}
-                    </button>
-                  </div>
-                </div>
-
-                {inspectAuId === au.id && (
-                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 space-y-2 text-xs">
-                    <div className="font-semibold text-slate-400">
-                      Comments on {au.title} ({auComments.length})
-                    </div>
-                    {auComments.length === 0 ? (
-                      <div className="text-slate-500">No comments on this AU.</div>
-                    ) : (
-                      auComments.map((c) => (
-                        <div key={c.id} className="flex items-center justify-between gap-2 py-1 border-t border-white/5">
-                          <div>
-                            <span className="font-bold">{c.authorName}: </span>
-                            <span className="text-slate-300">{c.text}</span>
-                          </div>
-                          <button
-                            onClick={() => handleRemoveComment(au.id, c.id)}
-                            className="text-rose-400 hover:underline shrink-0"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {subTab === 'sanctions' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Issue Warning */}
-          <form
-            onSubmit={handleIssueWarning}
-            className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-3 text-xs"
+      {/* AU List */}
+      <div className="divide-y divide-white/10 rounded-2xl border border-white/10 overflow-hidden bg-[#0D162B]/85">
+        {filteredAus.map((au) => (
+          <div
+            key={au.id}
+            className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.02]"
           >
-            <div className="font-bold flex items-center gap-1.5 text-amber-400">
-              <FileWarning className="w-4 h-4" /> Issue Official Warning
-            </div>
-            <select
-              value={selectedTargetUser?.uid || ''}
-              onChange={(e) => setTargetUid(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-            >
-              {users
-                .filter((u) => !isOwnerEmail(u.email))
-                .map((u) => (
-                  <option key={u.uid} value={u.uid}>
-                    {u.displayName} ({u.email})
-                  </option>
-                ))}
-            </select>
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                value={warnCategory}
-                onChange={(e) => setWarnCategory(e.target.value)}
-                placeholder="Category (e.g. Plagiarism)"
-                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-              />
-              <input
-                type="date"
-                value={warnExpires}
-                onChange={(e) => setWarnExpires(e.target.value)}
-                title="Optional expiration date"
-                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-              />
-            </div>
-            <textarea
-              required
-              rows={2}
-              value={warnReason}
-              onChange={(e) => setWarnReason(e.target.value)}
-              placeholder="Clear warning explanation..."
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 resize-none"
-            />
-            <input
-              value={warnEvidence}
-              onChange={(e) => setWarnEvidence(e.target.value)}
-              placeholder="Sanitized evidence reference (never include reporter PII)..."
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-            />
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full py-2 rounded-xl bg-amber-500 text-slate-950 font-semibold"
-            >
-              Issue Warning & Notify User
-            </button>
-          </form>
-
-          {/* Apply Ban / Mute / Restriction */}
-          <form
-            onSubmit={handleIssueBan}
-            className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-3 text-xs"
-          >
-            <div className="font-bold flex items-center gap-1.5 text-rose-400">
-              <Ban className="w-4 h-4" /> Suspend, Ban, Mute or Restrict User
-            </div>
-            <select
-              value={selectedTargetUser?.uid || ''}
-              onChange={(e) => setTargetUid(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-            >
-              {users
-                .filter((u) => !isOwnerEmail(u.email))
-                .map((u) => (
-                  <option key={u.uid} value={u.uid}>
-                    {u.displayName} ({u.email})
-                  </option>
-                ))}
-            </select>
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={banType}
-                onChange={(e) => setBanType(e.target.value as BanType)}
-                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-              >
-                <option value="temporary">Temporary Suspension</option>
-                <option value="permanent">Permanent Ban</option>
-                <option value="publishing_ban">Publishing Ban</option>
-                <option value="comment_ban">Comment Ban</option>
-                <option value="messaging_ban">Messaging Ban</option>
-                <option value="mute">Mute User</option>
-                <option value="shadow_ban">Shadow Ban</option>
-              </select>
-              <input
-                value={banCategory}
-                onChange={(e) => setBanCategory(e.target.value)}
-                placeholder="Violation category"
-                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-              />
-            </div>
-            {(banType === 'temporary' || banType === 'mute') && (
-              <input
-                type="number"
-                min={1}
-                max={365}
-                value={banDays}
-                onChange={(e) => setBanDays(e.target.value)}
-                placeholder="Duration in days"
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-              />
-            )}
-            <textarea
-              required
-              rows={2}
-              value={banReason}
-              onChange={(e) => setBanReason(e.target.value)}
-              placeholder="Written reason for enforcement action..."
-              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 resize-none"
-            />
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={banAppealEligible}
-                onChange={(e) => setBanAppealEligible(e.target.checked)}
-                className="accent-sky-500"
-              />
-              <span>User is eligible to appeal this decision</span>
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full py-2 rounded-xl bg-rose-500 text-white font-semibold"
-            >
-              Apply Enforcement Action
-            </button>
-          </form>
-
-          {/* Active Bans List */}
-          <div className="lg:col-span-2 divide-y divide-slate-200 dark:divide-white/10 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-[#0D1424] overflow-hidden">
-            {bans.map((b) => (
-              <div key={b.id} className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <div className="font-bold">
-                    {b.targetUserName} · {b.banType.replace('_', ' ').toUpperCase()} ({b.category})
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    {b.reason} · By {b.moderatorName}
-                  </div>
-                </div>
-                {b.active ? (
-                  <button
-                    disabled={busy}
-                    onClick={async () => {
-                      await liftUserBanOrRestriction(b, actor, 'Admin lifted restriction');
-                      onBansUpdated(await listAllBansStaff());
-                      pushToast({ type: 'success', title: 'Sanction lifted' });
-                    }}
-                    className="px-3 py-1.5 rounded-xl border border-emerald-500/40 text-emerald-400 font-semibold"
-                  >
-                    Lift Sanction
-                  </button>
-                ) : (
-                  <span className="text-[11px] font-mono-nums text-slate-400">Inactive</span>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
+                <span className="truncate">{au.title}</span>
+                {au.featured && (
+                  <span className="text-[10px] text-amber-300 font-semibold">★ Featured</span>
                 )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {subTab === 'appeals' && (
-        <div className="space-y-3">
-          {appeals.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">No appeals submitted yet.</div>
-          ) : (
-            appeals.map((a) => (
-              <div
-                key={a.id}
-                className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-2.5 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <Scale className="w-3.5 h-3.5 text-sky-400" />
-                    {a.userName} · {a.sanctionType.replace('_', ' ').toUpperCase()} ({a.sanctionId})
-                  </div>
-                  <span className="font-mono-nums uppercase text-sky-400 font-semibold">
-                    {a.status.replace('_', ' ')}
+                {au.moderationStatus !== 'active' && (
+                  <span className="text-[10px] uppercase font-bold text-rose-400">
+                    · {au.moderationStatus}
                   </span>
+                )}
+                {au.commentsLocked && (
+                  <span className="text-[10px] text-amber-300">· Comments Locked</span>
+                )}
+                {au.interactionsDisabled && (
+                  <span className="text-[10px] text-amber-300">· Interactions Off</span>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                <span>By {au.authorName}</span>
+                <RoleTag role={au.authorRole} compact />
+                <span>·</span>
+                <span>{au.category}</span>
+                <span>·</span>
+                <span className="font-mono-nums">{au.panelCount} panels</span>
+                <span>·</span>
+                <span className="font-mono-nums">{au.viewsCount} views</span>
+                <span>·</span>
+                <span className="font-mono-nums">{au.likesCount} likes</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => ctx.onOpenAuReader?.(au)}
+                className="px-2.5 py-1.5 rounded-xl border border-white/15 hover:border-sky-400 text-xs text-slate-200 flex items-center gap-1"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-sky-400" /> Read
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleFeatured(au)}
+                className={`px-2.5 py-1.5 rounded-xl border text-xs flex items-center gap-1 ${
+                  au.featured
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+                    : 'border-white/15 text-slate-300 hover:border-amber-400'
+                }`}
+              >
+                <Star className="w-3.5 h-3.5" fill={au.featured ? 'currentColor' : 'none'} />
+              </button>
+              <button
+                type="button"
+                onClick={() => openInspector(au)}
+                className="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-400/35 text-sky-300 text-xs font-semibold hover:bg-sky-500/25"
+              >
+                Moderate
+              </button>
+            </div>
+          </div>
+        ))}
+        {filteredAus.length === 0 && (
+          <div className="p-10 text-center text-xs text-slate-400">
+            No published AUs match your current moderation filter.
+          </div>
+        )}
+      </div>
+
+      {/* AU Moderation Modal */}
+      {inspectAu && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setInspectAu(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-2xl w-full max-h-[88vh] rounded-2xl bg-[#091224] border border-white/15 flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white">{inspectAu.title}</h3>
+                <div className="text-[11px] text-slate-400">
+                  Author: {inspectAu.authorName} · Status: {inspectAu.moderationStatus}
                 </div>
-                <p className="text-slate-700 dark:text-slate-200">{a.reason}</p>
-                {a.explanation && <p className="text-slate-400">{a.explanation}</p>}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    value={appealNotes[a.id] ?? a.staffDecisionNote ?? ''}
-                    onChange={(e) =>
-                      setAppealNotes((prev) => ({ ...prev, [a.id]: e.target.value }))
-                    }
-                    placeholder="Decision message to appellant..."
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-                  />
-                  <input
-                    value={penaltyDrafts[a.id] ?? ''}
-                    onChange={(e) =>
-                      setPenaltyDrafts((prev) => ({ ...prev, [a.id]: e.target.value }))
-                    }
-                    placeholder="If reducing penalty, specify new penalty..."
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-                  />
-                </div>
-                <div className="flex flex-wrap gap-1.5">
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectAu(null)}
+                className="text-xs text-slate-400 hover:text-white px-2 py-1"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Quick Moderation Actions */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {inspectAu.moderationStatus !== 'hidden' ? (
                   <button
-                    disabled={busy}
-                    onClick={() => handleAppealDecision(a, 'needs_info')}
-                    className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-400 font-semibold"
-                  >
-                    Request More Info
-                  </button>
-                  <button
-                    disabled={busy}
+                    type="button"
                     onClick={() =>
-                      handleAppealDecision(a, 'accepted', {
-                        reinstateAccount: true,
-                        restoreContent: true,
+                      runAuModAction(inspectAu, {
+                        title: 'Hide AU from Discovery',
+                        description: 'Removes this AU from public Explore feed while retaining record.',
+                        confirmLabel: 'Hide AU',
+                        destructive: true,
+                        patch: { moderationStatus: 'hidden', shadowHidden: true },
+                        auditAction: 'hide_au',
+                        notifyAuthor: true,
                       })
                     }
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold flex items-center gap-1"
+                    className="px-3 py-2 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <CheckCircle2 className="w-3 h-3" /> Accept & Reinstate / Restore
+                    <EyeOff className="w-3.5 h-3.5" /> Hide / Unlist
                   </button>
+                ) : (
                   <button
-                    disabled={busy}
-                    onClick={() => handleAppealDecision(a, 'penalty_reduced')}
-                    className="px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-400 font-semibold"
+                    type="button"
+                    onClick={() =>
+                      runAuModAction(inspectAu, {
+                        title: 'Restore AU Visibility',
+                        description: 'Returns this AU to active visibility on Explore AUs.',
+                        confirmLabel: 'Restore AU',
+                        patch: { moderationStatus: 'active', shadowHidden: false },
+                        auditAction: 'restore_au',
+                        notifyAuthor: true,
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
-                    Reduce Penalty
+                    <RotateCcw className="w-3.5 h-3.5" /> Restore Active
                   </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => handleAppealDecision(a, 'denied')}
-                    className="px-2.5 py-1.5 rounded-lg border border-rose-500/40 text-rose-400 font-semibold"
-                  >
-                    Deny Appeal
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+                )}
 
-      {subTab === 'support' && (
-        <div className="space-y-3">
-          {tickets.map((t) => (
-            <div
-              key={t.id}
-              className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 space-y-2.5 text-xs"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="font-bold">{t.subject}</div>
-                  <div className="text-[11px] text-slate-400">
-                    {t.userName} ({t.userEmail}) · {t.category}
-                  </div>
-                </div>
                 <button
-                  onClick={async () => {
-                    await deleteSupportTicket(t.id);
-                    onTicketsUpdated(tickets.filter((x) => x.id !== t.id));
-                  }}
-                  className="text-slate-400 hover:text-rose-400"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <p className="text-slate-300">{t.message}</p>
-              <div className="flex gap-2">
-                <input
-                  value={replyDrafts[t.id] ?? t.adminReply ?? ''}
-                  onChange={(e) =>
-                    setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))
+                  type="button"
+                  onClick={() =>
+                    runAuModAction(inspectAu, {
+                      title: inspectAu.commentsLocked ? 'Unlock Comments' : 'Lock Comments',
+                      description: inspectAu.commentsLocked
+                        ? 'Re-enable new reader comments on this AU.'
+                        : 'Prevent readers from adding new comments on this AU.',
+                      confirmLabel: inspectAu.commentsLocked ? 'Unlock Comments' : 'Lock Comments',
+                      patch: { commentsLocked: !inspectAu.commentsLocked },
+                      auditAction: inspectAu.commentsLocked ? 'unlock_comments' : 'lock_comments',
+                    })
                   }
-                  placeholder="Write reply to creator..."
-                  className="flex-1 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10"
-                />
-                <button
-                  onClick={async () => {
-                    const reply = (replyDrafts[t.id] ?? t.adminReply ?? '').trim();
-                    const nextStatus: SupportTicketStatus = reply ? 'resolved' : 'in_progress';
-                    await updateSupportTicketAdmin(t.id, {
-                      status: nextStatus,
-                      adminReply: reply,
-                      repliedBy: actor.name,
-                    });
-                    onTicketsUpdated(
-                      tickets.map((item) =>
-                        item.id === t.id
-                          ? { ...item, status: nextStatus, adminReply: reply, repliedBy: actor.name }
-                          : item
-                      )
-                    );
-                    pushToast({ type: 'success', title: 'Support ticket updated' });
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 font-semibold flex items-center gap-1"
+                  className="px-3 py-2 rounded-xl border border-white/15 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:border-sky-400"
                 >
-                  <Send className="w-3 h-3" /> Reply & Resolve
+                  {inspectAu.commentsLocked ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5 text-emerald-400" /> Unlock Comments
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5 text-amber-400" /> Lock Comments
+                    </>
+                  )}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    runAuModAction(inspectAu, {
+                      title: inspectAu.interactionsDisabled
+                        ? 'Enable Interactions'
+                        : 'Disable Interactions',
+                      description: 'Toggle likes, favorites, reposts, and comments on this AU.',
+                      confirmLabel: inspectAu.interactionsDisabled ? 'Enable' : 'Disable',
+                      patch: { interactionsDisabled: !inspectAu.interactionsDisabled },
+                      auditAction: inspectAu.interactionsDisabled
+                        ? 'enable_interactions'
+                        : 'disable_interactions',
+                    })
+                  }
+                  className="px-3 py-2 rounded-xl border border-white/15 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:border-sky-400"
+                >
+                  <Slash className="w-3.5 h-3.5 text-sky-400" />
+                  {inspectAu.interactionsDisabled ? 'Enable Likes/Reposts' : 'Disable Interactions'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    runAuModAction(inspectAu, {
+                      title: 'Archive AU',
+                      description: 'Marks this AU as archived by staff.',
+                      confirmLabel: 'Archive AU',
+                      patch: { moderationStatus: 'archived', archived: true },
+                      auditAction: 'archive_au',
+                    })
+                  }
+                  className="px-3 py-2 rounded-xl border border-white/15 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:border-sky-400"
+                >
+                  <Archive className="w-3.5 h-3.5" /> Archive AU
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    runAuModAction(inspectAu, {
+                      title: 'Soft Remove AU',
+                      description: 'Hides and marks AU as removed for policy violation.',
+                      confirmLabel: 'Remove AU',
+                      destructive: true,
+                      patch: { moderationStatus: 'removed', shadowHidden: true },
+                      auditAction: 'soft_remove_au',
+                      notifyAuthor: true,
+                    })
+                  }
+                  className="px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Soft Remove
+                </button>
+
+                {ctx.can('delete_content') && (
+                  <button
+                    type="button"
+                    onClick={() => handlePermanentDelete(inspectAu)}
+                    className="px-3 py-2 rounded-xl border border-rose-500/50 bg-rose-500/20 text-rose-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Permanent Delete
+                  </button>
+                )}
+              </div>
+
+              {/* Edit Category & Tags */}
+              <form
+                onSubmit={handleSaveTagsCategory}
+                className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3"
+              >
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-sky-400" /> Edit Category & Tags
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    value={editCat}
+                    onChange={(e) => setEditCat(e.target.value)}
+                    placeholder="Category"
+                    className="px-3 py-1.5 rounded-lg bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
+                  />
+                  <input
+                    value={editTags}
+                    onChange={(e) => setEditTags(e.target.value)}
+                    placeholder="Comma-separated tags"
+                    className="px-3 py-1.5 rounded-lg bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-xs font-semibold"
+                  >
+                    Update Metadata
+                  </button>
+                </div>
+              </form>
+
+              {/* Reader Comments Moderation */}
+              <div className="space-y-2.5">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
+                  Comments on this AU ({inspectComments.length})
+                </div>
+                {loadingComments ? (
+                  <div className="text-xs text-slate-400">Loading comments...</div>
+                ) : inspectComments.length === 0 ? (
+                  <div className="text-xs text-slate-500">No comments posted on this AU.</div>
+                ) : (
+                  inspectComments.map((c) => (
+                    <div
+                      key={c.id}
+                      className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                          <span>{c.authorName}</span>
+                          <RoleTag role={c.authorRole} compact />
+                          {c.pinned && <span className="text-amber-300">· Pinned</span>}
+                        </div>
+                        <p className="text-xs text-slate-300 mt-1">{c.text}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await pinPublishedAuComment(inspectAu.id, c.id, !c.pinned);
+                            setInspectComments((prev) =>
+                              prev.map((item) =>
+                                item.id === c.id ? { ...item, pinned: !c.pinned } : item
+                              )
+                            );
+                          }}
+                          className="text-[11px] text-sky-300 hover:underline px-1.5 py-1"
+                        >
+                          {c.pinned ? 'Unpin' : 'Pin'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deletePublishedAuComment(inspectAu.id, c.id);
+                            await writeAuditLog({
+                              actorId: ctx.authUser.uid,
+                              actorName: ctx.authUser.displayName || 'Staff',
+                              actorRole: ctx.userRole,
+                              action: 'delete_comment',
+                              targetType: 'comment',
+                              targetId: c.id,
+                              targetLabel: c.text.slice(0, 60),
+                              reason: 'Comment removed by moderator',
+                            });
+                            setInspectComments((prev) => prev.filter((item) => item.id !== c.id));
+                            pushToast({ type: 'info', title: 'Comment deleted' });
+                          }}
+                          className="p-1 text-slate-400 hover:text-rose-400"
+                          title="Delete comment"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
-          ))}
+          </div>
         </div>
       )}
     </div>

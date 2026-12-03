@@ -12,12 +12,41 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { Character, MediaAsset, Panel, Project, ProjectFolder } from '../types/studio';
+import {
+  AccountStatus,
+  AdminUserRecord,
+  AnnouncementCategory,
+  AnnouncementRecord,
+  AuStoryStatus,
+  AuVisibility,
+  DEFAULT_PRIVACY_SETTINGS,
+  isFullAdminRole,
+  isStaffRole,
+  LoginHistoryEntry,
+  ModerationContentStatus,
+  PermissionKey,
+  ReadingDirection,
+  UserRole,
+} from '../types/moderation';
 
-function cleanId(id: string): string {
+export type {
+  AccountStatus,
+  AdminUserRecord,
+  AnnouncementCategory,
+  AnnouncementRecord,
+  AuStoryStatus,
+  AuVisibility,
+  ModerationContentStatus,
+  ReadingDirection,
+  UserRole,
+};
+export { isFullAdminRole, isStaffRole };
+
+export function cleanId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'item';
 }
 
-function stripUndefinedDeep<T>(value: T): T {
+export function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
@@ -33,7 +62,11 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
-export const OWNER_EMAILS = ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com'] as const;
+export const OWNER_EMAILS = [
+  'adsmerbaldera@gmail.com',
+  'nicogerali6@gmail.com',
+  'adsmercodmac@gmail.com',
+] as const;
 export const PRIMARY_OWNER_EMAIL = 'adsmerbaldera@gmail.com';
 
 export function isOwnerEmail(email: string | null | undefined): boolean {
@@ -41,9 +74,7 @@ export function isOwnerEmail(email: string | null | undefined): boolean {
   return (OWNER_EMAILS as readonly string[]).includes(email.trim().toLowerCase());
 }
 
-export type UserRole = 'user' | 'admin' | 'owner';
-
-function toIso(ts: unknown): string {
+export function toIso(ts: unknown): string {
   if (
     ts &&
     typeof ts === 'object' &&
@@ -52,23 +83,71 @@ function toIso(ts: unknown): string {
   ) {
     return (ts as { toDate: () => Date }).toDate().toISOString();
   }
+  if (typeof ts === 'string' && ts.trim()) {
+    return ts;
+  }
   return new Date().toISOString();
 }
 
-export interface AdminUserRecord {
-  uid: string;
-  displayName: string;
-  email: string;
-  photoURL?: string;
-  role: UserRole;
-  createdAt: string;
-  updatedAt: string;
+const VALID_ROLES = new Set<string>([
+  'owner',
+  'super_admin',
+  'admin',
+  'moderator',
+  'content_moderator',
+  'community_manager',
+  'verified_creator',
+  'creator',
+  'reader',
+  'user',
+]);
+
+export function normalizeRole(raw: unknown, email?: string | null): UserRole {
+  if (email && isOwnerEmail(email)) return 'owner';
+  if (typeof raw === 'string' && VALID_ROLES.has(raw)) {
+    return raw as UserRole;
+  }
+  return 'creator';
+}
+
+export function detectClientDeviceLabel(): { device: string; platform: string; userAgent: string } {
+  if (typeof navigator === 'undefined') {
+    return { device: 'Web Client', platform: 'Web', userAgent: 'server' };
+  }
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || 'Web';
+  let browser = 'Browser';
+  if (/Edg/i.test(ua)) browser = 'Edge';
+  else if (/Chrome/i.test(ua)) browser = 'Chrome';
+  else if (/Firefox/i.test(ua)) browser = 'Firefox';
+  else if (/Safari/i.test(ua)) browser = 'Safari';
+
+  let os = 'Desktop';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return {
+    device: `${browser} on ${os}`.slice(0, 150),
+    platform: platform.slice(0, 60),
+    userAgent: ua.slice(0, 220),
+  };
+}
+
+export function deriveDefaultUsername(displayName: string, email: string): string {
+  const base = (displayName || email.split('@')[0] || 'creator')
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '')
+    .slice(0, 28);
+  return base || 'au_creator';
 }
 
 export interface AdminInviteRecord {
   email: string;
   invitedBy: string;
-  role: 'admin';
+  role: 'super_admin' | 'admin' | 'moderator' | 'content_moderator' | 'community_manager';
   createdAt: string;
 }
 
@@ -77,18 +156,44 @@ export interface PublishedAuRecord {
   projectId: string;
   authorId: string;
   authorName: string;
+  authorUsername?: string;
   authorRole: UserRole;
   authorPhotoUrl?: string;
   title: string;
+  subtitle?: string;
   synopsis: string;
   category: string;
   tags: string[];
+  triggerWarnings: string[];
   coverColor: string;
+  coverImageUrl?: string;
+  bannerImageUrl?: string;
+  status: AuStoryStatus;
+  visibility: AuVisibility;
+  readingDirection: ReadingDirection;
+  language: string;
+  wordCount: number;
+  readingTimeMinutes: number;
+  chapterCount: number;
   panelCount: number;
   characterCount: number;
   panels: Panel[];
   characters: Character[];
   featured: boolean;
+  isDraft: boolean;
+  archived: boolean;
+  scheduledPublishAt?: string;
+  moderationStatus: ModerationContentStatus;
+  moderationReason?: string;
+  commentsLocked: boolean;
+  interactionsDisabled: boolean;
+  shadowHidden: boolean;
+  likesCount: number;
+  favoritesCount: number;
+  repostsCount: number;
+  commentsCount: number;
+  viewsCount: number;
+  sharesCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -97,8 +202,14 @@ export interface PublishedAuCommentRecord {
   id: string;
   authorId: string;
   authorName: string;
+  authorUsername?: string;
   authorRole: UserRole;
+  authorPhotoUrl?: string;
+  parentId?: string;
   text: string;
+  pinned?: boolean;
+  likesCount?: number;
+  editedAt?: string;
   createdAt: string;
 }
 
@@ -132,21 +243,51 @@ export interface SupportTicketRecord {
   updatedAt: string;
 }
 
-export interface AnnouncementRecord {
-  id: string;
-  title: string;
-  body: string;
-  authorName: string;
-  createdAt: string;
-}
-
-async function checkHasAdminInvite(lowerEmail: string): Promise<boolean> {
+async function checkAdminInvite(lowerEmail: string): Promise<AdminInviteRecord['role'] | null> {
   try {
     const inviteSnap = await getDoc(doc(db, 'admin_invites', lowerEmail));
-    return inviteSnap.exists();
+    if (!inviteSnap.exists()) return null;
+    const role = inviteSnap.data()?.role;
+    if (
+      role === 'super_admin' ||
+      role === 'admin' ||
+      role === 'moderator' ||
+      role === 'content_moderator' ||
+      role === 'community_manager'
+    ) {
+      return role;
+    }
+    return 'admin';
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function estimatePanelsWordCount(panels: Panel[]): number {
+  let words = 0;
+  for (const p of panels) {
+    const payload = (p.payload || {}) as unknown as Record<string, unknown>;
+    const chunks: string[] = [p.title || ''];
+    if (Array.isArray(payload.messages)) {
+      for (const m of payload.messages as Array<{ text?: string }>) {
+        if (m?.text) chunks.push(m.text);
+      }
+    }
+    if (typeof payload.postText === 'string') chunks.push(payload.postText);
+    if (typeof payload.body === 'string') chunks.push(payload.body);
+    if (typeof payload.headline === 'string') chunks.push(payload.headline);
+    if (typeof payload.subject === 'string') chunks.push(payload.subject);
+    if (Array.isArray(payload.comments)) {
+      for (const c of payload.comments as Array<{ text?: string }>) {
+        if (c?.text) chunks.push(c.text);
+      }
+    }
+    const joined = chunks.join(' ').trim();
+    if (joined) {
+      words += joined.split(/\s+/).filter(Boolean).length;
+    }
+  }
+  return words;
 }
 
 export async function syncUserProfileToCloud(user: {
@@ -154,19 +295,25 @@ export async function syncUserProfileToCloud(user: {
   displayName: string | null;
   email: string | null;
   photoURL: string | null;
-}) {
-  if (!user.email) return;
+}): Promise<{
+  role: UserRole;
+  status: AccountStatus;
+  forceLogoutAt?: string;
+} | undefined> {
+  if (!user.email) return undefined;
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
+  const publicRef = doc(db, 'public_profiles', user.uid);
   const cleanEmail = user.email.trim().slice(0, 200);
   const lowerEmail = cleanEmail.toLowerCase();
   const ownerAccount = isOwnerEmail(cleanEmail);
-
-  const mutableFields = {
-    displayName: (user.displayName || 'AU Creator').trim().slice(0, 100) || 'AU Creator',
-    email: cleanEmail,
-    ...(user.photoURL ? { photoURL: user.photoURL.slice(0, 1000) } : {}),
-    updatedAt: serverTimestamp(),
+  const nowIso = new Date().toISOString();
+  const deviceInfo = detectClientDeviceLabel();
+  const loginEntry: LoginHistoryEntry = {
+    timestamp: nowIso,
+    device: deviceInfo.device,
+    platform: deviceInfo.platform,
+    userAgent: deviceInfo.userAgent,
   };
 
   let snap;
@@ -176,29 +323,168 @@ export async function syncUserProfileToCloud(user: {
     handleFirestoreError(error, OperationType.GET, userPath);
   }
 
+  let resolvedRole: UserRole = ownerAccount ? 'owner' : 'creator';
+  let resolvedStatus: AccountStatus = 'active';
+  let resolvedForceLogoutAt: string | undefined;
+  let resolvedUsername = deriveDefaultUsername(user.displayName || '', cleanEmail);
+  let resolvedDisplayName = (user.displayName || 'AU Creator').trim().slice(0, 100) || 'AU Creator';
+  let resolvedPhoto = user.photoURL ? user.photoURL.slice(0, 2000) : undefined;
+  let resolvedVerifiedCreator = ownerAccount;
+
   try {
     if (!snap.exists()) {
-      const invited = !ownerAccount && (await checkHasAdminInvite(lowerEmail));
-      const initialRole: UserRole = ownerAccount ? 'owner' : invited ? 'admin' : 'user';
+      const invitedRole = !ownerAccount ? await checkAdminInvite(lowerEmail) : null;
+      resolvedRole = ownerAccount ? 'owner' : invitedRole ?? 'creator';
       await setDoc(userRef, {
         uid: user.uid,
-        ...mutableFields,
-        role: initialRole,
+        displayName: resolvedDisplayName,
+        username: resolvedUsername,
+        email: cleanEmail,
+        ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+        role: resolvedRole,
+        verifiedCreator: false,
+        status: 'active',
+        lastLoginAt: nowIso,
+        lastActiveAt: nowIso,
+        lastDeviceLabel: deviceInfo.device,
+        loginHistory: [loginEntry],
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
     } else {
-      const existingRole = snap.data()?.role;
-      if (ownerAccount && existingRole !== 'owner') {
-        await updateDoc(userRef, { ...mutableFields, role: 'owner' });
-      } else if (!ownerAccount && existingRole === 'user' && (await checkHasAdminInvite(lowerEmail))) {
-        await updateDoc(userRef, { ...mutableFields, role: 'admin' });
+      const existingData = snap.data() || {};
+      const existingRole = normalizeRole(existingData.role, cleanEmail);
+      resolvedStatus = (existingData.status as AccountStatus) || 'active';
+      resolvedForceLogoutAt =
+        typeof existingData.forceLogoutAt === 'string'
+          ? existingData.forceLogoutAt
+          : undefined;
+      resolvedUsername =
+        typeof existingData.username === 'string' && existingData.username.trim()
+          ? existingData.username
+          : resolvedUsername;
+      resolvedDisplayName =
+        typeof existingData.displayName === 'string' && existingData.displayName.trim()
+          ? existingData.displayName
+          : resolvedDisplayName;
+      resolvedPhoto =
+        typeof existingData.photoURL === 'string' && existingData.photoURL
+          ? existingData.photoURL
+          : resolvedPhoto;
+      resolvedVerifiedCreator = ownerAccount || Boolean(existingData.verifiedCreator);
+
+      const prevHistory = Array.isArray(existingData.loginHistory)
+        ? (existingData.loginHistory as LoginHistoryEntry[])
+        : [];
+      const lastRecorded = prevHistory[0];
+      const shouldAppendHistory =
+        !lastRecorded ||
+        Date.now() - new Date(lastRecorded.timestamp).getTime() > 5 * 60 * 1000;
+      const nextHistory = shouldAppendHistory
+        ? [loginEntry, ...prevHistory].slice(0, 15)
+        : prevHistory.slice(0, 15);
+
+      const baseUpdate: Record<string, unknown> = {
+        displayName: resolvedDisplayName,
+        email: cleanEmail,
+        ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+        lastLoginAt: nowIso,
+        lastActiveAt: nowIso,
+        lastDeviceLabel: deviceInfo.device,
+        loginHistory: nextHistory,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (ownerAccount && (existingData.role !== 'owner' || !existingData.verifiedCreator)) {
+        resolvedRole = 'owner';
+        await updateDoc(userRef, {
+          displayName: resolvedDisplayName,
+          email: cleanEmail,
+          ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+          role: 'owner',
+          verifiedCreator: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (
+        !ownerAccount &&
+        (existingRole === 'user' || existingRole === 'creator' || existingRole === 'reader')
+      ) {
+        const invitedRole = await checkAdminInvite(lowerEmail);
+        if (invitedRole) {
+          resolvedRole = invitedRole;
+          await updateDoc(userRef, {
+            displayName: resolvedDisplayName,
+            email: cleanEmail,
+            ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+            role: invitedRole,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          resolvedRole = existingRole;
+          await updateDoc(userRef, baseUpdate);
+        }
       } else {
-        await updateDoc(userRef, mutableFields);
+        resolvedRole = existingRole;
+        await updateDoc(userRef, baseUpdate);
       }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
+
+  // Ensure PII-free public profile exists & reflects fresh active status
+  try {
+    const pubSnap = await getDoc(publicRef);
+    if (!pubSnap.exists()) {
+      await setDoc(publicRef, {
+        uid: user.uid,
+        displayName: resolvedDisplayName,
+        username: resolvedUsername,
+        ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+        bio: '',
+        role: resolvedRole,
+        verifiedCreator: false,
+        privacy: DEFAULT_PRIVACY_SETTINGS,
+        followersCount: 0,
+        followingCount: 0,
+        online: true,
+        lastActiveAt: nowIso,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (ownerAccount) {
+        await updateDoc(publicRef, {
+          role: 'owner',
+          verifiedCreator: true,
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+    } else {
+      const pubData = pubSnap.data() || {};
+      const patch: Record<string, unknown> = {
+        lastActiveAt: nowIso,
+        online: pubData.privacy?.showOnlineStatus !== false,
+        updatedAt: serverTimestamp(),
+      };
+      if (ownerAccount && (pubData.role !== 'owner' || !pubData.verifiedCreator)) {
+        await updateDoc(publicRef, {
+          role: 'owner',
+          verifiedCreator: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(publicRef, patch);
+      }
+    }
+  } catch (err) {
+    console.warn('Public profile sync notice:', err);
+  }
+
+  return {
+    role: resolvedRole,
+    status: resolvedStatus,
+    forceLogoutAt: resolvedForceLogoutAt,
+  };
 }
 
 export async function fetchCurrentUserRole(
@@ -210,12 +496,10 @@ export async function fetchCurrentUserRole(
   }
   try {
     const snap = await getDoc(doc(db, 'users', uid));
-    if (!snap.exists()) return 'user';
-    const role = snap.data()?.role;
-    if (role === 'owner' || role === 'admin') return role;
-    return 'user';
+    if (!snap.exists()) return 'creator';
+    return normalizeRole(snap.data()?.role, email);
   } catch {
-    return 'user';
+    return 'creator';
   }
 }
 
@@ -224,7 +508,7 @@ export async function fetchIsCurrentUserAdmin(
   email: string | null | undefined
 ): Promise<boolean> {
   const role = await fetchCurrentUserRole(uid, email);
-  return role === 'owner' || role === 'admin';
+  return isStaffRole(role);
 }
 
 export async function loadCloudProjects(uid: string): Promise<Project[]> {
@@ -255,14 +539,8 @@ export async function loadCloudProjects(uid: string): Promise<Project[]> {
             ...(pd as unknown as Panel),
             id: d.id,
             projectId,
-            createdAt:
-              typeof pd.createdAt?.toDate === 'function'
-                ? pd.createdAt.toDate().toISOString()
-                : new Date().toISOString(),
-            updatedAt:
-              typeof pd.updatedAt?.toDate === 'function'
-                ? pd.updatedAt.toDate().toISOString()
-                : new Date().toISOString(),
+            createdAt: toIso(pd.createdAt),
+            updatedAt: toIso(pd.updatedAt),
           };
         })
         .sort((a, b) => a.order - b.order);
@@ -283,14 +561,8 @@ export async function loadCloudProjects(uid: string): Promise<Project[]> {
             ...(cd as unknown as Character),
             id: d.id,
             projectId,
-            createdAt:
-              typeof cd.createdAt?.toDate === 'function'
-                ? cd.createdAt.toDate().toISOString()
-                : new Date().toISOString(),
-            updatedAt:
-              typeof cd.updatedAt?.toDate === 'function'
-                ? cd.updatedAt.toDate().toISOString()
-                : new Date().toISOString(),
+            createdAt: toIso(cd.createdAt),
+            updatedAt: toIso(cd.updatedAt),
           };
         })
         .sort((a, b) => a.order - b.order);
@@ -312,14 +584,8 @@ export async function loadCloudProjects(uid: string): Promise<Project[]> {
       panels,
       characters,
       versions: [],
-      createdAt:
-        typeof data.createdAt?.toDate === 'function'
-          ? data.createdAt.toDate().toISOString()
-          : new Date().toISOString(),
-      updatedAt:
-        typeof data.updatedAt?.toDate === 'function'
-          ? data.updatedAt.toDate().toISOString()
-          : new Date().toISOString(),
+      createdAt: toIso(data.createdAt),
+      updatedAt: toIso(data.updatedAt),
     });
   }
 
@@ -369,7 +635,6 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
     handleFirestoreError(error, OperationType.WRITE, projectPath);
   }
 
-  // Fetch existing panel IDs to choose create vs update and prune deleted panels
   const panelsPath = `projects/${projectId}/panels`;
   const existingPanelIds = new Set<string>();
   try {
@@ -434,7 +699,6 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
     }
   }
 
-  // Fetch existing character IDs to choose create vs update and prune deleted characters
   const charsPath = `projects/${projectId}/characters`;
   const existingCharIds = new Set<string>();
   try {
@@ -708,32 +972,96 @@ export async function deleteSupportTicket(ticketId: string): Promise<void> {
   }
 }
 
+function mapAdminUser(id: string, data: Record<string, unknown>): AdminUserRecord {
+  const email = String(data.email || '');
+  const role = normalizeRole(data.role, email);
+  const statusRaw = data.status;
+  const status: AccountStatus =
+    statusRaw === 'disabled' ||
+    statusRaw === 'suspended' ||
+    statusRaw === 'banned' ||
+    statusRaw === 'deleted'
+      ? statusRaw
+      : 'active';
+
+  return {
+    uid: String(data.uid || id),
+    displayName: String(data.displayName || 'AU Creator'),
+    username:
+      typeof data.username === 'string' && data.username
+        ? data.username
+        : deriveDefaultUsername(String(data.displayName || ''), email),
+    email,
+    photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+    bannerUrl: typeof data.bannerUrl === 'string' ? data.bannerUrl : undefined,
+    bio: typeof data.bio === 'string' ? data.bio : undefined,
+    pronouns: typeof data.pronouns === 'string' ? data.pronouns : undefined,
+    website: typeof data.website === 'string' ? data.website : undefined,
+    socialLinks:
+      data.socialLinks && typeof data.socialLinks === 'object'
+        ? (data.socialLinks as AdminUserRecord['socialLinks'])
+        : undefined,
+    favoriteQuote:
+      typeof data.favoriteQuote === 'string' ? data.favoriteQuote : undefined,
+    statusMessage:
+      typeof data.statusMessage === 'string' ? data.statusMessage : undefined,
+    accentColor:
+      typeof data.accentColor === 'string' ? data.accentColor : undefined,
+    role,
+    verifiedCreator: role === 'owner' || role === 'verified_creator' || Boolean(data.verifiedCreator),
+    status,
+    staffStatus: typeof data.staffStatus === 'string' ? data.staffStatus : undefined,
+    customAdminBanner:
+      typeof data.customAdminBanner === 'string' ? data.customAdminBanner : undefined,
+    customPermissions:
+      data.customPermissions && typeof data.customPermissions === 'object'
+        ? (data.customPermissions as Partial<Record<PermissionKey, boolean>>)
+        : undefined,
+    twoFactorEnabled: Boolean(data.twoFactorEnabled),
+    lastLoginAt: typeof data.lastLoginAt === 'string' ? data.lastLoginAt : undefined,
+    lastActiveAt: typeof data.lastActiveAt === 'string' ? data.lastActiveAt : undefined,
+    lastDeviceLabel:
+      typeof data.lastDeviceLabel === 'string' ? data.lastDeviceLabel : undefined,
+    loginHistory: Array.isArray(data.loginHistory)
+      ? (data.loginHistory as LoginHistoryEntry[])
+      : [],
+    forceLogoutAt:
+      typeof data.forceLogoutAt === 'string' ? data.forceLogoutAt : undefined,
+    createdAt: toIso(data.createdAt),
+    updatedAt: toIso(data.updatedAt),
+  };
+}
+
 export async function listAllUsersAdmin(): Promise<AdminUserRecord[]> {
   const path = 'users';
+  const rank = (r: UserRole) => {
+    switch (r) {
+      case 'owner':
+        return 0;
+      case 'super_admin':
+        return 1;
+      case 'admin':
+        return 2;
+      case 'moderator':
+        return 3;
+      case 'content_moderator':
+        return 4;
+      case 'community_manager':
+        return 5;
+      case 'verified_creator':
+        return 6;
+      case 'creator':
+      case 'user':
+        return 7;
+      default:
+        return 8;
+    }
+  };
   try {
     const snap = await getDocs(collection(db, path));
     return snap.docs
-      .map((d) => {
-        const data = d.data();
-        const email = String(data.email || '');
-        const rawRole = data.role;
-        const role: UserRole = isOwnerEmail(email)
-          ? 'owner'
-          : rawRole === 'owner' || rawRole === 'admin'
-            ? rawRole
-            : 'user';
-        return {
-          uid: String(data.uid || d.id),
-          displayName: String(data.displayName || 'AU Creator'),
-          email,
-          photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
-          role,
-          createdAt: toIso(data.createdAt),
-          updatedAt: toIso(data.updatedAt),
-        };
-      })
+      .map((d) => mapAdminUser(d.id, d.data() as Record<string, unknown>))
       .sort((a, b) => {
-        const rank = (r: UserRole) => (r === 'owner' ? 0 : r === 'admin' ? 1 : 2);
         const diff = rank(a.role) - rank(b.role);
         if (diff !== 0) return diff;
         return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
@@ -743,14 +1071,21 @@ export async function listAllUsersAdmin(): Promise<AdminUserRecord[]> {
   }
 }
 
-export async function updateUserRoleAdmin(uid: string, role: 'user' | 'admin'): Promise<void> {
+export async function updateUserRoleAdmin(uid: string, role: UserRole): Promise<void> {
   const clean = cleanId(uid);
   const path = `users/${clean}`;
+  const verifiedFlag = role === 'verified_creator' || isStaffRole(role);
   try {
     await updateDoc(doc(db, 'users', clean), {
       role,
+      verifiedCreator: verifiedFlag,
       updatedAt: serverTimestamp(),
     });
+    await updateDoc(doc(db, 'public_profiles', clean), {
+      role,
+      verifiedCreator: verifiedFlag,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -763,10 +1098,19 @@ export async function listAdminInvites(): Promise<AdminInviteRecord[]> {
     return snap.docs
       .map((d) => {
         const data = d.data();
+        const role = data.role;
         return {
           email: String(data.email || d.id),
           invitedBy: String(data.invitedBy || 'arce'),
-          role: 'admin' as const,
+          role: (
+            role === 'super_admin' ||
+            role === 'admin' ||
+            role === 'moderator' ||
+            role === 'content_moderator' ||
+            role === 'community_manager'
+              ? role
+              : 'admin'
+          ) as AdminInviteRecord['role'],
           createdAt: toIso(data.createdAt),
         };
       })
@@ -779,6 +1123,7 @@ export async function listAdminInvites(): Promise<AdminInviteRecord[]> {
 export async function addOrPromoteAdminByEmail(input: {
   email: string;
   invitedBy: string;
+  role?: AdminInviteRecord['role'];
 }): Promise<{ status: 'promoted' | 'invited' | 'already_owner' }> {
   const cleanEmail = input.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -788,29 +1133,28 @@ export async function addOrPromoteAdminByEmail(input: {
     return { status: 'already_owner' };
   }
 
-  // Record invite in admin_invites so the user retains/gains admin role automatically
+  const targetRole: AdminInviteRecord['role'] = input.role || 'admin';
   const invitePath = `admin_invites/${cleanEmail}`;
   try {
     await setDoc(doc(db, 'admin_invites', cleanEmail), {
       email: cleanEmail,
       invitedBy: (input.invitedBy.trim() || 'arce').slice(0, 100),
-      role: 'admin',
+      role: targetRole,
       createdAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, invitePath);
   }
 
-  // Also promote immediately if the user already has a profile in /users
   try {
     const existingUsers = await listAllUsersAdmin();
     const matched = existingUsers.find((u) => u.email.trim().toLowerCase() === cleanEmail);
-    if (matched && matched.role === 'user') {
-      await updateUserRoleAdmin(matched.uid, 'admin');
+    if (matched && !isOwnerEmail(matched.email)) {
+      await updateUserRoleAdmin(matched.uid, targetRole);
       return { status: 'promoted' };
     }
   } catch {
-    // Invite is already saved even if user promotion check fails
+    // Invite is still stored
   }
 
   return { status: 'invited' };
@@ -851,22 +1195,52 @@ export async function listAllProjectsAdmin(): Promise<AdminProjectSummary[]> {
   }
 }
 
+function mapAnnouncement(id: string, data: Record<string, unknown>): AnnouncementRecord {
+  const cat = String(data.category || 'Announcement') as AnnouncementCategory;
+  return {
+    id,
+    title: String(data.title || ''),
+    body: String(data.body || ''),
+    category: cat,
+    authorId: String(data.authorId || ''),
+    authorName: String(data.authorName || 'arce'),
+    authorUsername: String(data.authorUsername || 'arce'),
+    authorRole: normalizeRole(data.authorRole || 'admin'),
+    authorPhotoUrl:
+      typeof data.authorPhotoUrl === 'string' ? data.authorPhotoUrl : undefined,
+    pinned: Boolean(data.pinned),
+    emergency: Boolean(data.emergency),
+    active: data.active !== false,
+    targetAudience:
+      data.targetAudience === 'verified_creators' ||
+      data.targetAudience === 'moderators' ||
+      data.targetAudience === 'selected_users'
+        ? data.targetAudience
+        : 'everyone',
+    targetUserIds: Array.isArray(data.targetUserIds)
+      ? data.targetUserIds.map(String)
+      : [],
+    scheduledFor:
+      typeof data.scheduledFor === 'string' ? data.scheduledFor : undefined,
+    actionLabel:
+      typeof data.actionLabel === 'string' ? data.actionLabel : undefined,
+    actionUrl: typeof data.actionUrl === 'string' ? data.actionUrl : undefined,
+    createdAt: toIso(data.createdAt),
+    updatedAt: toIso(data.updatedAt || data.createdAt),
+  };
+}
+
 export async function listAnnouncements(): Promise<AnnouncementRecord[]> {
   const path = 'announcements';
   try {
     const snap = await getDocs(collection(db, path));
     return snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          title: String(data.title || ''),
-          body: String(data.body || ''),
-          authorName: String(data.authorName || 'arce'),
-          createdAt: toIso(data.createdAt),
-        };
-      })
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      .map((d) => mapAnnouncement(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => {
+        if (a.emergency !== b.emergency) return a.emergency ? -1 : 1;
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -875,21 +1249,99 @@ export async function listAnnouncements(): Promise<AnnouncementRecord[]> {
 export async function publishAnnouncement(input: {
   title: string;
   body: string;
+  authorId?: string;
   authorName: string;
+  authorUsername?: string;
+  authorRole?: UserRole;
+  authorPhotoUrl?: string;
+  category?: AnnouncementCategory;
+  pinned?: boolean;
+  emergency?: boolean;
+  active?: boolean;
+  targetAudience?: AnnouncementRecord['targetAudience'];
+  targetUserIds?: string[];
+  scheduledFor?: string;
+  actionLabel?: string;
+  actionUrl?: string;
 }): Promise<string> {
-  const announcementId = cleanId(`ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+  const announcementId = cleanId(
+    `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
   const path = `announcements/${announcementId}`;
   try {
-    await setDoc(doc(db, 'announcements', announcementId), {
+    await setDoc(doc(db, 'announcements', announcementId), stripUndefinedDeep({
       id: announcementId,
-      title: input.title.trim().slice(0, 120),
-      body: input.body.trim().slice(0, 600),
-      authorName: (input.authorName.trim() || 'arce').slice(0, 80),
+      title: input.title.trim().slice(0, 140),
+      body: input.body.trim().slice(0, 1200),
+      category: (input.category || 'Announcement').slice(0, 48),
+      authorId: input.authorId ? cleanId(input.authorId) : undefined,
+      authorName: (input.authorName.trim() || 'arce').slice(0, 100),
+      authorUsername: (input.authorUsername || 'arce').slice(0, 64),
+      authorRole: input.authorRole || 'admin',
+      authorPhotoUrl: input.authorPhotoUrl
+        ? input.authorPhotoUrl.slice(0, 2000)
+        : undefined,
+      pinned: Boolean(input.pinned),
+      emergency: Boolean(input.emergency),
+      active: input.active !== false,
+      targetAudience: input.targetAudience || 'everyone',
+      targetUserIds: (input.targetUserIds || []).slice(0, 50),
+      scheduledFor: input.scheduledFor ? input.scheduledFor.slice(0, 64) : undefined,
+      actionLabel: input.actionLabel ? input.actionLabel.trim().slice(0, 60) : undefined,
+      actionUrl: input.actionUrl ? input.actionUrl.trim().slice(0, 400) : undefined,
       createdAt: serverTimestamp(),
-    });
+      updatedAt: serverTimestamp(),
+    }));
     return announcementId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAnnouncement(
+  announcementId: string,
+  patch: Partial<{
+    title: string;
+    body: string;
+    category: AnnouncementCategory;
+    pinned: boolean;
+    emergency: boolean;
+    active: boolean;
+    targetAudience: AnnouncementRecord['targetAudience'];
+    targetUserIds: string[];
+    scheduledFor: string;
+    actionLabel: string;
+    actionUrl: string;
+  }>
+): Promise<void> {
+  const clean = cleanId(announcementId);
+  const path = `announcements/${clean}`;
+  try {
+    await updateDoc(
+      doc(db, 'announcements', clean),
+      stripUndefinedDeep({
+        ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 140) } : {}),
+        ...(patch.body !== undefined ? { body: patch.body.trim().slice(0, 1200) } : {}),
+        ...(patch.category !== undefined ? { category: patch.category.slice(0, 48) } : {}),
+        ...(patch.pinned !== undefined ? { pinned: Boolean(patch.pinned) } : {}),
+        ...(patch.emergency !== undefined ? { emergency: Boolean(patch.emergency) } : {}),
+        ...(patch.active !== undefined ? { active: Boolean(patch.active) } : {}),
+        ...(patch.targetAudience !== undefined ? { targetAudience: patch.targetAudience } : {}),
+        ...(patch.targetUserIds !== undefined
+          ? { targetUserIds: patch.targetUserIds.slice(0, 50) }
+          : {}),
+        ...(patch.scheduledFor !== undefined
+          ? { scheduledFor: patch.scheduledFor.slice(0, 64) }
+          : {}),
+        ...(patch.actionLabel !== undefined
+          ? { actionLabel: patch.actionLabel.slice(0, 60) }
+          : {}),
+        ...(patch.actionUrl !== undefined ? { actionUrl: patch.actionUrl.slice(0, 400) } : {}),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -903,16 +1355,120 @@ export async function deleteAnnouncement(announcementId: string): Promise<void> 
   }
 }
 
+function mapPublishedAu(id: string, data: Record<string, unknown>): PublishedAuRecord {
+  let panels: Panel[] = [];
+  let characters: Character[] = [];
+  try {
+    panels = JSON.parse(String(data.panelsJson || '[]')) as Panel[];
+    characters = JSON.parse(String(data.charactersJson || '[]')) as Character[];
+  } catch {
+    panels = [];
+    characters = [];
+  }
+  const authorRole = normalizeRole(data.authorRole);
+  const wordCount =
+    typeof data.wordCount === 'number'
+      ? data.wordCount
+      : estimatePanelsWordCount(panels);
+  const readingTimeMinutes =
+    typeof data.readingTimeMinutes === 'number'
+      ? data.readingTimeMinutes
+      : Math.max(1, Math.ceil(wordCount / 180));
+
+  return {
+    id,
+    projectId: String(data.projectId || ''),
+    authorId: String(data.authorId || ''),
+    authorName: String(data.authorName || 'AU Creator'),
+    authorUsername:
+      typeof data.authorUsername === 'string' ? data.authorUsername : undefined,
+    authorRole,
+    authorPhotoUrl:
+      typeof data.authorPhotoUrl === 'string' ? data.authorPhotoUrl : undefined,
+    title: String(data.title || 'Untitled AU'),
+    subtitle: typeof data.subtitle === 'string' ? data.subtitle : undefined,
+    synopsis: String(data.synopsis || ''),
+    category: String(data.category || 'General AU'),
+    tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
+    triggerWarnings: Array.isArray(data.triggerWarnings)
+      ? data.triggerWarnings.map(String)
+      : [],
+    coverColor: String(data.coverColor || 'from-sky-500/25 to-slate-950'),
+    coverImageUrl:
+      typeof data.coverImageUrl === 'string' ? data.coverImageUrl : undefined,
+    bannerImageUrl:
+      typeof data.bannerImageUrl === 'string' ? data.bannerImageUrl : undefined,
+    status:
+      data.status === 'completed' || data.status === 'hiatus' || data.status === 'cancelled'
+        ? data.status
+        : 'ongoing',
+    visibility:
+      data.visibility === 'unlisted' || data.visibility === 'private'
+        ? data.visibility
+        : 'public',
+    readingDirection:
+      data.readingDirection === 'rtl' || data.readingDirection === 'vertical'
+        ? data.readingDirection
+        : 'ltr',
+    language: String(data.language || 'English'),
+    wordCount,
+    readingTimeMinutes,
+    chapterCount: Number(data.chapterCount || 1),
+    panelCount: Number(data.panelCount || panels.length || 0),
+    characterCount: Number(data.characterCount || characters.length || 0),
+    panels,
+    characters,
+    featured: Boolean(data.featured),
+    isDraft: Boolean(data.isDraft),
+    archived: Boolean(data.archived),
+    scheduledPublishAt:
+      typeof data.scheduledPublishAt === 'string' ? data.scheduledPublishAt : undefined,
+    moderationStatus:
+      data.moderationStatus === 'hidden' ||
+      data.moderationStatus === 'removed' ||
+      data.moderationStatus === 'archived'
+        ? data.moderationStatus
+        : 'active',
+    moderationReason:
+      typeof data.moderationReason === 'string' ? data.moderationReason : undefined,
+    commentsLocked: Boolean(data.commentsLocked),
+    interactionsDisabled: Boolean(data.interactionsDisabled),
+    shadowHidden: Boolean(data.shadowHidden),
+    likesCount: Number(data.likesCount || 0),
+    favoritesCount: Number(data.favoritesCount || 0),
+    repostsCount: Number(data.repostsCount || 0),
+    commentsCount: Number(data.commentsCount || 0),
+    viewsCount: Number(data.viewsCount || 0),
+    sharesCount: Number(data.sharesCount || 0),
+    createdAt: toIso(data.createdAt),
+    updatedAt: toIso(data.updatedAt),
+  };
+}
+
 export async function publishProjectOnline(input: {
   project: Project;
   authorId: string;
   authorName: string;
+  authorUsername?: string;
   authorRole: UserRole;
   authorPhotoUrl?: string | null;
   title: string;
+  subtitle?: string;
   synopsis: string;
   category: string;
   tags: string[];
+  triggerWarnings?: string[];
+  coverImageUrl?: string;
+  bannerImageUrl?: string;
+  status?: AuStoryStatus;
+  visibility?: AuVisibility;
+  readingDirection?: ReadingDirection;
+  language?: string;
+  chapterCount?: number;
+  isDraft?: boolean;
+  archived?: boolean;
+  scheduledPublishAt?: string;
+  publishIdOverride?: string;
 }): Promise<string> {
   const visiblePanels = input.project.panels
     .filter((p) => !p.hidden)
@@ -931,7 +1487,9 @@ export async function publishProjectOnline(input: {
     );
   }
 
-  const publishId = cleanId(`au_${input.authorId.slice(0, 8)}_${input.project.id}`);
+  const publishId = input.publishIdOverride
+    ? cleanId(input.publishIdOverride)
+    : cleanId(`au_${input.authorId.slice(0, 8)}_${input.project.id}`);
   const path = `published_aus/${publishId}`;
   const docRef = doc(db, 'published_aus', publishId);
 
@@ -942,21 +1500,46 @@ export async function publishProjectOnline(input: {
     handleFirestoreError(error, OperationType.GET, path);
   }
 
-  const mutableFields = {
+  const wordCount = estimatePanelsWordCount(visiblePanels);
+  const readingTimeMinutes = Math.max(1, Math.ceil(wordCount / 180));
+
+  const mutableFields = stripUndefinedDeep({
     authorName: (input.authorName.trim() || 'AU Creator').slice(0, 100),
+    authorUsername: input.authorUsername
+      ? input.authorUsername.trim().slice(0, 64)
+      : undefined,
     authorRole: input.authorRole,
-    ...(input.authorPhotoUrl ? { authorPhotoUrl: input.authorPhotoUrl.slice(0, 1000) } : {}),
+    authorPhotoUrl: input.authorPhotoUrl ? input.authorPhotoUrl.slice(0, 200000) : undefined,
     title: (input.title.trim() || input.project.name || 'Untitled AU').slice(0, 140),
-    synopsis: input.synopsis.trim().slice(0, 800),
+    subtitle: input.subtitle ? input.subtitle.trim().slice(0, 200) : undefined,
+    synopsis: input.synopsis.trim().slice(0, 1200),
     category: (input.category.trim() || 'General AU').slice(0, 60),
-    tags: input.tags.slice(0, 10).map((t) => String(t).trim().slice(0, 40)).filter(Boolean),
+    tags: input.tags.slice(0, 15).map((t) => String(t).trim().slice(0, 40)).filter(Boolean),
+    triggerWarnings: (input.triggerWarnings || [])
+      .slice(0, 15)
+      .map((t) => String(t).trim().slice(0, 60))
+      .filter(Boolean),
     coverColor: (input.project.coverColor || 'from-sky-500/25 to-slate-950').slice(0, 80),
+    coverImageUrl: input.coverImageUrl ? input.coverImageUrl.slice(0, 240000) : undefined,
+    bannerImageUrl: input.bannerImageUrl ? input.bannerImageUrl.slice(0, 240000) : undefined,
+    status: input.status || 'ongoing',
+    visibility: input.visibility || 'public',
+    readingDirection: input.readingDirection || 'ltr',
+    language: (input.language || 'English').slice(0, 32),
+    wordCount,
+    readingTimeMinutes,
+    chapterCount: Math.max(1, Number(input.chapterCount || 1)),
     panelCount: visiblePanels.length,
     characterCount: input.project.characters.length,
     panelsJson,
     charactersJson,
+    isDraft: Boolean(input.isDraft),
+    archived: Boolean(input.archived),
+    scheduledPublishAt: input.scheduledPublishAt
+      ? input.scheduledPublishAt.slice(0, 64)
+      : undefined,
     updatedAt: serverTimestamp(),
-  };
+  });
 
   try {
     if (!existingSnap.exists()) {
@@ -966,6 +1549,16 @@ export async function publishProjectOnline(input: {
         authorId: input.authorId,
         ...mutableFields,
         featured: false,
+        moderationStatus: 'active',
+        commentsLocked: false,
+        interactionsDisabled: false,
+        shadowHidden: false,
+        likesCount: 0,
+        favoritesCount: 0,
+        repostsCount: 0,
+        commentsCount: 0,
+        viewsCount: 0,
+        sharesCount: 0,
         createdAt: serverTimestamp(),
       });
     } else {
@@ -982,48 +1575,27 @@ export async function listPublishedAus(): Promise<PublishedAuRecord[]> {
   try {
     const snap = await getDocs(collection(db, path));
     return snap.docs
-      .map((d) => {
-        const data = d.data();
-        let panels: Panel[] = [];
-        let characters: Character[] = [];
-        try {
-          panels = JSON.parse(String(data.panelsJson || '[]')) as Panel[];
-          characters = JSON.parse(String(data.charactersJson || '[]')) as Character[];
-        } catch {
-          panels = [];
-          characters = [];
-        }
-        const rawRole = data.authorRole;
-        const authorRole: UserRole =
-          rawRole === 'owner' || rawRole === 'admin' ? rawRole : 'user';
-        return {
-          id: d.id,
-          projectId: String(data.projectId || ''),
-          authorId: String(data.authorId || ''),
-          authorName: String(data.authorName || 'AU Creator'),
-          authorRole,
-          authorPhotoUrl:
-            typeof data.authorPhotoUrl === 'string' ? data.authorPhotoUrl : undefined,
-          title: String(data.title || 'Untitled AU'),
-          synopsis: String(data.synopsis || ''),
-          category: String(data.category || 'General AU'),
-          tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
-          coverColor: String(data.coverColor || 'from-sky-500/25 to-slate-950'),
-          panelCount: Number(data.panelCount || panels.length || 0),
-          characterCount: Number(data.characterCount || characters.length || 0),
-          panels,
-          characters,
-          featured: Boolean(data.featured),
-          createdAt: toIso(data.createdAt),
-          updatedAt: toIso(data.updatedAt),
-        };
-      })
+      .map((d) => mapPublishedAu(d.id, d.data() as Record<string, unknown>))
       .sort((a, b) => {
         if (a.featured !== b.featured) return a.featured ? -1 : 1;
         return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
       });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function getPublishedAuById(
+  publishId: string
+): Promise<PublishedAuRecord | null> {
+  const clean = cleanId(publishId);
+  const path = `published_aus/${clean}`;
+  try {
+    const snap = await getDoc(doc(db, 'published_aus', clean));
+    if (!snap.exists()) return null;
+    return mapPublishedAu(snap.id, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
@@ -1070,7 +1642,8 @@ export async function fetchPublishedAuLikes(
 export async function togglePublishedAuLike(
   publishId: string,
   currentUid: string,
-  currentlyLiked: boolean
+  currentlyLiked: boolean,
+  nextCountHint?: number
 ): Promise<boolean> {
   const clean = cleanId(publishId);
   const likeRef = doc(db, `published_aus/${clean}/likes`, currentUid);
@@ -1078,12 +1651,22 @@ export async function togglePublishedAuLike(
   try {
     if (currentlyLiked) {
       await deleteDoc(likeRef);
+      if (typeof nextCountHint === 'number') {
+        await updateDoc(doc(db, 'published_aus', clean), {
+          likesCount: Math.max(0, nextCountHint),
+        }).catch(() => undefined);
+      }
       return false;
     } else {
       await setDoc(likeRef, {
         userId: currentUid,
         createdAt: serverTimestamp(),
       });
+      if (typeof nextCountHint === 'number') {
+        await updateDoc(doc(db, 'published_aus', clean), {
+          likesCount: Math.max(1, nextCountHint),
+        }).catch(() => undefined);
+      }
       return true;
     }
   } catch (error) {
@@ -1101,15 +1684,20 @@ export async function listPublishedAuComments(
     return snap.docs
       .map((d) => {
         const data = d.data();
-        const rawRole = data.authorRole;
-        const authorRole: UserRole =
-          rawRole === 'owner' || rawRole === 'admin' ? rawRole : 'user';
         return {
           id: d.id,
           authorId: String(data.authorId || ''),
           authorName: String(data.authorName || 'Creator'),
-          authorRole,
+          authorUsername:
+            typeof data.authorUsername === 'string' ? data.authorUsername : undefined,
+          authorRole: normalizeRole(data.authorRole),
+          authorPhotoUrl:
+            typeof data.authorPhotoUrl === 'string' ? data.authorPhotoUrl : undefined,
+          parentId: typeof data.parentId === 'string' ? data.parentId : undefined,
           text: String(data.text || ''),
+          pinned: Boolean(data.pinned),
+          likesCount: Number(data.likesCount || 0),
+          editedAt: typeof data.editedAt === 'string' ? data.editedAt : undefined,
           createdAt: toIso(data.createdAt),
         };
       })
@@ -1124,22 +1712,39 @@ export async function addPublishedAuComment(
   input: {
     authorId: string;
     authorName: string;
+    authorUsername?: string;
     authorRole: UserRole;
+    authorPhotoUrl?: string;
+    parentId?: string;
     text: string;
   }
 ): Promise<string> {
   const clean = cleanId(publishId);
-  const commentId = cleanId(`cmt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+  const commentId = cleanId(
+    `cmt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  );
   const path = `published_aus/${clean}/comments/${commentId}`;
   try {
-    await setDoc(doc(db, `published_aus/${clean}/comments`, commentId), {
-      id: commentId,
-      authorId: input.authorId,
-      authorName: (input.authorName.trim() || 'Creator').slice(0, 100),
-      authorRole: input.authorRole,
-      text: input.text.trim().slice(0, 600),
-      createdAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, `published_aus/${clean}/comments`, commentId),
+      stripUndefinedDeep({
+        id: commentId,
+        authorId: input.authorId,
+        authorName: (input.authorName.trim() || 'Creator').slice(0, 100),
+        authorUsername: input.authorUsername
+          ? input.authorUsername.trim().slice(0, 64)
+          : undefined,
+        authorRole: input.authorRole,
+        authorPhotoUrl: input.authorPhotoUrl
+          ? input.authorPhotoUrl.slice(0, 200000)
+          : undefined,
+        parentId: input.parentId ? cleanId(input.parentId) : undefined,
+        text: input.text.trim().slice(0, 1000),
+        pinned: false,
+        likesCount: 0,
+        createdAt: serverTimestamp(),
+      })
+    );
     return commentId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);

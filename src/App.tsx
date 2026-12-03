@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -13,11 +13,13 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import { LogOut, MailCheck, RefreshCw } from 'lucide-react';
-import { auth, googleAuthProvider } from './lib/firebase';
+import { doc, getDoc } from 'firebase/firestore';
+import { LogOut, MailCheck, RefreshCw, Scale, ShieldAlert, Wrench } from 'lucide-react';
+import { auth, db, googleAuthProvider } from './lib/firebase';
 import {
   AnnouncementRecord,
   fetchCurrentUserRole,
+  getPublishedAuById,
   isOwnerEmail,
   listAnnouncements,
   listPublishedAus,
@@ -27,21 +29,44 @@ import {
   syncUserProfileToCloud,
   UserRole,
 } from './lib/firestoreSync';
+import {
+  DEFAULT_WEBSITE_SETTINGS,
+  getWebsiteSettings,
+  listMyNotifications,
+  listPublicProfiles,
+} from './lib/moderationSync';
 import { useStudioStore } from './store/useStudioStore';
+import {
+  AccountStatus,
+  isStaffRole,
+  PublicProfileRecord,
+  UserNotificationRecord,
+  WebsiteSettingsRecord,
+} from './types/moderation';
+import { AnnouncementBanner } from './components/AnnouncementBanner';
 import { DashboardView } from './components/DashboardView';
 import { StudioWorkspace } from './components/StudioWorkspace';
+import { AdminConsoleView } from './components/admin/AdminConsoleView';
 import { LoginPage, mapAuthError } from './components/LoginPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastStack } from './components/ToastStack';
 import { BrandLogo } from './components/BrandLogo';
 import { SupportModal } from './components/modals/SupportModal';
-import { AdminPanelModal } from './components/modals/AdminPanelModal';
 import { PublishAuModal } from './components/modals/PublishAuModal';
 import { OnlineAuReaderModal } from './components/modals/OnlineAuReaderModal';
+import { ProfileModal } from './components/modals/ProfileModal';
+import { NotificationsModal } from './components/modals/NotificationsModal';
+import { PrivacySettingsModal } from './components/modals/PrivacySettingsModal';
+import { ReportModal } from './components/modals/ReportModal';
+import { AppealsSafetyModal } from './components/modals/AppealsSafetyModal';
+import { TransparencyModal } from './components/modals/TransparencyModal';
+
+const SESSION_START_KEY = 'auverse_session_start_v1';
 
 export default function App() {
   const {
     viewMode,
+    setViewMode,
     hydrateFromStorage,
     setUserUid,
     mergeCloudProjects,
@@ -49,26 +74,106 @@ export default function App() {
     activeProjectId,
     setSaveStatus,
     pushToast,
-    setAdminModalOpen,
     setSupportModalOpen,
     setPublishModalOpen,
+    setProfileModalOpen,
+    setViewingProfileUid,
+    setNotificationsModalOpen,
+    setPrivacyModalOpen,
+    setAppealsModalOpen,
+    setTransparencyModalOpen,
+    setReportModalTarget,
   } = useStudioStore();
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authRedirectError, setAuthRedirectError] = useState('');
   const [, setVerifyTick] = useState(0);
-  const [userRole, setUserRole] = useState<UserRole>('user');
+  const [userRole, setUserRole] = useState<UserRole>('creator');
+  const [accountStatus, setAccountStatus] = useState<AccountStatus>('active');
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [publishedAus, setPublishedAus] = useState<PublishedAuRecord[]>([]);
+  const [publicProfiles, setPublicProfiles] = useState<Record<string, PublicProfileRecord>>({});
+  const [websiteSettings, setWebsiteSettings] =
+    useState<WebsiteSettingsRecord>(DEFAULT_WEBSITE_SETTINGS);
+  const [myNotifications, setMyNotifications] = useState<UserNotificationRecord[]>([]);
   const [readingAu, setReadingAu] = useState<PublishedAuRecord | null>(null);
   const [checkingVerify, setCheckingVerify] = useState(false);
+  const [deepLinkChecked, setDeepLinkChecked] = useState(false);
 
   const effectiveEmail =
     authUser?.email || authUser?.providerData?.find((p) => p?.email)?.email || null;
   const effectiveRole: UserRole =
     authUser?.emailVerified && isOwnerEmail(effectiveEmail) ? 'owner' : userRole;
-  const isAdmin = effectiveRole === 'owner' || effectiveRole === 'admin';
+  const isStaff = isStaffRole(effectiveRole);
+
+  const myProfile = authUser ? publicProfiles[authUser.uid] || null : null;
+
+  const unreadNotificationsCount = useMemo(
+    () => myNotifications.filter((n) => !n.read && !n.archived).length,
+    [myNotifications]
+  );
+
+  // Record anonymized pageview telemetry on initial mount
+  useEffect(() => {
+    fetch('/api/analytics/pageview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: window.location.pathname }),
+    }).catch(() => undefined);
+  }, []);
+
+  const refreshPublicProfiles = useCallback(async () => {
+    try {
+      const list = await listPublicProfiles();
+      const map: Record<string, PublicProfileRecord> = {};
+      for (const p of list) {
+        map[p.uid] = p;
+      }
+      setPublicProfiles(map);
+    } catch {
+      // Ignore transient error
+    }
+  }, []);
+
+  const reloadAnnouncements = useCallback(async () => {
+    try {
+      const latest = await listAnnouncements();
+      setAnnouncements(latest);
+    } catch {
+      // Ignore refresh error
+    }
+  }, []);
+
+  const reloadPublishedAus = useCallback(async () => {
+    try {
+      const latest = await listPublishedAus();
+      setPublishedAus(latest);
+    } catch {
+      // Ignore refresh error
+    }
+  }, []);
+
+  const reloadWebsiteSettings = useCallback(async () => {
+    try {
+      const settings = await getWebsiteSettings();
+      setWebsiteSettings(settings);
+    } catch {
+      // Ignore refresh error
+    }
+  }, []);
+
+  const reloadNotifications = useCallback(async () => {
+    if (!authUser) return;
+    try {
+      const list = await listMyNotifications(authUser.uid);
+      setMyNotifications(list);
+    } catch {
+      // Ignore refresh error
+    }
+  }, [authUser]);
 
   const hydrateVerifiedUser = useCallback(
     async (user: User) => {
@@ -79,34 +184,86 @@ export default function App() {
       }
       try {
         setSaveStatus('syncing');
-        await syncUserProfileToCloud({
+        const syncRes = await syncUserProfileToCloud({
           uid: user.uid,
           displayName: user.displayName,
           email: userEmail,
           photoURL: user.photoURL,
         }).catch((err) => {
           console.error('User profile sync error:', err);
+          return undefined;
         });
 
-        const [role, cloudProjects, annList, pubList] = await Promise.all([
+        // Track session start timestamp to enforce staff Force-Logout
+        const existingSessionStart = sessionStorage.getItem(SESSION_START_KEY);
+        if (!existingSessionStart) {
+          sessionStorage.setItem(SESSION_START_KEY, new Date().toISOString());
+        } else if (
+          syncRes?.forceLogoutAt &&
+          new Date(syncRes.forceLogoutAt).getTime() > new Date(existingSessionStart).getTime()
+        ) {
+          sessionStorage.removeItem(SESSION_START_KEY);
+          await signOut(auth);
+          pushToast({
+            type: 'warning',
+            title: 'Session ended by administrator',
+            message: 'Please sign in again to continue.',
+          });
+          return;
+        }
+
+        if (syncRes?.status) {
+          setAccountStatus(syncRes.status);
+        }
+
+        const [
+          role,
+          cloudProjects,
+          annList,
+          pubList,
+          profilesList,
+          settings,
+          notifs,
+          userDocSnap,
+        ] = await Promise.all([
           fetchCurrentUserRole(user.uid, userEmail).catch(
-            () => (isOwnerEmail(userEmail) ? 'owner' : 'user') as UserRole
+            () => (isOwnerEmail(userEmail) ? 'owner' : 'creator') as UserRole
           ),
           loadCloudProjects(user.uid).catch(() => []),
           listAnnouncements().catch(() => [] as AnnouncementRecord[]),
           listPublishedAus().catch(() => [] as PublishedAuRecord[]),
+          listPublicProfiles().catch(() => [] as PublicProfileRecord[]),
+          getWebsiteSettings().catch(() => DEFAULT_WEBSITE_SETTINGS),
+          listMyNotifications(user.uid).catch(() => [] as UserNotificationRecord[]),
+          getDoc(doc(db, 'users', user.uid)).catch(() => null),
         ]);
+
         setUserRole(isOwnerEmail(userEmail) ? 'owner' : role);
+        if (userDocSnap && userDocSnap.exists()) {
+          const d = userDocSnap.data();
+          if (typeof d.status === 'string') {
+            setAccountStatus(d.status as AccountStatus);
+          }
+          setTwoFactorEnabled(Boolean(d.twoFactorEnabled));
+        }
+
         mergeCloudProjects(cloudProjects);
         setAnnouncements(annList);
         setPublishedAus(pubList);
+        const profileMap: Record<string, PublicProfileRecord> = {};
+        for (const p of profilesList) {
+          profileMap[p.uid] = p;
+        }
+        setPublicProfiles(profileMap);
+        setWebsiteSettings(settings);
+        setMyNotifications(notifs);
         setSaveStatus('saved');
       } catch (err) {
         console.error('Cloud hydration error:', err);
         setSaveStatus('saved');
       }
     },
-    [mergeCloudProjects, setSaveStatus]
+    [mergeCloudProjects, pushToast, setSaveStatus]
   );
 
   useEffect(() => {
@@ -122,15 +279,20 @@ export default function App() {
       setUserUid(user ? user.uid : null);
 
       if (!user) {
-        setUserRole('user');
+        sessionStorage.removeItem(SESSION_START_KEY);
+        setUserRole('creator');
+        setAccountStatus('active');
         setAnnouncements([]);
         setPublishedAus([]);
+        setPublicProfiles({});
+        setMyNotifications([]);
         setReadingAu(null);
+        setDeepLinkChecked(false);
         return;
       }
 
       if (!user.emailVerified) {
-        setUserRole('user');
+        setUserRole('creator');
         setSaveStatus('offline');
         return;
       }
@@ -140,9 +302,63 @@ export default function App() {
     return () => unsub();
   }, [hydrateFromStorage, hydrateVerifiedUser, setUserUid, setSaveStatus]);
 
-  // Debounced autosave to Firestore when authenticated with verified email
+  // Handle ?au=<publishId> shareable URL deep links
+  useEffect(() => {
+    if (!authUser || !authUser.emailVerified || deepLinkChecked) return;
+    setDeepLinkChecked(true);
+    const params = new URLSearchParams(window.location.search);
+    const auParam = params.get('au');
+    if (!auParam) return;
+    getPublishedAuById(auParam)
+      .then((found) => {
+        if (found) {
+          setReadingAu(found);
+        } else {
+          pushToast({
+            type: 'warning',
+            title: 'Shared AU not found or private',
+          });
+        }
+      })
+      .catch(() => undefined);
+  }, [authUser, deepLinkChecked, pushToast]);
+
+  // Periodic check for Force-Logout & fresh notifications
   useEffect(() => {
     if (!authUser || !authUser.emailVerified) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const snap = await getDoc(doc(db, 'users', authUser.uid));
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const sessionStart = sessionStorage.getItem(SESSION_START_KEY);
+        if (
+          typeof data.forceLogoutAt === 'string' &&
+          sessionStart &&
+          new Date(data.forceLogoutAt).getTime() > new Date(sessionStart).getTime()
+        ) {
+          sessionStorage.removeItem(SESSION_START_KEY);
+          await signOut(auth);
+          pushToast({
+            type: 'warning',
+            title: 'Session terminated by administrator',
+            message: 'Please sign in again.',
+          });
+          return;
+        }
+        if (typeof data.status === 'string') {
+          setAccountStatus(data.status as AccountStatus);
+        }
+      } catch {
+        // Ignore transient offline error
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [authUser, pushToast]);
+
+  // Debounced autosave to Firestore when authenticated with verified email
+  useEffect(() => {
+    if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
     const activeProject = projects.find((p) => p.id === activeProjectId);
     if (!activeProject) return;
     setSaveStatus('saving');
@@ -155,16 +371,23 @@ export default function App() {
       }
     }, 1800);
     return () => clearTimeout(timer);
-  }, [authUser, projects, activeProjectId, setSaveStatus]);
+  }, [authUser, accountStatus, projects, activeProjectId, setSaveStatus]);
 
   const handleSignOut = async () => {
     try {
+      sessionStorage.removeItem(SESSION_START_KEY);
       await signOut(auth);
-      useStudioStore.getState().setViewMode('dashboard');
-      setUserRole('user');
-      setAdminModalOpen(false);
+      setViewMode('dashboard');
+      setUserRole('creator');
+      setAccountStatus('active');
       setSupportModalOpen(false);
       setPublishModalOpen(false);
+      setProfileModalOpen(false);
+      setNotificationsModalOpen(false);
+      setPrivacyModalOpen(false);
+      setAppealsModalOpen(false);
+      setTransparencyModalOpen(false);
+      setReportModalTarget(null);
       setReadingAu(null);
       pushToast({ type: 'info', title: 'Signed out' });
     } catch (err) {
@@ -272,41 +495,39 @@ export default function App() {
   };
 
   const handleOpenSupport = () => {
-    if (isAdmin) {
-      setAdminModalOpen(true);
-    } else {
-      setSupportModalOpen(true);
-    }
+    setSupportModalOpen(true);
   };
 
   const handleOpenAdminPanel = () => {
-    if (isAdmin) {
-      setAdminModalOpen(true);
+    if (isStaff) {
+      setViewMode('admin');
     }
   };
 
-  const reloadAnnouncements = async () => {
-    try {
-      const latest = await listAnnouncements();
-      setAnnouncements(latest);
-    } catch {
-      // Ignore refresh error
-    }
-  };
-
-  const reloadPublishedAus = async () => {
-    try {
-      const latest = await listPublishedAus();
-      setPublishedAus(latest);
-    } catch {
-      // Ignore refresh error
-    }
+  const handleOpenProfile = (uid?: string) => {
+    setViewingProfileUid(uid || authUser?.uid || null);
+    setProfileModalOpen(true);
   };
 
   const handlePublishProjectFromDashboard = (projectId: string) => {
     useStudioStore.setState({ activeProjectId: projectId });
     setPublishModalOpen(true);
   };
+
+  const handleOpenAuById = async (publishId: string) => {
+    const existing = publishedAus.find((a) => a.id === publishId);
+    if (existing) {
+      setReadingAu(existing);
+      return;
+    }
+    const fetched = await getPublishedAuById(publishId).catch(() => null);
+    if (fetched) setReadingAu(fetched);
+  };
+
+  const isRestrictedStanding =
+    Boolean(authUser?.emailVerified) && accountStatus !== 'active' && !isStaff;
+  const isMaintenanceBlocked =
+    Boolean(authUser?.emailVerified) && websiteSettings.maintenanceMode && !isStaff;
 
   return (
     <ErrorBoundary>
@@ -375,11 +596,96 @@ export default function App() {
             </div>
           </div>
         </div>
-      ) : viewMode === 'dashboard' ? (
+      ) : isRestrictedStanding ? (
+        <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-lg w-full rounded-[24px] bg-[#0A101F] border border-rose-500/35 p-7 space-y-5 shadow-2xl">
+            <BrandLogo size={34} subtitle="Account Standing Notice" />
+            <div className="flex items-start gap-3 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/25">
+              <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-rose-300 uppercase">
+                  Account {accountStatus}
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Access to AUVERSE Studio is currently restricted due to an active moderation action on your account. You can review your account standing and submit an appeal below.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                onClick={() => setAppealsModalOpen(true)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5"
+              >
+                <Scale className="w-4 h-4" />
+                Open Safety & Appeals
+              </button>
+              <button
+                onClick={() => setTransparencyModalOpen(true)}
+                className="py-2.5 px-4 rounded-xl border border-white/15 text-xs font-semibold hover:border-sky-400"
+              >
+                Policies
+              </button>
+              <button
+                onClick={handleSignOut}
+                className="py-2.5 px-4 rounded-xl border border-white/15 text-xs font-semibold text-rose-400 hover:border-rose-400/50"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : isMaintenanceBlocked ? (
+        <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-[24px] bg-[#0A101F] border border-amber-500/35 p-7 space-y-5 shadow-2xl text-center">
+            <BrandLogo size={36} className="justify-center" />
+            <Wrench className="w-8 h-8 text-amber-400 mx-auto" />
+            <div className="space-y-2">
+              <h1 className="text-lg font-bold font-display">Scheduled Maintenance</h1>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {websiteSettings.maintenanceMessage}
+              </p>
+            </div>
+            <button
+              onClick={handleSignOut}
+              className="w-full py-2.5 rounded-xl border border-white/15 text-xs font-semibold hover:border-sky-400"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      ) : viewMode === 'admin' && isStaff ? (
+        <AdminConsoleView
+          authUser={authUser}
+          userRole={effectiveRole}
+          onExitAdmin={() => setViewMode('dashboard')}
+          onAnnouncementChanged={reloadAnnouncements}
+          onPublishedChanged={reloadPublishedAus}
+          onSettingsChanged={reloadWebsiteSettings}
+          onOpenAuReader={(au) => setReadingAu(au)}
+          onViewProfile={(uid) => handleOpenProfile(uid)}
+        />
+      ) : viewMode === 'editor' ? (
+        <StudioWorkspace
+          authUser={authUser}
+          userRole={effectiveRole}
+          isAdmin={isStaff}
+          unreadNotificationsCount={unreadNotificationsCount}
+          onSyncNow={handleSyncNow}
+          onSignOut={handleSignOut}
+          onOpenSupport={handleOpenSupport}
+          onOpenAdminPanel={handleOpenAdminPanel}
+          onOpenProfile={() => handleOpenProfile(authUser.uid)}
+          onOpenNotifications={() => setNotificationsModalOpen(true)}
+        />
+      ) : (
         <DashboardView
           authUser={authUser}
           userRole={effectiveRole}
-          isAdmin={isAdmin}
+          isAdmin={isStaff}
+          myProfile={myProfile}
+          publicProfiles={publicProfiles}
+          websiteSettings={websiteSettings}
+          unreadNotificationsCount={unreadNotificationsCount}
           latestAnnouncement={announcements[0] || null}
           publishedAus={publishedAus}
           onRefreshPublished={reloadPublishedAus}
@@ -388,48 +694,90 @@ export default function App() {
           onSignOut={handleSignOut}
           onOpenSupport={handleOpenSupport}
           onOpenAdminPanel={handleOpenAdminPanel}
-        />
-      ) : (
-        <StudioWorkspace
-          authUser={authUser}
-          userRole={effectiveRole}
-          isAdmin={isAdmin}
-          onSyncNow={handleSyncNow}
-          onSignOut={handleSignOut}
-          onOpenSupport={handleOpenSupport}
-          onOpenAdminPanel={handleOpenAdminPanel}
+          onOpenProfile={handleOpenProfile}
+          onOpenNotifications={() => setNotificationsModalOpen(true)}
+          onOpenPrivacy={() => setPrivacyModalOpen(true)}
+          onOpenAppeals={() => setAppealsModalOpen(true)}
+          onOpenTransparency={() => setTransparencyModalOpen(true)}
         />
       )}
 
+      {/* Floating Glassmorphism Announcement Banner */}
+      {authUser && authUser.emailVerified && !isRestrictedStanding && !isMaintenanceBlocked && (
+        <AnnouncementBanner
+          announcements={announcements}
+          currentUid={authUser.uid}
+          currentRole={effectiveRole}
+          isVerifiedCreator={myProfile?.verifiedCreator}
+          publicProfiles={publicProfiles}
+          onViewProfile={(uid) => handleOpenProfile(uid)}
+        />
+      )}
+
+      {/* Authenticated Modals */}
       {authUser && authUser.emailVerified && (
         <>
-          <SupportModal
+          <AppealsSafetyModal
             authUser={authUser}
-            isAdmin={isAdmin}
-            onOpenAdminPanel={handleOpenAdminPanel}
+            userStatus={accountStatus}
+            onOpenTransparency={() => setTransparencyModalOpen(true)}
           />
-          <AdminPanelModal
-            authUser={authUser}
-            userRole={effectiveRole}
-            isAdmin={isAdmin}
-            onAnnouncementChanged={reloadAnnouncements}
-            onPublishedChanged={reloadPublishedAus}
-          />
-          <PublishAuModal
-            authUser={authUser}
-            userRole={effectiveRole}
-            onPublished={reloadPublishedAus}
-          />
-          <OnlineAuReaderModal
-            au={readingAu}
-            onClose={() => setReadingAu(null)}
-            authUser={authUser}
-            userRole={effectiveRole}
-            isAdmin={isAdmin}
-            onDeleted={(id) =>
-              setPublishedAus((prev) => prev.filter((item) => item.id !== id))
-            }
-          />
+          <TransparencyModal websiteSettings={websiteSettings} />
+
+          {!isRestrictedStanding && !isMaintenanceBlocked && (
+            <>
+              <SupportModal
+                authUser={authUser}
+                isAdmin={isStaff}
+                onOpenAdminPanel={handleOpenAdminPanel}
+              />
+              <PublishAuModal
+                authUser={authUser}
+                userRole={effectiveRole}
+                myProfile={myProfile}
+                categories={websiteSettings.categories}
+                onPublished={reloadPublishedAus}
+              />
+              <OnlineAuReaderModal
+                au={readingAu}
+                onClose={() => setReadingAu(null)}
+                authUser={authUser}
+                userRole={effectiveRole}
+                isAdmin={isStaff}
+                publicProfiles={publicProfiles}
+                onViewProfile={(uid) => handleOpenProfile(uid)}
+                onDeleted={(id) =>
+                  setPublishedAus((prev) => prev.filter((item) => item.id !== id))
+                }
+                onUpdated={reloadPublishedAus}
+              />
+              <ProfileModal
+                authUser={authUser}
+                userRole={effectiveRole}
+                myProfile={myProfile}
+                publicProfiles={publicProfiles}
+                publishedAus={publishedAus}
+                onProfileSaved={refreshPublicProfiles}
+                onReadPublishedAu={(au) => setReadingAu(au)}
+                onOpenPrivacy={() => setPrivacyModalOpen(true)}
+                onOpenAppeals={() => setAppealsModalOpen(true)}
+              />
+              <NotificationsModal
+                notifications={myNotifications}
+                onReload={reloadNotifications}
+                onOpenAuById={handleOpenAuById}
+                onViewProfile={(uid) => handleOpenProfile(uid)}
+                onOpenAppeals={() => setAppealsModalOpen(true)}
+              />
+              <PrivacySettingsModal
+                authUserUid={authUser.uid}
+                myProfile={myProfile}
+                twoFactorEnabledInitial={twoFactorEnabled}
+                onSaved={refreshPublicProfiles}
+              />
+              <ReportModal authUser={authUser} />
+            </>
+          )}
         </>
       )}
 

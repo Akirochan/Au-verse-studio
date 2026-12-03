@@ -1,11 +1,32 @@
-import React, { useEffect, useState } from 'react';
-import { Globe, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarClock,
+  CopyPlus,
+  Eye,
+  FileEdit,
+  Globe,
+  ImagePlus,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
-import { publishProjectOnline, UserRole } from '../../lib/firestoreSync';
+import {
+  estimatePanelsWordCount,
+  publishProjectOnline,
+  UserRole,
+} from '../../lib/firestoreSync';
+import { readAndCompressImage } from '../../lib/imageUtils';
+import {
+  AuStoryStatus,
+  AuVisibility,
+  PublicProfileRecord,
+  ReadingDirection,
+} from '../../types/moderation';
 import { BrandLogo } from '../BrandLogo';
 import { RoleTag } from '../RoleTag';
+import { PanelRenderer } from '../templates/PanelRenderer';
 
-const GENRE_OPTIONS = [
+const FALLBACK_GENRES = [
   'Campus Romance',
   'Social Thread',
   'Visual AU',
@@ -19,10 +40,14 @@ const GENRE_OPTIONS = [
 export function PublishAuModal({
   authUser,
   userRole,
+  myProfile,
+  categories,
   onPublished,
 }: {
   authUser: { uid: string; displayName: string | null; email: string | null; photoURL: string | null };
   userRole: UserRole;
+  myProfile?: PublicProfileRecord | null;
+  categories?: string[];
   onPublished: () => void;
 }) {
   const {
@@ -34,29 +59,78 @@ export function PublishAuModal({
   } = useStudioStore();
 
   const project = projects.find((p) => p.id === activeProjectId) || projects[0];
+  const genreOptions = categories && categories.length > 0 ? categories : FALLBACK_GENRES;
 
   const [title, setTitle] = useState('');
+  const [subtitle, setSubtitle] = useState('');
   const [synopsis, setSynopsis] = useState('');
   const [category, setCategory] = useState('General AU');
   const [tagsText, setTagsText] = useState('');
+  const [warningsText, setWarningsText] = useState('');
+  const [coverImageUrl, setCoverImageUrl] = useState('');
+  const [bannerImageUrl, setBannerImageUrl] = useState('');
+  const [status, setStatus] = useState<AuStoryStatus>('ongoing');
+  const [visibility, setVisibility] = useState<AuVisibility>('public');
+  const [readingDirection, setReadingDirection] = useState<ReadingDirection>('ltr');
+  const [language, setLanguage] = useState('English');
+  const [chapterCount, setChapterCount] = useState(1);
+  const [scheduledPublishAt, setScheduledPublishAt] = useState('');
+  const [isDraft, setIsDraft] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
   useEffect(() => {
     if (isPublishModalOpen && project) {
       setTitle(project.name || 'Untitled AU');
+      setSubtitle('');
       setSynopsis(project.description || '');
-      setCategory(project.category || 'General AU');
+      setCategory(project.category || genreOptions[0] || 'General AU');
       setTagsText((project.tags || []).join(', '));
+      setWarningsText('');
+      setCoverImageUrl('');
+      setBannerImageUrl('');
+      setStatus('ongoing');
+      setVisibility('public');
+      setReadingDirection('ltr');
+      setLanguage('English');
+      setChapterCount(Math.max(1, Math.ceil(project.panels.length / 4)));
+      setScheduledPublishAt('');
+      setIsDraft(false);
+      setShowPreview(false);
     }
-  }, [isPublishModalOpen, project]);
+  }, [isPublishModalOpen, project, genreOptions]);
+
+  const visiblePanels = useMemo(
+    () => (project ? project.panels.filter((p) => !p.hidden).sort((a, b) => a.order - b.order) : []),
+    [project]
+  );
 
   if (!isPublishModalOpen || !project) return null;
 
-  const visiblePanelsCount = project.panels.filter((p) => !p.hidden).length;
+  const wordCount = estimatePanelsWordCount(visiblePanels);
+  const readingTimeMinutes = Math.max(1, Math.ceil(wordCount / 180));
 
-  const handlePublish = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (visiblePanelsCount === 0) {
+  const handleUploadImage = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    setter: (url: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await readAndCompressImage(file, {
+        maxDimension: 960,
+        quality: 0.78,
+      });
+      setter(compressed);
+    } catch {
+      pushToast({ type: 'error', title: 'Could not read image' });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const executePublish = async (opts: { draft?: boolean; duplicateAsNew?: boolean } = {}) => {
+    if (visiblePanels.length === 0) {
       pushToast({
         type: 'error',
         title: 'Cannot publish empty AU',
@@ -71,24 +145,55 @@ export function PublishAuModal({
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean)
-        .slice(0, 10);
+        .slice(0, 15);
+      const triggerWarnings = warningsText
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 15);
 
-      await publishProjectOnline({
+      const finalDraft = opts.draft ?? isDraft;
+      const pubId = await publishProjectOnline({
         project,
         authorId: authUser.uid,
-        authorName: authUser.displayName || authUser.email?.split('@')[0] || 'AU Creator',
+        authorName:
+          myProfile?.displayName ||
+          authUser.displayName ||
+          authUser.email?.split('@')[0] ||
+          'AU Creator',
+        authorUsername: myProfile?.username,
         authorRole: userRole,
-        authorPhotoUrl: authUser.photoURL,
+        authorPhotoUrl: myProfile?.photoURL || authUser.photoURL,
         title,
+        subtitle,
         synopsis,
         category,
         tags,
+        triggerWarnings,
+        coverImageUrl: coverImageUrl.trim() || undefined,
+        bannerImageUrl: bannerImageUrl.trim() || undefined,
+        status,
+        visibility: finalDraft ? 'private' : visibility,
+        readingDirection,
+        language,
+        chapterCount,
+        isDraft: finalDraft,
+        scheduledPublishAt: scheduledPublishAt || undefined,
+        publishIdOverride: opts.duplicateAsNew
+          ? `au_${authUser.uid.slice(0, 8)}_${project.id}_${Date.now().toString(36)}`
+          : undefined,
       });
 
       pushToast({
         type: 'success',
-        title: 'Published AU online',
-        message: 'Creators can now read, like, and comment on your AU in Explore AUs.',
+        title: finalDraft
+          ? 'Saved AU as private draft'
+          : scheduledPublishAt
+            ? 'AU scheduled for publishing'
+            : opts.duplicateAsNew
+              ? 'Published duplicate AU copy'
+              : 'Published AU online',
+        message: `Share link ID: ?au=${pubId}`,
       });
       setPublishModalOpen(false);
       onPublished();
@@ -110,107 +215,338 @@ export function PublishAuModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-w-lg w-full rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl overflow-hidden flex flex-col"
+        className="max-w-3xl w-full max-h-[92vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl overflow-hidden flex flex-col"
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3">
-          <BrandLogo size={28} subtitle="Publish AU Online" />
-          <button
-            onClick={() => setPublishModalOpen(false)}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            aria-label="Close Publish modal"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <form onSubmit={handlePublish} className="p-5 space-y-4">
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 text-xs">
-            <div className="min-w-0">
-              <div className="text-slate-500 dark:text-slate-400">Publishing as</div>
-              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2 mt-0.5">
-                <span className="truncate">{authUser.displayName || authUser.email}</span>
-                <RoleTag role={userRole} compact />
-              </div>
-            </div>
-            <div className="text-right font-mono-nums text-slate-500 dark:text-slate-400 shrink-0">
-              <div>{visiblePanelsCount} panels</div>
-              <div>{project.characters.length} cast</div>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-              AU Title
-            </label>
-            <input
-              required
-              maxLength={140}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Give your AU story a catchy title..."
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-sky-500"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                Genre / Category
-              </label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs font-medium outline-none focus:border-sky-500"
-              >
-                {GENRE_OPTIONS.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                Tags (comma separated)
-              </label>
-              <input
-                value={tagsText}
-                onChange={(e) => setTagsText(e.target.value)}
-                placeholder="angst, slowburn, campus"
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-              Synopsis / Hook
-            </label>
-            <textarea
-              rows={3}
-              maxLength={800}
-              value={synopsis}
-              onChange={(e) => setSynopsis(e.target.value)}
-              placeholder="Write a short blurb or trigger warning for readers..."
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500 resize-none"
-            />
-          </div>
-
-          <div className="pt-2 flex items-center justify-between gap-3">
-            <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-              Re-publishing updates your existing online AU.
-            </span>
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
+          <BrandLogo size={28} subtitle="Publish & Configure Online AU" />
+          <div className="flex items-center gap-2">
             <button
-              type="submit"
-              disabled={publishing}
-              className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shrink-0"
+              type="button"
+              onClick={() => setShowPreview((v) => !v)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+                showPreview
+                  ? 'border-sky-400 bg-sky-500/15 text-sky-400'
+                  : 'border-slate-200 dark:border-white/15 text-slate-600 dark:text-slate-300'
+              }`}
             >
-              <Globe className="w-3.5 h-3.5" />
-              {publishing ? 'Publishing...' : 'Publish Online'}
+              <Eye className="w-3.5 h-3.5" />
+              {showPreview ? 'Back to Form' : 'Preview Before Publish'}
+            </button>
+            <button
+              onClick={() => setPublishModalOpen(false)}
+              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              aria-label="Close Publish modal"
+            >
+              <X className="w-5 h-5" />
             </button>
           </div>
-        </form>
+        </div>
+
+        {showPreview ? (
+          <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-[#060B17]">
+            <div className="rounded-2xl border border-white/10 bg-[#0D162B] p-5 space-y-2">
+              <div className="text-xs font-semibold text-sky-300 uppercase">
+                {category} · {status} · {visibility}
+              </div>
+              <h2 className="text-xl font-bold font-display text-white">{title || 'Untitled AU'}</h2>
+              {subtitle && <div className="text-sm text-slate-300">{subtitle}</div>}
+              <p className="text-xs text-slate-400">{synopsis}</p>
+              <div className="text-[11px] font-mono-nums text-slate-400 pt-1">
+                {visiblePanels.length} panels · {wordCount} words · ~{readingTimeMinutes} min read ·{' '}
+                {language}
+              </div>
+            </div>
+            <div className="flex flex-col items-center gap-6">
+              {visiblePanels.slice(0, 3).map((panel) => (
+                <PanelRenderer key={panel.id} panel={panel} characters={project.characters} />
+              ))}
+              {visiblePanels.length > 3 && (
+                <div className="text-xs text-slate-400">
+                  + {visiblePanels.length - 3} more panels in full online reader
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              executePublish();
+            }}
+            className="flex-1 overflow-y-auto p-5 space-y-4"
+          >
+            {/* Author Strip */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 text-xs">
+              <div className="min-w-0">
+                <div className="text-slate-500 dark:text-slate-400">Publishing as</div>
+                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2 mt-0.5">
+                  <span className="truncate">
+                    {myProfile?.displayName || authUser.displayName || authUser.email}
+                  </span>
+                  <RoleTag
+                    role={userRole}
+                    verifiedCreator={myProfile?.verifiedCreator}
+                    compact
+                  />
+                </div>
+              </div>
+              <div className="text-right font-mono-nums text-slate-500 dark:text-slate-400 shrink-0">
+                <div>{visiblePanels.length} panels · {project.characters.length} cast</div>
+                <div>{wordCount} words · ~{readingTimeMinutes} min read</div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  AU Title *
+                </label>
+                <input
+                  required
+                  maxLength={140}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-sky-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Subtitle / Tagline (Optional)
+                </label>
+                <input
+                  maxLength={200}
+                  value={subtitle}
+                  onChange={(e) => setSubtitle(e.target.value)}
+                  placeholder="e.g. A 3AM rainy campus AU"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-sky-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                Synopsis / Story Hook
+              </label>
+              <textarea
+                rows={3}
+                maxLength={1200}
+                value={synopsis}
+                onChange={(e) => setSynopsis(e.target.value)}
+                placeholder="Write a compelling summary for readers..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500 resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Category / Genre
+                </label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                >
+                  {genreOptions.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Story Status
+                </label>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as AuStoryStatus)}
+                  className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                >
+                  <option value="ongoing">Ongoing</option>
+                  <option value="completed">Completed</option>
+                  <option value="hiatus">Hiatus</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Visibility
+                </label>
+                <select
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value as AuVisibility)}
+                  className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                >
+                  <option value="public">Public (Explore)</option>
+                  <option value="unlisted">Unlisted (Link Only)</option>
+                  <option value="private">Private (Only Me)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Direction
+                </label>
+                <select
+                  value={readingDirection}
+                  onChange={(e) => setReadingDirection(e.target.value as ReadingDirection)}
+                  className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                >
+                  <option value="ltr">Left to Right</option>
+                  <option value="rtl">Right to Left</option>
+                  <option value="vertical">Vertical Scroll</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Tags (comma-separated)
+                </label>
+                <input
+                  value={tagsText}
+                  onChange={(e) => setTagsText(e.target.value)}
+                  placeholder="angst, slowburn, campus"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Content / Trigger Warnings (comma-separated)
+                </label>
+                <input
+                  value={warningsText}
+                  onChange={(e) => setWarningsText(e.target.value)}
+                  placeholder="e.g. mild language, spoilers"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Cover & Banner Uploads */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Cover Image (URL or Upload)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    value={coverImageUrl}
+                    onChange={(e) => setCoverImageUrl(e.target.value)}
+                    placeholder="https://... or upload"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                  />
+                  <label className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs cursor-pointer hover:border-sky-400 flex items-center gap-1 shrink-0">
+                    <ImagePlus className="w-3.5 h-3.5 text-sky-400" />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleUploadImage(e, setCoverImageUrl)}
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Banner Image (URL or Upload)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    value={bannerImageUrl}
+                    onChange={(e) => setBannerImageUrl(e.target.value)}
+                    placeholder="https://... or upload"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-xs outline-none"
+                  />
+                  <label className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs cursor-pointer hover:border-sky-400 flex items-center gap-1 shrink-0">
+                    <ImagePlus className="w-3.5 h-3.5 text-sky-400" />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleUploadImage(e, setBannerImageUrl)}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Language
+                </label>
+                <input
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Chapters / Parts
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={chapterCount}
+                  onChange={(e) => setChapterCount(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
+                  <CalendarClock className="w-3.5 h-3.5 text-sky-400" />
+                  Schedule Publish (Optional)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={scheduledPublishAt}
+                  onChange={(e) => setScheduledPublishAt(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                Generates shareable public URL & updates live author profile metadata.
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={publishing}
+                  onClick={() => executePublish({ draft: true })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400 flex items-center gap-1.5"
+                >
+                  <FileEdit className="w-3.5 h-3.5" />
+                  Save Draft
+                </button>
+                <button
+                  type="button"
+                  disabled={publishing}
+                  onClick={() => executePublish({ duplicateAsNew: true, draft: false })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400 flex items-center gap-1.5"
+                  title="Publish as a separate standalone AU entry"
+                >
+                  <CopyPlus className="w-3.5 h-3.5" />
+                  Publish Copy
+                </button>
+                <button
+                  type="submit"
+                  disabled={publishing}
+                  className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  {publishing ? 'Publishing...' : 'Publish Online'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );

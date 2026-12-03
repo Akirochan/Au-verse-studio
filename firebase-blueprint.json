@@ -2,92 +2,116 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated creator account profile stored under /users/{userId}.",
+      "description": "Private authenticated creator account profile and security metadata stored under /users/{userId}.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Firebase Auth user ID."
-        },
-        "displayName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100,
-          "description": "Creator display name."
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 200,
-          "description": "Verified account email address."
-        },
-        "photoURL": {
-          "type": "string",
-          "maxLength": 1000,
-          "description": "Profile avatar URL."
-        },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 250000 },
+        "bannerUrl": { "type": "string", "maxLength": 250000 },
+        "bio": { "type": "string", "maxLength": 600 },
+        "pronouns": { "type": "string", "maxLength": 40 },
+        "website": { "type": "string", "maxLength": 300 },
+        "socialLinks": { "type": "object" },
+        "favoriteQuote": { "type": "string", "maxLength": 240 },
+        "statusMessage": { "type": "string", "maxLength": 140 },
+        "accentColor": { "type": "string", "maxLength": 32 },
         "role": {
           "type": "string",
-          "enum": ["user", "admin", "owner"],
-          "description": "Account access role."
+          "enum": ["owner", "super_admin", "admin", "moderator", "content_moderator", "community_manager", "verified_creator", "creator", "reader", "user"]
         },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Account creation server timestamp."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Last update server timestamp."
-        }
+        "verifiedCreator": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "disabled", "suspended", "banned", "deleted"] },
+        "staffStatus": { "type": "string", "maxLength": 80 },
+        "customAdminBanner": { "type": "string", "maxLength": 250000 },
+        "customPermissions": { "type": "object" },
+        "twoFactorEnabled": { "type": "boolean" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "lastDeviceLabel": { "type": "string", "maxLength": 160 },
+        "loginHistory": { "type": "array" },
+        "forceLogoutAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "PII-free public creator profile stored under /public_profiles/{userId} so profile edits propagate across AUs, comments, and announcements.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "photoURL": { "type": "string", "maxLength": 250000 },
+        "bannerUrl": { "type": "string", "maxLength": 250000 },
+        "bio": { "type": "string", "maxLength": 600 },
+        "pronouns": { "type": "string", "maxLength": 40 },
+        "website": { "type": "string", "maxLength": 300 },
+        "socialLinks": { "type": "object" },
+        "favoriteQuote": { "type": "string", "maxLength": 240 },
+        "statusMessage": { "type": "string", "maxLength": 140 },
+        "accentColor": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "maxLength": 32 },
+        "verifiedCreator": { "type": "boolean" },
+        "staffStatus": { "type": "string", "maxLength": 80 },
+        "customAdminBanner": { "type": "string", "maxLength": 250000 },
+        "pinnedAuId": { "type": "string", "maxLength": 128 },
+        "favoriteGenres": { "type": "array" },
+        "privacy": { "type": "object" },
+        "followersCount": { "type": "number" },
+        "followingCount": { "type": "number" },
+        "online": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "username", "role", "verifiedCreator", "createdAt", "updatedAt"]
+    },
+    "FollowEdge": {
+      "title": "FollowEdge",
+      "description": "Follow relationship document stored under public_profiles/{userId}/followers or following.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 64 },
+        "photoURL": { "type": "string", "maxLength": 250000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "BookmarkRecord": {
+      "title": "BookmarkRecord",
+      "description": "Saved AU bookmark in a creator's reading list.",
+      "type": "object",
+      "properties": {
+        "publishId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 60 },
+        "coverColor": { "type": "string", "maxLength": 80 },
+        "readingList": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publishId", "createdAt"]
     },
     "Folder": {
       "title": "Folder",
       "description": "Workspace folder for organizing AU projects.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "parentId": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "color": {
-          "type": "string",
-          "maxLength": 32
-        },
-        "pinned": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "color": { "type": "string", "maxLength": 32 },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "name", "pinned", "createdAt", "updatedAt"]
     },
@@ -96,346 +120,98 @@
       "description": "An AU story studio project containing panels, cast, and version snapshots.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120
-        },
-        "description": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "category": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "folderId": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "tags": {
-          "type": "array",
-          "description": "Up to 10 project tags."
-        },
-        "isFavorite": {
-          "type": "boolean"
-        },
-        "isArchived": {
-          "type": "boolean"
-        },
-        "version": {
-          "type": "number"
-        },
-        "panelCount": {
-          "type": "number"
-        },
-        "characterCount": {
-          "type": "number"
-        },
-        "coverColor": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 60 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "tags": { "type": "array" },
+        "isFavorite": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "version": { "type": "number" },
+        "panelCount": { "type": "number" },
+        "characterCount": { "type": "number" },
+        "coverColor": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "ownerId",
-        "name",
-        "isFavorite",
-        "isArchived",
-        "version",
-        "panelCount",
-        "characterCount",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "ownerId", "name", "isFavorite", "isArchived", "version", "panelCount", "characterCount", "createdAt", "updatedAt"]
     },
     "Panel": {
       "title": "Panel",
       "description": "An editable AU storytelling panel inside a project.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "projectId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120
-        },
-        "category": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 48
-        },
-        "skin": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "order": {
-          "type": "number"
-        },
-        "x": {
-          "type": "number"
-        },
-        "y": {
-          "type": "number"
-        },
-        "width": {
-          "type": "number"
-        },
-        "locked": {
-          "type": "boolean"
-        },
-        "hidden": {
-          "type": "boolean"
-        },
-        "appearance": {
-          "type": "string",
-          "enum": ["light", "dark"]
-        },
-        "payload": {
-          "type": "object"
-        },
-        "style": {
-          "type": "object"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "skin": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "order": { "type": "number" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number" },
+        "locked": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "appearance": { "type": "string", "enum": ["light", "dark"] },
+        "payload": { "type": "object" },
+        "style": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "ownerId",
-        "projectId",
-        "title",
-        "category",
-        "skin",
-        "order",
-        "x",
-        "y",
-        "width",
-        "locked",
-        "hidden",
-        "appearance",
-        "payload",
-        "style",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "ownerId", "projectId", "title", "category", "skin", "order", "x", "y", "width", "locked", "hidden", "appearance", "payload", "style", "createdAt", "updatedAt"]
     },
     "Character": {
       "title": "Character",
       "description": "A shared cast character linked across panels in a project.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "projectId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "nickname": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "username": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "platformUsernames": {
-          "type": "object",
-          "description": "Optional per-platform usernames (x, instagram, tiktok, discord, threads, reddit, telegram, facebook)."
-        },
-        "displayName": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "bio": {
-          "type": "string",
-          "maxLength": 300
-        },
-        "avatarUrl": {
-          "type": "string",
-          "maxLength": 150000
-        },
-        "coverUrl": {
-          "type": "string",
-          "maxLength": 150000
-        },
-        "status": {
-          "type": "string",
-          "maxLength": 100
-        },
-        "pronouns": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "colorTheme": {
-          "type": "string",
-          "maxLength": 32
-        },
-        "role": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "verified": {
-          "type": "boolean"
-        },
-        "isPrivate": {
-          "type": "boolean"
-        },
-        "isFavorite": {
-          "type": "boolean"
-        },
-        "isArchived": {
-          "type": "boolean"
-        },
-        "order": {
-          "type": "number"
-        },
-        "tags": {
-          "type": "array"
-        },
-        "notes": {
-          "type": "string",
-          "maxLength": 1000
-        },
-        "relationships": {
-          "type": "array"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "nickname": { "type": "string", "maxLength": 80 },
+        "username": { "type": "string", "maxLength": 64 },
+        "platformUsernames": { "type": "object" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "bio": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 150000 },
+        "coverUrl": { "type": "string", "maxLength": 150000 },
+        "status": { "type": "string", "maxLength": 100 },
+        "pronouns": { "type": "string", "maxLength": 40 },
+        "colorTheme": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "maxLength": 60 },
+        "verified": { "type": "boolean" },
+        "isPrivate": { "type": "boolean" },
+        "isFavorite": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "order": { "type": "number" },
+        "tags": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "relationships": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "ownerId",
-        "projectId",
-        "name",
-        "verified",
-        "isPrivate",
-        "isFavorite",
-        "isArchived",
-        "order",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "ownerId", "projectId", "name", "verified", "isPrivate", "isFavorite", "isArchived", "order", "createdAt", "updatedAt"]
     },
     "Asset": {
       "title": "Asset",
       "description": "Uploaded or curated visual media asset in the creator library.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120
-        },
-        "kind": {
-          "type": "string",
-          "enum": ["image", "avatar", "wallpaper", "sticker", "audio", "document"]
-        },
-        "mimeType": {
-          "type": "string",
-          "maxLength": 100
-        },
-        "url": {
-          "type": "string",
-          "maxLength": 250000
-        },
-        "folder": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "tags": {
-          "type": "array"
-        },
-        "isFavorite": {
-          "type": "boolean"
-        },
-        "sizeBytes": {
-          "type": "number"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["image", "avatar", "wallpaper", "sticker", "audio", "document"] },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "url": { "type": "string", "maxLength": 250000 },
+        "folder": { "type": "string", "maxLength": 80 },
+        "tags": { "type": "array" },
+        "isFavorite": { "type": "boolean" },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "name", "kind", "url", "isFavorite", "createdAt"]
     },
@@ -444,230 +220,131 @@
       "description": "Point-in-time snapshot for project version history and recovery.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "projectId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "versionNumber": {
-          "type": "number"
-        },
-        "note": {
-          "type": "string",
-          "maxLength": 240
-        },
-        "panelCount": {
-          "type": "number"
-        },
-        "snapshot": {
-          "type": "object"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "versionNumber": { "type": "number" },
+        "note": { "type": "string", "maxLength": 240 },
+        "panelCount": { "type": "number" },
+        "snapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "ownerId",
-        "projectId",
-        "versionNumber",
-        "note",
-        "panelCount",
-        "snapshot",
-        "createdAt"
-      ]
+      "required": ["id", "ownerId", "projectId", "versionNumber", "note", "panelCount", "snapshot", "createdAt"]
     },
     "SupportTicket": {
       "title": "SupportTicket",
       "description": "User support ticket routed directly to the admin panel.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "userId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "userEmail": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 200
-        },
-        "userName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 100
-        },
-        "category": {
-          "type": "string",
-          "enum": ["bug", "feature", "account", "general"]
-        },
-        "subject": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 140
-        },
-        "message": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2000
-        },
-        "status": {
-          "type": "string",
-          "enum": ["open", "in_progress", "resolved"]
-        },
-        "adminReply": {
-          "type": "string",
-          "maxLength": 2000
-        },
-        "repliedBy": {
-          "type": "string",
-          "maxLength": 100
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["bug", "feature", "account", "general"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 2000 },
+        "repliedBy": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "userId",
-        "userEmail",
-        "userName",
-        "category",
-        "subject",
-        "message",
-        "status",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "userId", "userEmail", "userName", "category", "subject", "message", "status", "createdAt", "updatedAt"]
     },
     "Announcement": {
       "title": "Announcement",
-      "description": "Global studio announcement published by admin.",
+      "description": "Global studio announcement published by staff with live author profile metadata.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120
-        },
-        "body": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 600
-        },
-        "authorName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "category": { "type": "string", "maxLength": 48 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorUsername": { "type": "string", "maxLength": 64 },
+        "authorRole": { "type": "string", "maxLength": 32 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 250000 },
+        "pinned": { "type": "boolean" },
+        "emergency": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "targetAudience": { "type": "string", "enum": ["everyone", "verified_creators", "moderators", "selected_users"] },
+        "targetUserIds": { "type": "array" },
+        "scheduledFor": { "type": "string", "maxLength": 64 },
+        "actionLabel": { "type": "string", "maxLength": 60 },
+        "actionUrl": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "title", "body", "authorName", "createdAt"]
     },
     "AdminInvite": {
       "title": "AdminInvite",
-      "description": "Email allowlist record granting admin role upon sign-in or promotion.",
+      "description": "Email allowlist record granting staff role upon sign-in or promotion.",
       "type": "object",
       "properties": {
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 200
-        },
-        "invitedBy": {
-          "type": "string",
-          "maxLength": 100
-        },
-        "role": {
-          "type": "string",
-          "enum": ["admin"]
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "invitedBy": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "invitedBy", "role", "createdAt"]
     },
     "PublishedAU": {
       "title": "PublishedAU",
-      "description": "An AU story published online to the AUVERSE Explore feed.",
+      "description": "An AU story published online to the AUVERSE Explore feed with full metadata, moderation state, and interaction counters.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "authorRole": { "type": "string", "enum": ["user", "admin", "owner"] },
-        "authorPhotoUrl": { "type": "string", "maxLength": 1000 },
+        "authorUsername": { "type": "string", "maxLength": 64 },
+        "authorRole": { "type": "string", "maxLength": 32 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 250000 },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "synopsis": { "type": "string", "maxLength": 800 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "synopsis": { "type": "string", "maxLength": 1200 },
         "category": { "type": "string", "minLength": 1, "maxLength": 60 },
         "tags": { "type": "array" },
+        "triggerWarnings": { "type": "array" },
         "coverColor": { "type": "string", "maxLength": 80 },
+        "coverImageUrl": { "type": "string", "maxLength": 250000 },
+        "bannerImageUrl": { "type": "string", "maxLength": 250000 },
+        "status": { "type": "string", "enum": ["ongoing", "completed", "hiatus", "cancelled"] },
+        "visibility": { "type": "string", "enum": ["public", "unlisted", "private"] },
+        "readingDirection": { "type": "string", "enum": ["ltr", "rtl", "vertical"] },
+        "language": { "type": "string", "maxLength": 32 },
+        "wordCount": { "type": "number" },
+        "readingTimeMinutes": { "type": "number" },
+        "chapterCount": { "type": "number" },
         "panelCount": { "type": "number" },
         "characterCount": { "type": "number" },
         "panelsJson": { "type": "string", "maxLength": 750000 },
         "charactersJson": { "type": "string", "maxLength": 150000 },
         "featured": { "type": "boolean" },
+        "isDraft": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "scheduledPublishAt": { "type": "string", "maxLength": 64 },
+        "moderationStatus": { "type": "string", "enum": ["active", "hidden", "removed", "archived"] },
+        "moderationReason": { "type": "string", "maxLength": 400 },
+        "commentsLocked": { "type": "boolean" },
+        "interactionsDisabled": { "type": "boolean" },
+        "shadowHidden": { "type": "boolean" },
+        "likesCount": { "type": "number" },
+        "favoritesCount": { "type": "number" },
+        "repostsCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "viewsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "id",
-        "projectId",
-        "authorId",
-        "authorName",
-        "authorRole",
-        "title",
-        "category",
-        "panelCount",
-        "characterCount",
-        "panelsJson",
-        "charactersJson",
-        "featured",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["id", "projectId", "authorId", "authorName", "authorRole", "title", "category", "panelCount", "characterCount", "panelsJson", "charactersJson", "featured", "createdAt", "updatedAt"]
     },
-    "PublishedAULike": {
-      "title": "PublishedAULike",
-      "description": "User like record on a published AU.",
+    "PublishedAUInteraction": {
+      "title": "PublishedAUInteraction",
+      "description": "User like, favorite, or repost record on a published AU.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -677,23 +354,229 @@
     },
     "PublishedAUComment": {
       "title": "PublishedAUComment",
-      "description": "Reader comment on a published AU.",
+      "description": "Reader comment or nested reply on a published AU.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "authorRole": { "type": "string", "enum": ["user", "admin", "owner"] },
-        "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "authorUsername": { "type": "string", "maxLength": 64 },
+        "authorRole": { "type": "string", "maxLength": 32 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 250000 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "pinned": { "type": "boolean" },
+        "likesCount": { "type": "number" },
+        "editedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "authorId", "authorName", "authorRole", "text", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Confidential user report visible only to staff and the reporter.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 40 },
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterName": { "type": "string", "maxLength": 100 },
+        "reportedUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reportedUserName": { "type": "string", "maxLength": 100 },
+        "targetType": { "type": "string", "enum": ["au", "comment", "user"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetTitle": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "evidenceUrls": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "reviewing", "needs_info", "escalated", "resolved", "rejected"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "assignedToName": { "type": "string", "maxLength": 100 },
+        "resolutionSummary": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "category", "reporterId", "reporterName", "reportedUserId", "reportedUserName", "targetType", "targetId", "targetTitle", "description", "status", "priority", "createdAt", "updatedAt"]
+    },
+    "ReportInternalNote": {
+      "title": "ReportInternalNote",
+      "description": "Private staff moderation note on a report, strictly unreadable by regular users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "note": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "note", "createdAt"]
+    },
+    "Warning": {
+      "title": "Warning",
+      "description": "Moderation warning issued to a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "level": { "type": "string", "enum": ["first_warning", "second_warning", "final_warning"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "moderatorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "moderatorName": { "type": "string", "maxLength": 100 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "acknowledged": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "level", "reason", "moderatorId", "moderatorName", "acknowledged", "createdAt"]
+    },
+    "Ban": {
+      "title": "Ban",
+      "description": "Account sanction / restriction record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "type": { "type": "string", "enum": ["temporary_ban", "permanent_ban", "publishing_restriction", "comment_restriction", "account_suspension"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "durationDays": { "type": "number" },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "appealEligible": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "moderatorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "moderatorName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "type", "reason", "appealEligible", "active", "moderatorId", "moderatorName", "createdAt", "updatedAt"]
+    },
+    "Appeal": {
+      "title": "Appeal",
+      "description": "User appeal contesting a sanction or content removal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "banId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["ban", "warning", "content"] },
+        "targetSummary": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "proofUrl": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "needs_info", "approved", "rejected"] },
+        "staffResponse": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "targetType", "targetSummary", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Activity and safety notification addressed to a specific user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 32 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "actorPhotoUrl": { "type": "string", "maxLength": 250000 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 500 },
+        "targetType": { "type": "string", "maxLength": 32 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "type", "title", "message", "read", "archived", "createdAt"]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Staff-only operational alert.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 40 },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 500 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "severity", "title", "message", "read", "archived", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable record of every administrative and moderation action.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 32 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetLabel": { "type": "string", "maxLength": 160 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "result": { "type": "string", "enum": ["success", "blocked", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "actorName", "actorRole", "action", "targetType", "targetId", "targetLabel", "reason", "result", "createdAt"]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "Creator verification badge request reviewed by staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 64 },
+        "portfolioUrl": { "type": "string", "maxLength": 400 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 100 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "username", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "WebsiteSettings": {
+      "title": "WebsiteSettings",
+      "description": "Global platform configuration, policies, categories, banners, and role permission matrix.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 500 },
+        "homepageBannerTitle": { "type": "string", "maxLength": 140 },
+        "homepageBannerSubtitle": { "type": "string", "maxLength": 400 },
+        "homepageBannerCta": { "type": "string", "maxLength": 60 },
+        "featuredCreatorIds": { "type": "array" },
+        "categories": { "type": "array" },
+        "genres": { "type": "array" },
+        "popularTags": { "type": "array" },
+        "communityGuidelines": { "type": "string", "maxLength": 15000 },
+        "termsOfService": { "type": "string", "maxLength": 15000 },
+        "privacyPolicy": { "type": "string", "maxLength": 15000 },
+        "rolePermissions": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "maintenanceMode", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Creator profile document isolated per user or viewable by admin."
+      "description": "Private user account profile and security telemetry isolated per user or staff."
     },
     "/users/{userId}/folders/{folderId}": {
       "schema": { "$ref": "#/entities/Folder" },
@@ -702,6 +585,22 @@
     "/users/{userId}/assets/{assetId}": {
       "schema": { "$ref": "#/entities/Asset" },
       "description": "Creator uploaded media and asset library items."
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "PII-free public creator profile for dynamic live profile propagation."
+    },
+    "/public_profiles/{userId}/followers/{followerId}": {
+      "schema": { "$ref": "#/entities/FollowEdge" },
+      "description": "Users following this creator."
+    },
+    "/public_profiles/{userId}/following/{targetId}": {
+      "schema": { "$ref": "#/entities/FollowEdge" },
+      "description": "Creators followed by this user."
+    },
+    "/public_profiles/{userId}/bookmarks/{publishId}": {
+      "schema": { "$ref": "#/entities/BookmarkRecord" },
+      "description": "Saved AU reading list bookmarks."
     },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },
@@ -725,23 +624,79 @@
     },
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/Announcement" },
-      "description": "Global studio updates managed by the admin."
+      "description": "Global studio updates and floating banner announcements."
     },
     "/admin_invites/{inviteId}": {
       "schema": { "$ref": "#/entities/AdminInvite" },
-      "description": "Pre-authorized admin emails managed by owner and admins."
+      "description": "Pre-authorized staff emails managed by owner and admins."
     },
     "/published_aus/{publishId}": {
       "schema": { "$ref": "#/entities/PublishedAU" },
       "description": "Online published AU stories visible in the Explore AUs feed."
     },
     "/published_aus/{publishId}/likes/{userId}": {
-      "schema": { "$ref": "#/entities/PublishedAULike" },
+      "schema": { "$ref": "#/entities/PublishedAUInteraction" },
       "description": "Likes for a published AU."
+    },
+    "/published_aus/{publishId}/favorites/{userId}": {
+      "schema": { "$ref": "#/entities/PublishedAUInteraction" },
+      "description": "Favorites for a published AU."
+    },
+    "/published_aus/{publishId}/reposts/{userId}": {
+      "schema": { "$ref": "#/entities/PublishedAUInteraction" },
+      "description": "Reposts for a published AU."
     },
     "/published_aus/{publishId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/PublishedAUComment" },
-      "description": "Reader comments on a published AU."
+      "description": "Reader comments and nested replies on a published AU."
+    },
+    "/published_aus/{publishId}/comments/{commentId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/PublishedAUInteraction" },
+      "description": "Likes on a specific comment."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Confidential user reports visible only to staff and the reporter."
+    },
+    "/reports/{reportId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/ReportInternalNote" },
+      "description": "Staff-only private moderation notes on a report."
+    },
+    "/warnings/{warningId}": {
+      "schema": { "$ref": "#/entities/Warning" },
+      "description": "User moderation warnings."
+    },
+    "/warnings/{warningId}/internal/{noteId}": {
+      "schema": { "$ref": "#/entities/ReportInternalNote" },
+      "description": "Staff-only internal notes attached to a warning."
+    },
+    "/bans/{banId}": {
+      "schema": { "$ref": "#/entities/Ban" },
+      "description": "Account bans, suspensions, and posting/commenting restrictions."
+    },
+    "/appeals/{appealId}": {
+      "schema": { "$ref": "#/entities/Appeal" },
+      "description": "User appeals contesting moderation sanctions."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "User activity and safety notifications."
+    },
+    "/admin_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AdminNotification" },
+      "description": "Staff-only operational alerts."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrative audit logs."
+    },
+    "/verification_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/VerificationRequest" },
+      "description": "Verified Creator requests."
+    },
+    "/site_settings/{docId}": {
+      "schema": { "$ref": "#/entities/WebsiteSettings" },
+      "description": "Global platform configuration, legal policies, and role permissions."
     }
   }
 }
