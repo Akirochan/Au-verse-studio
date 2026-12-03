@@ -70,6 +70,17 @@ interface StudioState {
   isAdminModalOpen: boolean;
   isSupportModalOpen: boolean;
   isPublishModalOpen: boolean;
+  isNotificationsModalOpen: boolean;
+  isPrivacyModalOpen: boolean;
+  isTransparencyModalOpen: boolean;
+  isAppealsModalOpen: boolean;
+  reportModalTarget: {
+    contentId: string;
+    contentType: 'au' | 'comment' | 'user';
+    contentTitle: string;
+    reportedUserId: string;
+    reportedUserName: string;
+  } | null;
 
   // Actions
   setUiTheme: (theme: 'dark' | 'light') => void;
@@ -93,6 +104,19 @@ interface StudioState {
   setAdminModalOpen: (open: boolean) => void;
   setSupportModalOpen: (open: boolean) => void;
   setPublishModalOpen: (open: boolean) => void;
+  setNotificationsModalOpen: (open: boolean) => void;
+  setPrivacyModalOpen: (open: boolean) => void;
+  setTransparencyModalOpen: (open: boolean) => void;
+  setAppealsModalOpen: (open: boolean) => void;
+  setReportModalTarget: (
+    target: {
+      contentId: string;
+      contentType: 'au' | 'comment' | 'user';
+      contentTitle: string;
+      reportedUserId: string;
+      reportedUserName: string;
+    } | null
+  ) => void;
 
   // Toast
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
@@ -225,6 +249,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isAdminModalOpen: false,
   isSupportModalOpen: false,
   isPublishModalOpen: false,
+  isNotificationsModalOpen: false,
+  isPrivacyModalOpen: false,
+  isTransparencyModalOpen: false,
+  isAppealsModalOpen: false,
+  reportModalTarget: null,
 
   setUiTheme: (uiTheme) => {
     if (uiTheme === 'dark') {
@@ -352,6 +381,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setAdminModalOpen: (isAdminModalOpen) => set({ isAdminModalOpen }),
   setSupportModalOpen: (isSupportModalOpen) => set({ isSupportModalOpen }),
   setPublishModalOpen: (isPublishModalOpen) => set({ isPublishModalOpen }),
+  setNotificationsModalOpen: (isNotificationsModalOpen) => set({ isNotificationsModalOpen }),
+  setPrivacyModalOpen: (isPrivacyModalOpen) => set({ isPrivacyModalOpen }),
+  setTransparencyModalOpen: (isTransparencyModalOpen) => set({ isTransparencyModalOpen }),
+  setAppealsModalOpen: (isAppealsModalOpen) => set({ isAppealsModalOpen }),
+  setReportModalTarget: (reportModalTarget) => set({ reportModalTarget }),
 
   pushToast: (toast) => {
     const id = uid('toast');
