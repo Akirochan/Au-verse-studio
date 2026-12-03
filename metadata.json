@@ -1,0 +1,6 @@
+{
+  "name": "AUVERSE Studio",
+  "description": "Professional creation platform for Alternate Universe (AU) writers to design, edit, organize, preview, and export immersive chat stories and social media storytelling panels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1557 @@
+AUVERSE Studio — Master Development Prompt
+
+Project Overview
+
+Create a production-ready, enterprise-level, full-stack web application called AUVERSE Studio.
+
+AUVERSE Studio is a complete creation platform built specifically for Alternate Universe (AU) writers. The application should allow creators to design, edit, organize, preview, export, and publish immersive chat stories and social media-based storytelling content through an intuitive, powerful, and modern editor.
+
+The application should not feel like a normal website.
+
+It should feel like opening professional desktop software such as:
+
+- Figma
+- Framer
+- Notion
+- Linear
+- Arc Browser
+- Apple Vision Pro applications
+
+Every interaction should feel smooth, responsive, elegant, and thoughtfully designed.
+
+---
+
+Design Inspiration
+
+To understand the overall workflow, editor organization, project structure, feature categories, and user experience, use the following website as a workflow reference:
+
+https://litestudio.austories.com/
+
+Study how users navigate the application, organize projects, manage editing panels, preview content, and interact with the editing workspace.
+
+Additionally, research publicly available documentation, interface guidelines, and design references for each supported platform listed later in this document to understand their common layouts, interaction patterns, and expected user experience.
+
+The goal is to create an original application that provides a similarly polished and intuitive editing workflow while maintaining AUVERSE Studio's own identity.
+
+---
+
+Primary Goal
+
+Build the most complete AU creation platform possible.
+
+The application should prioritize:
+
+- Performance
+- Simplicity
+- Professionalism
+- Flexibility
+- Creativity
+- Scalability
+
+Everything should feel intentional.
+
+Nothing should feel unfinished.
+
+---
+
+Core Principles
+
+The software should feel:
+
+Professional
+
+Minimal
+
+Modern
+
+Premium
+
+Fast
+
+Elegant
+
+Interactive
+
+Scalable
+
+Reliable
+
+Polished
+
+Every animation should have purpose.
+
+Every interaction should provide visual feedback.
+
+Every screen should feel alive.
+
+---
+
+Branding
+
+Application Name
+
+AUVERSE Studio
+
+Theme
+
+Primary
+
+Navy Blue
+
+Secondary
+
+White
+
+Accent
+
+Soft Sky Blue
+
+Dark Mode
+
+Enabled by default
+
+Application UI should use AUVERSE branding.
+
+The editing canvas should remain neutral and platform-appropriate.
+
+---
+
+Design Language
+
+Use
+
+Premium Glassmorphism
+
+Soft Frosted Glass
+
+Floating Cards
+
+Rounded Corners (20–28px)
+
+Large Blur Effects
+
+Soft Shadows
+
+Ambient Lighting
+
+Modern Typography
+
+Minimal Layout
+
+Apple-inspired spacing
+
+Arc Browser-inspired navigation
+
+Linear-inspired simplicity
+
+---
+
+Overall User Experience
+
+The application should immediately communicate that it is professional creative software.
+
+Users should feel comfortable creating long-term projects.
+
+The interface should never appear cluttered.
+
+Despite containing many tools, navigation should remain intuitive.
+
+Every page should maintain consistent spacing, typography, and animation.
+
+---
+
+Target Audience
+
+Primary Users
+
+- AU Writers
+- Story Creators
+- Content Creators
+- Novel Writers
+- Social Media Storytelling Creators
+
+Secondary Users
+
+- Readers
+- Editors
+- Creative Teams
+
+---
+
+Technical Requirements
+
+The project must be production-ready.
+
+The architecture should support thousands of users.
+
+Code should be clean.
+
+Modular.
+
+Maintainable.
+
+Reusable.
+
+Well documented.
+
+Strongly typed.
+
+Scalable.
+
+No unnecessary complexity.
+
+No repetitive code.
+
+No obvious AI-generated code patterns.
+
+---
+
+Tech Stack
+
+Frontend
+
+- Next.js
+- React
+- TypeScript
+- Tailwind CSS
+
+Backend
+
+- Node.js
+- Express.js
+
+Database
+
+- PostgreSQL (preferred)
+- Prisma ORM
+
+Authentication
+
+- Firebase Authentication
+- Google Login
+- Email Login
+
+State Management
+
+- Zustand
+
+Animations
+
+- Framer Motion
+- React Spring
+- GSAP
+
+3D Graphics
+
+- Three.js
+- React Three Fiber
+- Drei
+
+Deployment
+
+- Vercel
+
+Containerization
+
+- Docker
+
+Version Control
+
+- Git
+
+Hosting
+
+- GitHub
+
+---
+
+Performance Goals
+
+The application should feel instantaneous.
+
+Target:
+
+- 60 FPS animations
+- Fast initial load
+- Lazy loading
+- Code splitting
+- Optimized rendering
+- GPU acceleration
+- Efficient caching
+- Minimal bundle size
+
+The application should remain responsive even when editing large projects.
+
+---
+
+GitHub Requirements
+
+The repository should be structured like a professional open-source project.
+
+Include:
+
+README.md
+
+LICENSE
+
+CHANGELOG.md
+
+CONTRIBUTING.md
+
+CODE_OF_CONDUCT.md
+
+SECURITY.md
+
+.gitignore
+
+.env.example
+
+ESLint
+
+Prettier
+
+Husky
+
+GitHub Actions
+
+Docker Support
+
+Comprehensive documentation
+
+Meaningful commit history structure
+
+Professional folder organization
+
+---
+
+Coding Philosophy
+
+Write code exactly as an experienced senior software engineer would.
+
+Use:
+
+Meaningful naming
+
+Small reusable components
+
+Clean architecture
+
+SOLID principles
+
+Reusable hooks
+
+Proper separation of concerns
+
+Strong typing
+
+Scalable folder structure
+
+Readable logic
+
+Excellent documentation
+
+High testability
+
+Avoid repetitive patterns and unnecessary comments. Focus on clarity, maintainability, and production-quality implementation suitable for long-term development.
+
+Project Dashboard
+
+The dashboard should feel like opening a professional creative application instead of a standard website.
+
+The first screen should immediately display the user's workspace.
+
+Support:
+
+- Recent Projects
+- Continue Editing
+- New Project
+- Templates
+- Drafts
+- Favorites
+- Archived Projects
+- Cloud Projects
+- Recently Opened
+- Search Projects
+- Sort Projects
+- Folder Organization
+- Project Tags
+- Project Categories
+- Shared Projects (Future)
+- Project Statistics
+
+Each project card should display:
+
+- Cover Thumbnail
+- Project Name
+- Last Modified
+- Created Date
+- Number of Panels
+- Number of Characters
+- Current Version
+- Storage Size
+
+Actions:
+
+- Open
+- Rename
+- Duplicate
+- Archive
+- Delete
+- Export
+- Share (Future)
+- Move Folder
+
+Every project should autosave continuously.
+
+---
+
+Project Organization
+
+Allow users to organize projects into folders.
+
+Support:
+
+- Nested folders
+- Favorites
+- Color labels
+- Search
+- Filters
+- Drag-and-drop organization
+- Pin important folders
+
+---
+
+Studio Workspace
+
+The editor should resemble professional software.
+
+The layout should include:
+
+Left Sidebar
+
+- Projects
+- Characters
+- Templates
+- Assets
+- Uploads
+- Settings
+
+Top Navigation
+
+- Project Name
+- Save Status
+- Undo
+- Redo
+- Export
+- Preview
+- Search
+
+Center Area
+
+- Infinite Editing Canvas
+
+Right Sidebar
+
+- Properties
+- Typography
+- Colors
+- Layout
+- Spacing
+- Background
+- Animation
+- Template Settings
+
+Bottom Bar
+
+- Zoom
+- Page Count
+- Auto Save Status
+- Version
+
+---
+
+Infinite Canvas
+
+Support:
+
+Unlimited workspace
+
+Zoom
+
+Pan
+
+Snap Grid
+
+Smart Guides
+
+Alignment Lines
+
+Multiple Selection
+
+Keyboard Shortcuts
+
+Drag Selection
+
+Context Menu
+
+Mouse Wheel Zoom
+
+Spacebar Pan
+
+Touch Gestures
+
+---
+
+Panel System
+
+Every project consists of unlimited editable panels.
+
+Users can:
+
+Add Panel
+
+Delete Panel
+
+Duplicate Panel
+
+Copy
+
+Paste
+
+Group
+
+Ungroup
+
+Lock
+
+Unlock
+
+Hide
+
+Show
+
+Reorder
+
+Move
+
+Resize
+
+Rotate
+
+Every panel updates instantly.
+
+---
+
+Panel Categories
+
+Support:
+
+Messaging
+
+Posts
+
+Stories
+
+Profiles
+
+Calls
+
+Live Streams
+
+Inbox
+
+Notes
+
+Narration
+
+Emails
+
+Lock Screens
+
+Notifications
+
+Media Players
+
+Search Pages
+
+Browser Windows
+
+Documents
+
+Custom Pages
+
+Each category should contain multiple professionally designed layouts.
+
+---
+
+Character Management
+
+Create a global character system.
+
+Each character contains:
+
+Name
+
+Nickname
+
+Username
+
+Display Name
+
+Bio
+
+Profile Photo
+
+Cover Photo
+
+Status
+
+Pronouns
+
+Color Theme
+
+Role
+
+Custom Fields
+
+Tags
+
+Notes
+
+Users can:
+
+Create Characters
+
+Duplicate Characters
+
+Delete Characters
+
+Archive Characters
+
+Favorite Characters
+
+Import Characters
+
+Export Characters
+
+Whenever a character changes, every linked panel updates automatically.
+
+---
+
+Character Relationships
+
+Support:
+
+Friends
+
+Family
+
+Partners
+
+Coworkers
+
+Groups
+
+Followers
+
+Blocked
+
+Muted
+
+Close Friends
+
+Relationship Labels
+
+Future support:
+
+Character Timeline
+
+Relationship Graph
+
+---
+
+Asset Manager
+
+Create an asset library.
+
+Support:
+
+Images
+
+Videos
+
+Audio
+
+Icons
+
+Backgrounds
+
+Profile Photos
+
+Custom Uploads
+
+Folders
+
+Tags
+
+Search
+
+Favorites
+
+Recent Uploads
+
+Cloud Assets
+
+Drag-and-drop uploads.
+
+---
+
+Rich Text Editing
+
+Support:
+
+Bold
+
+Italic
+
+Underline
+
+Strikethrough
+
+Highlight
+
+Lists
+
+Quotes
+
+Alignment
+
+Font Family
+
+Font Size
+
+Line Height
+
+Letter Spacing
+
+Color Picker
+
+Gradient Text
+
+Opacity
+
+Shadow
+
+Outline
+
+Animation
+
+---
+
+Image Editing
+
+Support:
+
+Crop
+
+Resize
+
+Rotate
+
+Flip
+
+Blur
+
+Brightness
+
+Contrast
+
+Saturation
+
+Sharpness
+
+Rounded Corners
+
+Borders
+
+Shadow
+
+Opacity
+
+Filters
+
+Masks
+
+Background Removal (Future)
+
+---
+
+Autosave
+
+The application should save automatically every few seconds.
+
+Display:
+
+Saving...
+
+Saved
+
+Offline
+
+Syncing
+
+Sync Complete
+
+Never lose user progress.
+
+---
+
+Version History
+
+Automatically create restore points.
+
+Support:
+
+Restore Previous Version
+
+Compare Versions
+
+Version Notes
+
+Time History
+
+Undo Across Sessions
+
+Recovery
+
+---
+
+Import
+
+Allow importing:
+
+Images
+
+PDF
+
+ZIP Project
+
+JSON Project
+
+Custom Project Package
+
+---
+
+Export
+
+Support:
+
+PNG
+
+JPG
+
+WEBP
+
+PDF
+
+ZIP
+
+JSON
+
+Project Package
+
+Batch Export
+
+Export Quality Settings
+
+Transparent Background
+
+Custom Resolution
+
+---
+
+Search System
+
+Global search should find:
+
+Projects
+
+Characters
+
+Panels
+
+Messages
+
+Assets
+
+Folders
+
+Templates
+
+Recent Files
+
+Search should be nearly instant.
+
+---
+
+Notifications
+
+Support:
+
+Success
+
+Warning
+
+Information
+
+Error
+
+Sync Status
+
+Export Complete
+
+Import Complete
+
+Background Tasks
+
+Notifications should appear as elegant glassmorphism toasts and automatically dismiss unless user action is required.
+
+Template Library
+
+The template library is the core of AUVERSE Studio.
+
+Every template should feel polished, professional, responsive, and fully editable.
+
+Before implementing each template, research the platform's latest publicly available interface guidelines, developer documentation, and design references to understand its common layout conventions, interaction patterns, typography, spacing, navigation, and expected user experience.
+
+The objective is for users to immediately recognize the style of the platform while experiencing an original implementation inside AUVERSE Studio.
+
+Every template must support:
+
+- Live Preview
+- Real-time Editing
+- Drag & Drop
+- Undo
+- Redo
+- Auto Save
+- Duplicate
+- Copy
+- Paste
+- Resize
+- Layer Control
+- Responsive Scaling
+- Export Support
+
+Every visible element should be editable.
+
+---
+
+Messaging Templates
+
+Support professionally designed templates inspired by:
+
+Apple Messages (iMessage)
+
+Facebook Messenger
+
+Instagram Direct Messages
+
+Discord
+
+WhatsApp
+
+Telegram
+
+LINE
+
+Signal
+
+KakaoTalk
+
+WeChat
+
+Viber
+
+Each messaging template should include editable:
+
+Conversations
+
+Group Chats
+
+Replies
+
+Mentions
+
+Typing Indicators
+
+Read Status
+
+Delivered Status
+
+Seen Status
+
+Reactions
+
+Message Bubbles
+
+Profile Pictures
+
+Names
+
+Usernames
+
+Timestamps
+
+Date Dividers
+
+Voice Messages
+
+Images
+
+Videos
+
+GIFs
+
+Stickers
+
+Files
+
+Audio
+
+Links
+
+Pinned Messages
+
+Search Results
+
+Reply Preview
+
+Quoted Messages
+
+Wallpaper
+
+Bubble Colors
+
+Chat Background
+
+---
+
+Social Media Templates
+
+Support:
+
+X
+
+Instagram
+
+Facebook
+
+Threads
+
+TikTok
+
+Pinterest
+
+Tumblr
+
+Reddit
+
+Bluesky
+
+Each template should support editing:
+
+Posts
+
+Captions
+
+Media
+
+Images
+
+Videos
+
+Usernames
+
+Display Names
+
+Verification
+
+Comments
+
+Replies
+
+Quote Posts
+
+Likes
+
+Bookmarks
+
+Views
+
+Share Count
+
+Tags
+
+Mentions
+
+Hashtags
+
+Location
+
+Time
+
+Date
+
+Pinned Posts
+
+Comment Threads
+
+Nested Replies
+
+Media Carousel
+
+Video Player
+
+Custom Theme
+
+---
+
+Stories
+
+Support:
+
+Instagram Stories
+
+Facebook Stories
+
+TikTok Stories
+
+Snapchat Stories
+
+BeReal
+
+Editable:
+
+Images
+
+Videos
+
+Text
+
+Music
+
+Mentions
+
+Location
+
+Stickers
+
+Countdown
+
+Questions
+
+Polls
+
+Emoji Slider
+
+View Count
+
+Viewer List
+
+Replies
+
+Background
+
+Duration
+
+---
+
+Profiles
+
+Support:
+
+Instagram Profile
+
+Facebook Profile
+
+TikTok Profile
+
+Threads Profile
+
+X Profile
+
+Pinterest Profile
+
+Editable:
+
+Avatar
+
+Cover
+
+Bio
+
+Links
+
+Followers
+
+Following
+
+Posts
+
+Highlights
+
+Buttons
+
+Tabs
+
+Verified Badge
+
+Story Highlights
+
+Pinned Content
+
+Statistics
+
+---
+
+Calls
+
+Support:
+
+Apple Phone
+
+FaceTime
+
+Messenger Calls
+
+Discord Calls
+
+Telegram Calls
+
+WhatsApp Calls
+
+Incoming Call
+
+Outgoing Call
+
+Missed Call
+
+Group Call
+
+Video Call
+
+Voice Call
+
+Editable:
+
+Caller
+
+Avatar
+
+Call Duration
+
+Connection Status
+
+Buttons
+
+Signal
+
+Battery
+
+Microphone
+
+Camera
+
+Speaker
+
+Participants
+
+---
+
+Device Templates
+
+Support:
+
+iPhone Lock Screen
+
+Android Lock Screen
+
+Notification Center
+
+Control Center
+
+Dynamic Island
+
+Always-on Display
+
+Editable:
+
+Clock
+
+Date
+
+Battery
+
+Carrier
+
+Notifications
+
+Widgets
+
+Wallpaper
+
+Music
+
+Brightness
+
+Volume
+
+Signal
+
+Wi-Fi
+
+Bluetooth
+
+---
+
+Notes
+
+Support:
+
+Apple Notes
+
+Google Keep
+
+Notion
+
+Journal
+
+Sticky Notes
+
+Notebook
+
+Editable:
+
+Title
+
+Body
+
+Images
+
+Checklist
+
+Tables
+
+Drawing
+
+Attachments
+
+Date
+
+Author
+
+Tags
+
+Pinned
+
+---
+
+Email
+
+Support:
+
+Gmail
+
+Outlook
+
+Apple Mail
+
+Google Chat
+
+Slack
+
+Microsoft Teams
+
+Editable:
+
+Sender
+
+Recipient
+
+Subject
+
+Body
+
+Attachments
+
+Replies
+
+Forward
+
+Labels
+
+Folders
+
+Priority
+
+Timestamp
+
+---
+
+Browser
+
+Support:
+
+Safari
+
+Chrome
+
+Google Search
+
+Editable:
+
+Search Query
+
+Tabs
+
+Bookmarks
+
+History
+
+Address Bar
+
+Search Results
+
+Suggestions
+
+---
+
+Media
+
+Support:
+
+Spotify
+
+Apple Music
+
+YouTube
+
+TikTok Live
+
+Instagram Live
+
+Editable:
+
+Album Art
+
+Track
+
+Artist
+
+Playlist
+
+Duration
+
+Progress
+
+Controls
+
+Comments
+
+Viewer Count
+
+Live Chat
+
+Pinned Messages
+
+---
+
+Notification Templates
+
+Support:
+
+Social Notifications
+
+Message Notifications
+
+Email Notifications
+
+Call Notifications
+
+Calendar Notifications
+
+System Notifications
+
+Every notification should support editing:
+
+Icon
+
+Title
+
+Message
+
+Time
+
+Priority
+
+Application
+
+Buttons
+
+Actions
+
+---
+
+Universal Editing
+
+Every template must allow editing:
+
+Names
+
+Usernames
+
+Display Names
+
+Profile Photos
+
+Icons (using appropriate publicly available assets or original equivalents)
+
+Timestamps
+
+Dates
+
+Colors (where appropriate)
+
+Fonts
+
+Media
+
+Buttons
+
+Badges
+
+Numbers
+
+Counters
+
+Comments
+
+Replies
+
+Reactions
+
+Animations
+
+Layouts
+
+Backgrounds
+
+Spacing
+
+Rounded Corners
+
+Opacity
+
+Blur
+
+Every template should behave naturally with polished transitions and interactions while fitting seamlessly into the AUVERSE Studio editing experience.
