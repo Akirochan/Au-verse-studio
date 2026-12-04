@@ -34,7 +34,6 @@ import { isStaffRole } from '../types/moderation';
 import { LeftDock } from './LeftDock';
 import { InfiniteCanvas } from './InfiniteCanvas';
 import { RightInspector } from './RightInspector';
-import { AiStoryPanel } from './AiStoryPanel';
 import { BrandLogo } from './BrandLogo';
 import { RoleTag } from './RoleTag';
 import { StylePickerModal } from './modals/StylePickerModal';
@@ -554,7 +553,7 @@ export function StudioWorkspace({
 
       {/* Main Workspace Area */}
       <div className="flex-1 flex min-h-0">
-        <LeftDock project={project} aiSlot={<AiStoryPanel project={project} />} />
+        <LeftDock project={project} />
         <InfiniteCanvas panels={project.panels} characters={project.characters} />
         <RightInspector project={project} />
       </div>

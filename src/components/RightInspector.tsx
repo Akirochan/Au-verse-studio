@@ -23,10 +23,18 @@ import {
   ColorOverrideOption,
   MediaAsset,
   Panel,
+  PanelStyleSettings,
+  PostPrivacyAudience,
   Project,
+  StatusBarBatteryStyle,
+  StatusBarConnection,
+  StatusBarNetworkLabel,
+  StatusBarPhoneTop,
+  StatusBarSimMode,
   TextSizeOption,
+  XPostType,
 } from '../types/studio';
-import { TEMPLATE_CATALOG } from '../data/templateCatalog';
+import { resolveStatusBarSettings, TEMPLATE_CATALOG } from '../data/templateCatalog';
 import { readAndCompressImage } from '../lib/imageUtils';
 
 const TAPBACK_OPTIONS = ['', '👍', '❤️', '😂', '😮', '😢', '‼️', '❓'];
@@ -182,6 +190,432 @@ function MediaPhotoPicker({
         placeholder="Or paste photo URL..."
         className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none text-[11px]"
       />
+    </div>
+  );
+}
+
+const DARK_PURPLE_CARD_CLASS =
+  'p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#17112e]/90 border border-slate-200 dark:border-purple-400/20 space-y-3.5';
+const SECTION_TITLE_CLASS =
+  'text-[10.5px] font-bold uppercase tracking-[0.09em] text-slate-600 dark:text-purple-200';
+const FIELD_LABEL_CLASS =
+  'block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-purple-200/80 mb-1.5';
+const HELPER_TEXT_CLASS =
+  'mt-1 text-[11px] leading-snug text-slate-500 dark:text-purple-200/55';
+const PURPLE_INPUT_CLASS =
+  'w-full min-h-[38px] px-2.5 py-2 rounded-xl bg-white dark:bg-[#0e0a1d] border border-slate-200 dark:border-purple-400/20 text-slate-900 dark:text-purple-50 text-xs outline-none focus:border-violet-400';
+
+function PurpleSegmentedControl<T extends string | number | boolean>({
+  value,
+  options,
+  onChange,
+  gridClass = 'grid-cols-2',
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (val: T) => void;
+  gridClass?: string;
+}) {
+  return (
+    <div
+      className={`grid ${gridClass} gap-1 p-1 rounded-xl bg-slate-200/75 dark:bg-[#0e0a1d] border border-slate-200/80 dark:border-purple-400/15`}
+    >
+      {options.map((opt) => {
+        const active = value === opt.value;
+        return (
+          <button
+            key={String(opt.value)}
+            type="button"
+            onClick={() => onChange(opt.value)}
+            className={`min-h-[38px] rounded-lg px-2 py-1.5 text-[11.5px] font-semibold leading-tight transition-all flex items-center justify-center text-center ${
+              active
+                ? 'bg-violet-600 text-white shadow-sm dark:bg-violet-500/35 dark:text-purple-50 dark:ring-1 dark:ring-violet-400/70'
+                : 'text-slate-600 dark:text-purple-200/65 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const NETWORK_OPTIONS: StatusBarNetworkLabel[] = ['5G', '4.5G', '4G', 'LTE', '3G'];
+
+function PhoneStatusBarSection({
+  panelId,
+  style,
+  onUpdateStyle,
+}: {
+  panelId: string;
+  style: PanelStyleSettings;
+  onUpdateStyle: (panelId: string, patch: Partial<PanelStyleSettings>, pushHistory?: boolean) => void;
+}) {
+  const cfg = resolveStatusBarSettings(style);
+  const showWifi = cfg.connection === 'wifi' || cfg.connection === 'both';
+  const showMobile = cfg.connection === 'mobile' || cfg.connection === 'both';
+  const isLowBattery = cfg.batteryPercent <= 20;
+
+  return (
+    <div className={DARK_PURPLE_CARD_CLASS}>
+      <div className={SECTION_TITLE_CLASS}>PHONE STATUS BAR</div>
+
+      <div>
+        <span className={FIELD_LABEL_CLASS}>Show status bar</span>
+        <PurpleSegmentedControl
+          value={style.showStatusBar}
+          options={[
+            { value: false, label: 'Off' },
+            { value: true, label: 'On' },
+          ]}
+          onChange={(val) => onUpdateStyle(panelId, { showStatusBar: val })}
+        />
+        <p className={HELPER_TEXT_CLASS}>
+          Display a phone status bar at the top of this panel.
+        </p>
+      </div>
+
+      {style.showStatusBar && (
+        <>
+          <div>
+            <span className={FIELD_LABEL_CLASS}>Time</span>
+            <input
+              value={style.statusBarTime ?? cfg.time}
+              onChange={(e) =>
+                onUpdateStyle(panelId, { statusBarTime: e.target.value }, false)
+              }
+              placeholder="8:46"
+              className={`${PURPLE_INPUT_CLASS} tabular-nums`}
+            />
+            <p className={HELPER_TEXT_CLASS}>
+              Clock time shown on the top-left of the screen.
+            </p>
+          </div>
+
+          <div>
+            <span className={FIELD_LABEL_CLASS}>Phone top</span>
+            <PurpleSegmentedControl<StatusBarPhoneTop>
+              value={cfg.phoneTop}
+              gridClass="grid-cols-2"
+              options={[
+                { value: 'none', label: 'None' },
+                { value: 'notch', label: 'Notch' },
+                { value: 'punch-hole', label: 'Punch hole' },
+                { value: 'pill', label: 'Pill' },
+              ]}
+              onChange={(val) => onUpdateStyle(panelId, { statusBarPhoneTop: val })}
+            />
+            <p className={HELPER_TEXT_CLASS}>
+              Choose the top bezel or camera cutout style.
+            </p>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-purple-200/80">
+                Battery percentage
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                  isLowBattery
+                    ? 'bg-rose-500/20 text-rose-500 dark:text-rose-300 ring-1 ring-rose-500/40'
+                    : 'bg-violet-500/15 text-violet-700 dark:text-purple-200'
+                }`}
+              >
+                {cfg.batteryPercent}%
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={cfg.batteryPercent}
+                onChange={(e) =>
+                  onUpdateStyle(
+                    panelId,
+                    { statusBarBatteryPercent: Number(e.target.value) },
+                    false
+                  )
+                }
+                className={`flex-1 ${isLowBattery ? 'accent-rose-500' : 'accent-violet-500'}`}
+              />
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={cfg.batteryPercent}
+                onChange={(e) => {
+                  const n = Math.min(100, Math.max(0, Number(e.target.value) || 0));
+                  onUpdateStyle(panelId, { statusBarBatteryPercent: n });
+                }}
+                className="w-16 min-h-[38px] px-2 py-1.5 rounded-xl bg-white dark:bg-[#0e0a1d] border border-slate-200 dark:border-purple-400/20 text-center text-xs font-semibold tabular-nums outline-none focus:border-violet-400"
+              />
+            </div>
+            <p className={HELPER_TEXT_CLASS}>
+              Fill level matches percentage and turns red at 20% or below.
+            </p>
+          </div>
+
+          <div>
+            <span className={FIELD_LABEL_CLASS}>Battery style</span>
+            <PurpleSegmentedControl<StatusBarBatteryStyle>
+              value={cfg.batteryStyle}
+              gridClass="grid-cols-3"
+              options={[
+                { value: 'inside', label: 'Number inside box' },
+                { value: 'beside', label: 'Number beside icon' },
+                { value: 'icon', label: 'Icon only' },
+              ]}
+              onChange={(val) => onUpdateStyle(panelId, { statusBarBatteryStyle: val })}
+            />
+            <p className={HELPER_TEXT_CLASS}>
+              Pick how the battery percentage appears in the bar.
+            </p>
+          </div>
+
+          <div>
+            <span className={FIELD_LABEL_CLASS}>Charging</span>
+            <PurpleSegmentedControl
+              value={cfg.charging}
+              options={[
+                { value: false, label: 'No' },
+                { value: true, label: 'Yes' },
+              ]}
+              onChange={(val) => onUpdateStyle(panelId, { statusBarCharging: val })}
+            />
+            <p className={HELPER_TEXT_CLASS}>
+              Shows a lightning bolt icon beside the battery.
+            </p>
+          </div>
+
+          <div>
+            <span className={FIELD_LABEL_CLASS}>Connection</span>
+            <PurpleSegmentedControl<StatusBarConnection>
+              value={cfg.connection}
+              gridClass="grid-cols-2"
+              options={[
+                { value: 'wifi', label: 'Wi-Fi' },
+                { value: 'mobile', label: 'Mobile data' },
+                { value: 'both', label: 'Both' },
+                { value: 'airplane', label: 'Airplane mode' },
+              ]}
+              onChange={(val) => onUpdateStyle(panelId, { statusBarConnection: val })}
+            />
+            <p className={HELPER_TEXT_CLASS}>
+              Choose active network icons or switch to airplane mode.
+            </p>
+          </div>
+
+          {showWifi && (
+            <div>
+              <span className={FIELD_LABEL_CLASS}>Wi-Fi strength</span>
+              <PurpleSegmentedControl<1 | 2 | 3>
+                value={cfg.wifiStrength}
+                gridClass="grid-cols-3"
+                options={[
+                  { value: 1, label: '1 bar' },
+                  { value: 2, label: '2 bars' },
+                  { value: 3, label: '3 bars' },
+                ]}
+                onChange={(val) => onUpdateStyle(panelId, { statusBarWifiStrength: val })}
+              />
+              <p className={HELPER_TEXT_CLASS}>
+                Number of active Wi-Fi signal bars (1–3).
+              </p>
+            </div>
+          )}
+
+          {showMobile && (
+            <>
+              <div>
+                <span className={FIELD_LABEL_CLASS}>SIM</span>
+                <PurpleSegmentedControl<StatusBarSimMode>
+                  value={cfg.simMode}
+                  options={[
+                    { value: 'single', label: 'Single' },
+                    { value: 'dual', label: 'Dual' },
+                  ]}
+                  onChange={(val) => onUpdateStyle(panelId, { statusBarSimMode: val })}
+                />
+                <p className={HELPER_TEXT_CLASS}>
+                  Display one SIM line or dual stacked cellular bars.
+                </p>
+              </div>
+
+              <div>
+                <span className={FIELD_LABEL_CLASS}>
+                  {cfg.simMode === 'dual' ? 'SIM 1 Network' : 'Network label'}
+                </span>
+                <select
+                  value={cfg.sim1Network}
+                  onChange={(e) =>
+                    onUpdateStyle(panelId, {
+                      statusBarSim1Network: e.target.value as StatusBarNetworkLabel,
+                    })
+                  }
+                  className={PURPLE_INPUT_CLASS}
+                >
+                  {NETWORK_OPTIONS.map((net) => (
+                    <option key={net} value={net}>
+                      {net}
+                    </option>
+                  ))}
+                </select>
+                <p className={HELPER_TEXT_CLASS}>
+                  Carrier speed badge shown beside the signal bars.
+                </p>
+              </div>
+
+              <div>
+                <span className={FIELD_LABEL_CLASS}>
+                  {cfg.simMode === 'dual' ? 'SIM 1 Signal strength' : 'Signal strength'}
+                </span>
+                <PurpleSegmentedControl<0 | 1 | 2 | 3 | 4>
+                  value={cfg.sim1Signal}
+                  gridClass="grid-cols-5"
+                  options={[
+                    { value: 0, label: '0' },
+                    { value: 1, label: '1' },
+                    { value: 2, label: '2' },
+                    { value: 3, label: '3' },
+                    { value: 4, label: '4' },
+                  ]}
+                  onChange={(val) => onUpdateStyle(panelId, { statusBarSim1Signal: val })}
+                />
+                <p className={HELPER_TEXT_CLASS}>
+                  Active cellular signal bars (0–4).
+                </p>
+              </div>
+
+              {cfg.simMode === 'dual' && (
+                <>
+                  <div>
+                    <span className={FIELD_LABEL_CLASS}>SIM 2 Network</span>
+                    <select
+                      value={cfg.sim2Network}
+                      onChange={(e) =>
+                        onUpdateStyle(panelId, {
+                          statusBarSim2Network: e.target.value as StatusBarNetworkLabel,
+                        })
+                      }
+                      className={PURPLE_INPUT_CLASS}
+                    >
+                      {NETWORK_OPTIONS.map((net) => (
+                        <option key={net} value={net}>
+                          {net}
+                        </option>
+                      ))}
+                    </select>
+                    <p className={HELPER_TEXT_CLASS}>
+                      Network label for your second SIM slot.
+                    </p>
+                  </div>
+
+                  <div>
+                    <span className={FIELD_LABEL_CLASS}>SIM 2 Signal strength</span>
+                    <PurpleSegmentedControl<0 | 1 | 2 | 3 | 4>
+                      value={cfg.sim2Signal}
+                      gridClass="grid-cols-5"
+                      options={[
+                        { value: 0, label: '0' },
+                        { value: 1, label: '1' },
+                        { value: 2, label: '2' },
+                        { value: 3, label: '3' },
+                        { value: 4, label: '4' },
+                      ]}
+                      onChange={(val) => onUpdateStyle(panelId, { statusBarSim2Signal: val })}
+                    />
+                    <p className={HELPER_TEXT_CLASS}>
+                      Active signal bars for SIM 2 (0–4).
+                    </p>
+                  </div>
+                </>
+              )}
+
+              <div>
+                <span className={FIELD_LABEL_CLASS}>VoLTE badge</span>
+                <PurpleSegmentedControl
+                  value={cfg.volte}
+                  options={[
+                    { value: false, label: 'Off' },
+                    { value: true, label: 'On' },
+                  ]}
+                  onChange={(val) => onUpdateStyle(panelId, { statusBarVolte: val })}
+                />
+                <p className={HELPER_TEXT_CLASS}>
+                  Show the compact VoLTE badge beside cellular signal.
+                </p>
+              </div>
+            </>
+          )}
+
+          <div>
+            <span className={FIELD_LABEL_CLASS}>Do Not Disturb moon</span>
+            <PurpleSegmentedControl
+              value={cfg.dnd}
+              options={[
+                { value: false, label: 'Off' },
+                { value: true, label: 'On' },
+              ]}
+              onChange={(val) => onUpdateStyle(panelId, { statusBarDnd: val })}
+            />
+            <p className={HELPER_TEXT_CLASS}>
+              Display a crescent moon icon beside the clock.
+            </p>
+          </div>
+        </>
+      )}
+
+      {/* Change wallpaper -> directly opens device photo gallery */}
+      <div className="pt-2 border-t border-slate-200 dark:border-purple-400/15">
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-purple-200/80">
+            Wallpaper
+          </span>
+          {style.wallpaperUrl && (
+            <button
+              type="button"
+              onClick={() => onUpdateStyle(panelId, { wallpaperUrl: '' })}
+              className="text-[11px] font-semibold text-rose-400 hover:underline flex items-center gap-0.5"
+            >
+              <X className="w-3 h-3" /> Remove
+            </button>
+          )}
+        </div>
+
+        {style.wallpaperUrl && (
+          <div className="mb-2 rounded-xl overflow-hidden border border-slate-200 dark:border-purple-400/20 bg-slate-900">
+            <img
+              src={style.wallpaperUrl}
+              alt="Wallpaper preview"
+              referrerPolicy="no-referrer"
+              className="w-full h-24 object-cover"
+            />
+          </div>
+        )}
+
+        <label className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-violet-600/15 hover:bg-violet-600/25 dark:bg-violet-500/20 dark:hover:bg-violet-500/30 border border-violet-500/35 text-violet-700 dark:text-purple-100 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors">
+          <ImageIcon className="w-4 h-4 shrink-0" />
+          <span>{style.wallpaperUrl ? 'Change wallpaper' : 'Choose wallpaper from gallery'}</span>
+          <input
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              const url = await readAndCompressImage(f, { maxDimension: 1200, quality: 0.86 });
+              onUpdateStyle(panelId, { wallpaperUrl: url });
+              e.target.value = '';
+            }}
+          />
+        </label>
+        <p className={HELPER_TEXT_CLASS}>
+          Opens your device photo gallery to set a background wallpaper.
+        </p>
+      </div>
     </div>
   );
 }
@@ -1428,6 +1862,268 @@ export function RightInspector({ project }: { project: Project }) {
                     <span>Bookmarked</span>
                   </label>
                 </div>
+
+                {/* POST PRIVACY */}
+                <div className={DARK_PURPLE_CARD_CLASS}>
+                  <div className={SECTION_TITLE_CLASS}>POST PRIVACY</div>
+                  <div>
+                    <span className={FIELD_LABEL_CLASS}>Audience</span>
+                    <PurpleSegmentedControl<PostPrivacyAudience>
+                      value={payload.postPrivacy === 'private' ? 'private' : 'public'}
+                      options={[
+                        { value: 'public', label: 'Public' },
+                        { value: 'private', label: 'Private' },
+                      ]}
+                      onChange={(val) =>
+                        updatePanelPayload(panel.id, { postPrivacy: val })
+                      }
+                    />
+                    <p className={HELPER_TEXT_CLASS}>
+                      {payload.postPrivacy === 'private'
+                        ? "Shows a lock beside the author's name and disables the repost button."
+                        : 'Post is public and can be reposted normally.'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* REPOST TEMPLATE (X only) */}
+                {panel.skin === 'x-post' && (
+                  <div className={DARK_PURPLE_CARD_CLASS}>
+                    <div className={SECTION_TITLE_CLASS}>REPOST TEMPLATE</div>
+
+                    <div>
+                      <span className={FIELD_LABEL_CLASS}>Type</span>
+                      <PurpleSegmentedControl<XPostType>
+                        value={payload.xPostType || 'normal'}
+                        gridClass="grid-cols-3"
+                        options={[
+                          { value: 'normal', label: 'Normal' },
+                          { value: 'repost', label: 'Repost' },
+                          { value: 'quote', label: 'Quote post' },
+                        ]}
+                        onChange={(val) =>
+                          updatePanelPayload(panel.id, { xPostType: val })
+                        }
+                      />
+                      <p className={HELPER_TEXT_CLASS}>
+                        Switch between a regular post, a repost banner, or a quote card.
+                      </p>
+                    </div>
+
+                    {payload.xPostType === 'repost' && (
+                      <div>
+                        <span className={FIELD_LABEL_CLASS}>Reposted by</span>
+                        <select
+                          value={
+                            payload.xRepostedByCharacterId ||
+                            project.characters.find((c) => c.id !== payload.postAuthorId)?.id ||
+                            project.characters[0]?.id ||
+                            ''
+                          }
+                          onChange={(e) =>
+                            updatePanelPayload(panel.id, {
+                              xRepostedByCharacterId: e.target.value,
+                            })
+                          }
+                          className={PURPLE_INPUT_CLASS}
+                        >
+                          {project.characters.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.displayName || c.name} (@{c.username})
+                            </option>
+                          ))}
+                        </select>
+                        <p className={HELPER_TEXT_CLASS}>
+                          Shows "[Character] reposted" with a repost icon above the post.
+                        </p>
+                      </div>
+                    )}
+
+                    {payload.xPostType === 'quote' && (
+                      <>
+                        <div>
+                          <span className={FIELD_LABEL_CLASS}>Post availability</span>
+                          <PurpleSegmentedControl
+                            value={Boolean(payload.xQuoteUnavailable)}
+                            options={[
+                              { value: false, label: 'Available' },
+                              { value: true, label: 'This post is unavailable' },
+                            ]}
+                            onChange={(val) =>
+                              updatePanelPayload(panel.id, { xQuoteUnavailable: val })
+                            }
+                          />
+                          <p className={HELPER_TEXT_CLASS}>
+                            {payload.xQuoteUnavailable
+                              ? 'Displays a muted card saying "This post is unavailable."'
+                              : 'Edit the quoted original post details below.'}
+                          </p>
+                        </div>
+
+                        {!payload.xQuoteUnavailable && (
+                          <>
+                            <div>
+                              <span className={FIELD_LABEL_CLASS}>Original post character</span>
+                              <select
+                                value={
+                                  payload.xQuoteOriginalCharacterId ||
+                                  project.characters.find((c) => c.id !== payload.postAuthorId)?.id ||
+                                  project.characters[0]?.id ||
+                                  ''
+                                }
+                                onChange={(e) => {
+                                  const nextChar = project.characters.find(
+                                    (c) => c.id === e.target.value
+                                  );
+                                  updatePanelPayload(panel.id, {
+                                    xQuoteOriginalCharacterId: e.target.value,
+                                    ...(nextChar
+                                      ? {
+                                          xQuoteOriginalVerified: nextChar.verified,
+                                          xQuoteOriginalPrivate: nextChar.isPrivate,
+                                        }
+                                      : {}),
+                                  });
+                                }}
+                                className={PURPLE_INPUT_CLASS}
+                              >
+                                {project.characters.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.displayName || c.name} (@{c.username})
+                                  </option>
+                                ))}
+                              </select>
+                              <p className={HELPER_TEXT_CLASS}>
+                                Author displayed inside the quoted post card.
+                              </p>
+                            </div>
+
+                            <div>
+                              <span className={FIELD_LABEL_CLASS}>Original post text</span>
+                              <textarea
+                                value={payload.xQuoteOriginalText ?? ''}
+                                onChange={(e) =>
+                                  updatePanelPayload(
+                                    panel.id,
+                                    { xQuoteOriginalText: e.target.value },
+                                    false
+                                  )
+                                }
+                                rows={3}
+                                placeholder="Write the quoted post text..."
+                                className={`${PURPLE_INPUT_CLASS} resize-none`}
+                              />
+                              <p className={HELPER_TEXT_CLASS}>
+                                Text shown inside the bordered card below your comment.
+                              </p>
+                            </div>
+
+                            <div>
+                              <MediaPhotoPicker
+                                label="Original post image"
+                                value={payload.xQuoteOriginalImageUrl || ''}
+                                onChange={(url) =>
+                                  updatePanelPayload(panel.id, {
+                                    xQuoteOriginalImageUrl: url,
+                                  })
+                                }
+                                assets={assets}
+                                onOpenCanva={() => setCanvaModalOpen(true)}
+                              />
+                              <p className={HELPER_TEXT_CLASS}>
+                                Optional photo attached inside the quoted post.
+                              </p>
+                            </div>
+
+                            <div>
+                              <span className={FIELD_LABEL_CLASS}>Original post time</span>
+                              <input
+                                value={payload.xQuoteOriginalTime ?? ''}
+                                onChange={(e) =>
+                                  updatePanelPayload(
+                                    panel.id,
+                                    { xQuoteOriginalTime: e.target.value },
+                                    false
+                                  )
+                                }
+                                placeholder="2h"
+                                className={PURPLE_INPUT_CLASS}
+                              />
+                              <p className={HELPER_TEXT_CLASS}>
+                                Timestamp shown next to the quoted author's handle.
+                              </p>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div>
+                                <span className={FIELD_LABEL_CLASS}>Verified</span>
+                                <PurpleSegmentedControl
+                                  value={Boolean(payload.xQuoteOriginalVerified)}
+                                  options={[
+                                    { value: false, label: 'No' },
+                                    { value: true, label: 'Yes' },
+                                  ]}
+                                  onChange={(val) =>
+                                    updatePanelPayload(panel.id, {
+                                      xQuoteOriginalVerified: val,
+                                    })
+                                  }
+                                />
+                                <p className={HELPER_TEXT_CLASS}>
+                                  Blue checkmark on quoted author.
+                                </p>
+                              </div>
+                              <div>
+                                <span className={FIELD_LABEL_CLASS}>Private</span>
+                                <PurpleSegmentedControl
+                                  value={Boolean(payload.xQuoteOriginalPrivate)}
+                                  options={[
+                                    { value: false, label: 'No' },
+                                    { value: true, label: 'Yes' },
+                                  ]}
+                                  onChange={(val) =>
+                                    updatePanelPayload(panel.id, {
+                                      xQuoteOriginalPrivate: val,
+                                    })
+                                  }
+                                />
+                                <p className={HELPER_TEXT_CLASS}>
+                                  Lock icon on quoted author.
+                                </p>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    {payload.postPrivacy !== 'private' && (
+                      <div>
+                        <span className={FIELD_LABEL_CLASS}>Reposted by me</span>
+                        <PurpleSegmentedControl
+                          value={Boolean(payload.postIsReposted)}
+                          options={[
+                            { value: false, label: 'No' },
+                            { value: true, label: 'Yes' },
+                          ]}
+                          onChange={(val) =>
+                            updatePanelPayload(panel.id, { postIsReposted: val })
+                          }
+                        />
+                        <p className={HELPER_TEXT_CLASS}>
+                          Highlights the repost icon and count in green.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* PHONE STATUS BAR */}
+                <PhoneStatusBarSection
+                  panelId={panel.id}
+                  style={style}
+                  onUpdateStyle={updatePanelStyle}
+                />
 
                 {/* Thread Replies */}
                 <div className="pt-2 border-t border-slate-200 dark:border-white/10 space-y-2">
@@ -2818,28 +3514,22 @@ export function RightInspector({ project }: { project: Project }) {
               </>
             )}
 
-            {/* Status Bar / Bottom Bar / Blocked */}
-            <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
-              <button
-                onClick={() =>
-                  updatePanelStyle(panel.id, { showStatusBar: !style.showStatusBar })
-                }
-                className={`py-1.5 rounded-xl border text-[11px] font-medium ${
-                  style.showStatusBar
-                    ? 'border-sky-400 bg-sky-500/15 text-sky-400'
-                    : 'border-slate-200 dark:border-white/10'
-                }`}
-              >
-                Status Bar
-              </button>
+            <PhoneStatusBarSection
+              panelId={panel.id}
+              style={style}
+              onUpdateStyle={updatePanelStyle}
+            />
+
+            {/* Bottom Bar / Blocked & Unread Badge */}
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
               <button
                 onClick={() =>
                   updatePanelStyle(panel.id, { showBottomPanel: !style.showBottomPanel })
                 }
-                className={`py-1.5 rounded-xl border text-[11px] font-medium ${
+                className={`min-h-[38px] py-1.5 rounded-xl border text-[11px] font-semibold ${
                   style.showBottomPanel
-                    ? 'border-sky-400 bg-sky-500/15 text-sky-400'
-                    : 'border-slate-200 dark:border-white/10'
+                    ? 'border-violet-400 bg-violet-500/20 text-violet-700 dark:text-purple-100'
+                    : 'border-slate-200 dark:border-purple-400/20 text-slate-600 dark:text-purple-200/70'
                 }`}
               >
                 Bottom Bar
@@ -2848,43 +3538,29 @@ export function RightInspector({ project }: { project: Project }) {
                 onClick={() =>
                   updatePanelStyle(panel.id, { userBlocked: !style.userBlocked })
                 }
-                className={`py-1.5 rounded-xl border text-[11px] font-medium ${
+                className={`min-h-[38px] py-1.5 rounded-xl border text-[11px] font-semibold ${
                   style.userBlocked
                     ? 'border-rose-400 bg-rose-500/15 text-rose-400'
-                    : 'border-slate-200 dark:border-white/10'
+                    : 'border-slate-200 dark:border-purple-400/20 text-slate-600 dark:text-purple-200/70'
                 }`}
               >
                 Blocked
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <span className="block text-[10.5px] font-semibold text-slate-500 mb-1">
-                  Status Bar Time
-                </span>
-                <input
-                  value={style.statusBarTime}
-                  onChange={(e) =>
-                    updatePanelStyle(panel.id, { statusBarTime: e.target.value }, false)
-                  }
-                  placeholder="12:22"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 tabular-nums outline-none"
-                />
-              </div>
-              <div>
-                <span className="block text-[10.5px] font-semibold text-slate-500 mb-1">
-                  Unread Count Badge
-                </span>
-                <input
-                  value={style.backBadge}
-                  onChange={(e) =>
-                    updatePanelStyle(panel.id, { backBadge: e.target.value }, false)
-                  }
-                  placeholder="e.g., 3"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 tabular-nums outline-none"
-                />
-              </div>
+            <div>
+              <span className={FIELD_LABEL_CLASS}>Unread Count Badge</span>
+              <input
+                value={style.backBadge}
+                onChange={(e) =>
+                  updatePanelStyle(panel.id, { backBadge: e.target.value }, false)
+                }
+                placeholder="e.g., 3"
+                className={`${PURPLE_INPUT_CLASS} tabular-nums`}
+              />
+              <p className={HELPER_TEXT_CLASS}>
+                Optional unread counter badge shown in chat headers.
+              </p>
             </div>
           </div>
         )}

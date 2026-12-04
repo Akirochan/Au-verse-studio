@@ -278,7 +278,7 @@ export function ChatRenderer({
     const bgClass = isDark ? 'bg-[#313338] text-[#DBDEE1]' : 'bg-white text-slate-900';
     return (
       <div className={`w-full ${bgClass} flex flex-col`}>
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div
           className={`px-4 py-3 border-b flex items-center justify-between gap-3 ${
             isDark ? 'border-white/[0.08] bg-[#2B2D31]' : 'border-slate-200/80 bg-slate-50/90'
@@ -629,7 +629,7 @@ export function ChatRenderer({
     >
       {/* Top Status + Header */}
       <div className={`border-b backdrop-blur-md ${headerBg}`}>
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
 
         {skin === 'imessage' || skin === 'imessage-glass' ? (
           <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">

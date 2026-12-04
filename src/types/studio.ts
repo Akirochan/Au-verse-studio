@@ -107,6 +107,14 @@ export interface NotificationBanner {
   iconUrl?: string;
 }
 
+export type StatusBarBatteryStyle = 'inside' | 'beside' | 'icon';
+export type StatusBarConnection = 'wifi' | 'mobile' | 'both' | 'airplane';
+export type StatusBarSimMode = 'single' | 'dual';
+export type StatusBarNetworkLabel = '5G' | '4.5G' | '4G' | 'LTE' | '3G';
+export type StatusBarPhoneTop = 'none' | 'notch' | 'punch-hole' | 'pill';
+export type PostPrivacyAudience = 'public' | 'private';
+export type XPostType = 'normal' | 'repost' | 'quote';
+
 export interface PanelStyleSettings {
   designVariant: ChatDesignVariant;
   textSize: TextSizeOption;
@@ -119,6 +127,19 @@ export interface PanelStyleSettings {
   showBottomPanel: boolean;
   userBlocked: boolean;
   statusBarTime: string;
+  statusBarBatteryPercent?: number;
+  statusBarBatteryStyle?: StatusBarBatteryStyle;
+  statusBarCharging?: boolean;
+  statusBarConnection?: StatusBarConnection;
+  statusBarWifiStrength?: 1 | 2 | 3;
+  statusBarSimMode?: StatusBarSimMode;
+  statusBarSim1Network?: StatusBarNetworkLabel;
+  statusBarSim2Network?: StatusBarNetworkLabel;
+  statusBarSim1Signal?: 0 | 1 | 2 | 3 | 4;
+  statusBarSim2Signal?: 0 | 1 | 2 | 3 | 4;
+  statusBarVolte?: boolean;
+  statusBarDnd?: boolean;
+  statusBarPhoneTop?: StatusBarPhoneTop;
   backBadge: string;
   typingCharacterId: string;
   unsentDraft: string;
@@ -156,6 +177,17 @@ export interface PanelPayload {
   postMediaUrl: string;
   postIsLiked: boolean;
   postIsBookmarked: boolean;
+  postIsReposted?: boolean;
+  postPrivacy?: PostPrivacyAudience;
+  xPostType?: XPostType;
+  xRepostedByCharacterId?: string;
+  xQuoteUnavailable?: boolean;
+  xQuoteOriginalCharacterId?: string;
+  xQuoteOriginalText?: string;
+  xQuoteOriginalImageUrl?: string;
+  xQuoteOriginalTime?: string;
+  xQuoteOriginalVerified?: boolean;
+  xQuoteOriginalPrivate?: boolean;
   postReplies: PostReply[];
 
   // Profile payload

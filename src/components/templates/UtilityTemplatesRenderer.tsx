@@ -69,7 +69,7 @@ export function UtilityTemplatesRenderer({
     if (skin === 'discord-call') {
       return (
         <div className="w-full bg-[#1E1F22] text-white flex flex-col justify-between select-none">
-          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark />}
+          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark style={style} />}
           <div className="p-4">
             <div className="flex items-center justify-between mb-3.5 text-[13px] text-slate-300">
               <span className="font-semibold flex items-center gap-1.5 min-w-0">
@@ -152,7 +152,7 @@ export function UtilityTemplatesRenderer({
           />
         )}
         <div className="relative z-10">
-          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark />}
+          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark style={style} />}
           {isVideoCall && !isGroupCall && (
             <div className="mt-2 mr-4 ml-auto w-20 h-28 rounded-2xl overflow-hidden border border-white/25 bg-zinc-900 shadow-xl flex items-center justify-center">
               <AvatarCircle character={characters[0]} size={42} />
@@ -287,7 +287,7 @@ export function UtilityTemplatesRenderer({
 
     return (
       <div className={`w-full ${isDark ? 'bg-black text-white' : 'bg-white text-slate-900'}`}>
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
 
         {/* Platform Inbox Header */}
         {isIgInbox ? (
@@ -458,7 +458,7 @@ export function UtilityTemplatesRenderer({
     const featured = characters[0];
     return (
       <div className={`w-full ${isDark ? 'bg-black text-white' : 'bg-white text-slate-900'}`}>
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div className="p-4 space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-[15px] font-bold">
@@ -595,11 +595,17 @@ export function UtilityTemplatesRenderer({
             : 'linear-gradient(160deg, #0B132B 0%, #1C2541 55%, #0F172A 100%)',
         }}
       >
-        <div className="flex items-center justify-between text-[12px] opacity-90">
-          <span>{payload.carrierName || '5G'}</span>
-          <div className="w-20 h-5 rounded-full bg-black" />
-          <span className="tabular-nums">{payload.batteryPercent}%</span>
-        </div>
+        {style.showStatusBar ? (
+          <div className="-mx-5 -mt-5">
+            <IosStatusBar time={style.statusBarTime} isDark style={style} />
+          </div>
+        ) : (
+          <div className="flex items-center justify-between text-[12px] opacity-90">
+            <span>{payload.carrierName || '5G'}</span>
+            <div className="w-20 h-5 rounded-full bg-black" />
+            <span className="tabular-nums">{payload.batteryPercent}%</span>
+          </div>
+        )}
 
         <div className="text-center mt-4 mb-auto">
           <div className="text-[14px] font-medium text-sky-100/90">
@@ -669,7 +675,7 @@ export function UtilityTemplatesRenderer({
     if (skin === 'notepad') {
       return (
         <div className={`w-full ${isDark ? 'bg-[#1C1C1E] text-white' : 'bg-[#FFFDF9] text-slate-900'}`}>
-          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
           <div className="px-4 py-2.5 flex items-center justify-between text-[#F59E0B] text-[14px] font-medium">
             <span className="flex items-center gap-0.5">
               <ArrowLeft className="w-4 h-4" strokeWidth={1.85} /> Notes
@@ -847,7 +853,7 @@ export function UtilityTemplatesRenderer({
         <div
           className={`w-full ${isDark ? 'bg-[#1F1F23] text-white' : 'bg-white text-slate-900'}`}
         >
-          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark />}
+          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark style={style} />}
           <div className="px-4 py-3 bg-[#464775] text-white flex items-center justify-between">
             <div className="flex items-center gap-2.5 min-w-0">
               <ArrowLeft className="w-4 h-4 shrink-0" strokeWidth={1.85} />
@@ -997,7 +1003,7 @@ export function UtilityTemplatesRenderer({
 
     return (
       <div className={`w-full ${isDark ? 'bg-[#121212] text-[#E8EAED]' : 'bg-white text-[#202124]'}`}>
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         {/* Gmail Top Bar */}
         <div className="px-4 py-2.5 flex items-center justify-between border-b border-current/[0.08]">
           <ArrowLeft className="w-5 h-5 opacity-75" strokeWidth={1.85} />

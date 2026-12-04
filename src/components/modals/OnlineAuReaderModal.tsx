@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -51,6 +51,7 @@ import {
   togglePublishedAuFavorite,
   togglePublishedAuRepost,
 } from '../../lib/moderationSync';
+import { recordStoryAnalyticsEvent } from '../../lib/writerStatsSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import { isStaffRole, PublicProfileRecord } from '../../types/moderation';
 import { PanelRenderer } from '../templates/PanelRenderer';
@@ -133,6 +134,9 @@ export function OnlineAuReaderModal({
   const [postingComment, setPostingComment] = useState(false);
   const [deletingAu, setDeletingAu] = useState(false);
 
+  const readTrackedRef = useRef<string>('');
+  const completedTrackedRef = useRef<string>('');
+
   const loadInteractions = useCallback(async () => {
     if (!au) return;
     try {
@@ -173,15 +177,53 @@ export function OnlineAuReaderModal({
   }, [au, authUser.uid]);
 
   useEffect(() => {
-    if (au) {
-      setSlideIdx(0);
-      setWarningAccepted(au.triggerWarnings.length === 0);
-      setReplyTo(null);
-      setEditingCommentId(null);
-      loadInteractions();
-      // Bump view counter
-      bumpAuCounter(au.id, 'viewsCount', (au.viewsCount || 0) + 1);
+    if (!au) return;
+    setSlideIdx(0);
+    setWarningAccepted(au.triggerWarnings.length === 0);
+    setReplyTo(null);
+    setEditingCommentId(null);
+    readTrackedRef.current = '';
+    completedTrackedRef.current = '';
+    loadInteractions();
+    // Bump AU & writer view counter
+    bumpAuCounter(au.id, 'viewsCount', (au.viewsCount || 0) + 1);
+    if (!au.isDraft) {
+      recordStoryAnalyticsEvent({
+        authorId: au.authorId,
+        auId: au.id,
+        auTitle: au.title,
+        event: 'view',
+      }).catch(() => undefined);
     }
+
+    const openedAt = Date.now();
+    const readTimer = window.setTimeout(() => {
+      if (!au.isDraft && readTrackedRef.current !== au.id) {
+        readTrackedRef.current = au.id;
+        recordStoryAnalyticsEvent({
+          authorId: au.authorId,
+          auId: au.id,
+          auTitle: au.title,
+          event: 'read_progress',
+          readMinutesDelta: Math.max(1, Math.min(10, au.readingTimeMinutes || 1)),
+        }).catch(() => undefined);
+      }
+    }, 8000);
+
+    return () => {
+      window.clearTimeout(readTimer);
+      const elapsedSec = (Date.now() - openedAt) / 1000;
+      if (!au.isDraft && elapsedSec >= 4 && readTrackedRef.current !== au.id) {
+        readTrackedRef.current = au.id;
+        recordStoryAnalyticsEvent({
+          authorId: au.authorId,
+          auId: au.id,
+          auTitle: au.title,
+          event: 'read_progress',
+          readMinutesDelta: Math.max(1, Math.round(elapsedSec / 60)),
+        }).catch(() => undefined);
+      }
+    };
   }, [au, loadInteractions]);
 
   const sortedTopComments = useMemo(() => {
@@ -219,6 +261,15 @@ export function OnlineAuReaderModal({
   const sortedPanels = [...au.panels].sort((a, b) => a.order - b.order);
   const safeSlideIdx = Math.min(slideIdx, Math.max(0, sortedPanels.length - 1));
   const canModerate = au.authorId === authUser.uid || isAdmin || isStaffRole(userRole);
+  const commentPrivacy = authorProfile?.privacy?.whoCanComment || 'everyone';
+  const canCommentByPrivacy =
+    canModerate ||
+    commentPrivacy === 'everyone' ||
+    (commentPrivacy === 'followers' && followingAuthor);
+  const commentPrivacyMessage =
+    commentPrivacy === 'nobody'
+      ? 'This creator has disabled comments on their AUs.'
+      : 'Only approved followers of this creator can comment.';
 
   const handleToggleLike = async () => {
     if (au.interactionsDisabled) {
@@ -229,6 +280,14 @@ export function OnlineAuReaderModal({
     const nowLiked = await togglePublishedAuLike(au.id, authUser.uid, likedByMe, nextCount);
     setLikedByMe(nowLiked);
     setLikesCount(nextCount);
+    if (nowLiked) {
+      recordStoryAnalyticsEvent({
+        authorId: au.authorId,
+        auId: au.id,
+        auTitle: au.title,
+        event: 'like',
+      }).catch(() => undefined);
+    }
     if (nowLiked && au.authorId !== authUser.uid) {
       createUserNotification({
         userId: au.authorId,
@@ -250,6 +309,14 @@ export function OnlineAuReaderModal({
     const nowFav = await togglePublishedAuFavorite(au.id, authUser.uid, favoritedByMe, nextCount);
     setFavoritedByMe(nowFav);
     setFavoritesCount(nextCount);
+    if (nowFav) {
+      recordStoryAnalyticsEvent({
+        authorId: au.authorId,
+        auId: au.id,
+        auTitle: au.title,
+        event: 'favorite',
+      }).catch(() => undefined);
+    }
     if (nowFav && au.authorId !== authUser.uid) {
       createUserNotification({
         userId: au.authorId,
@@ -270,6 +337,14 @@ export function OnlineAuReaderModal({
     const nowRep = await togglePublishedAuRepost(au.id, authUser.uid, repostedByMe, nextCount);
     setRepostedByMe(nowRep);
     setRepostsCount(nextCount);
+    if (nowRep) {
+      recordStoryAnalyticsEvent({
+        authorId: au.authorId,
+        auId: au.id,
+        auTitle: au.title,
+        event: 'repost',
+      }).catch(() => undefined);
+    }
     pushToast({ type: 'info', title: nowRep ? 'Reposted AU' : 'Removed repost' });
     if (nowRep && au.authorId !== authUser.uid) {
       createUserNotification({
@@ -352,6 +427,14 @@ export function OnlineAuReaderModal({
         });
         setFollowingAuthor(nowFollowing);
         setRequestedAuthor(false);
+        if (nowFollowing) {
+          recordStoryAnalyticsEvent({
+            authorId: au.authorId,
+            auId: au.id,
+            auTitle: au.title,
+            event: 'follow',
+          }).catch(() => undefined);
+        }
         onFollowChanged?.();
         pushToast({
           type: 'info',
@@ -370,6 +453,12 @@ export function OnlineAuReaderModal({
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
       await bumpAuCounter(au.id, 'sharesCount', (au.sharesCount || 0) + 1);
+      recordStoryAnalyticsEvent({
+        authorId: au.authorId,
+        auId: au.id,
+        auTitle: au.title,
+        event: 'share',
+      }).catch(() => undefined);
       pushToast({ type: 'success', title: 'Shareable AU link copied' });
     } catch {
       pushToast({ type: 'info', title: 'Share link ready', message: shareUrl });
@@ -378,6 +467,10 @@ export function OnlineAuReaderModal({
 
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCommentByPrivacy) {
+      pushToast({ type: 'warning', title: commentPrivacyMessage });
+      return;
+    }
     if (!commentText.trim() || au.commentsLocked || au.interactionsDisabled) return;
     setPostingComment(true);
     try {
@@ -391,6 +484,12 @@ export function OnlineAuReaderModal({
         text: commentText.trim(),
       });
       await bumpAuCounter(au.id, 'commentsCount', comments.length + 1);
+      recordStoryAnalyticsEvent({
+        authorId: au.authorId,
+        auId: au.id,
+        auTitle: au.title,
+        event: 'comment',
+      }).catch(() => undefined);
       if (replyTo && replyTo.authorId !== authUser.uid) {
         createUserNotification({
           userId: replyTo.authorId,
@@ -652,7 +751,7 @@ export function OnlineAuReaderModal({
               />
               <span className="font-mono-nums">{likeState.count}</span>
             </button>
-            {!isReply && !au.commentsLocked && (
+            {!isReply && !au.commentsLocked && canCommentByPrivacy && (
               <button
                 type="button"
                 onClick={() => setReplyTo(c)}
@@ -887,7 +986,23 @@ export function OnlineAuReaderModal({
         onClick={(e) => e.stopPropagation()}
         className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden"
       >
-        <div className="flex-1 overflow-y-auto p-4 sm:p-8 flex flex-col items-center">
+        <div
+          onScroll={(e) => {
+            if (au.isDraft || completedTrackedRef.current === au.id) return;
+            const el = e.currentTarget;
+            const ratio = (el.scrollTop + el.clientHeight) / Math.max(1, el.scrollHeight);
+            if (ratio >= 0.82) {
+              completedTrackedRef.current = au.id;
+              recordStoryAnalyticsEvent({
+                authorId: au.authorId,
+                auId: au.id,
+                auTitle: au.title,
+                event: 'complete',
+              }).catch(() => undefined);
+            }
+          }}
+          className="flex-1 overflow-y-auto p-4 sm:p-8 flex flex-col items-center"
+        >
           {/* Optional Banner Hero */}
           {(au.bannerImageUrl || au.coverImageUrl) && (
             <div className="max-w-2xl w-full mb-6 rounded-2xl overflow-hidden border border-white/10 relative">
@@ -957,9 +1072,23 @@ export function OnlineAuReaderModal({
               <button
                 type="button"
                 disabled={safeSlideIdx >= sortedPanels.length - 1}
-                onClick={() =>
-                  setSlideIdx((i) => Math.min(sortedPanels.length - 1, i + 1))
-                }
+                onClick={() => {
+                  const next = Math.min(sortedPanels.length - 1, safeSlideIdx + 1);
+                  setSlideIdx(next);
+                  if (
+                    !au.isDraft &&
+                    next >= sortedPanels.length - 1 &&
+                    completedTrackedRef.current !== au.id
+                  ) {
+                    completedTrackedRef.current = au.id;
+                    recordStoryAnalyticsEvent({
+                      authorId: au.authorId,
+                      auId: au.id,
+                      auTitle: au.title,
+                      event: 'complete',
+                    }).catch(() => undefined);
+                  }
+                }}
                 className="p-2.5 sm:p-3 rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-30 shrink-0"
               >
                 <ChevronRight className="w-5 h-5" />
@@ -1016,12 +1145,17 @@ export function OnlineAuReaderModal({
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {au.commentsLocked && (
+            {au.commentsLocked ? (
               <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/30 text-[11px] text-amber-200 flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 shrink-0" />
                 Comments are locked by moderation.
               </div>
-            )}
+            ) : !canCommentByPrivacy ? (
+              <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-400/30 text-[11px] text-sky-200 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                {commentPrivacyMessage}
+              </div>
+            ) : null}
             {sortedTopComments.length === 0 ? (
               <div className="text-xs text-slate-500 py-6 text-center">
                 No comments yet. Leave the first reaction!
@@ -1032,7 +1166,7 @@ export function OnlineAuReaderModal({
           </div>
 
           {/* Comment Composer + Emoji Bar + Reply Indicator */}
-          {!au.commentsLocked && !au.interactionsDisabled && (
+          {!au.commentsLocked && !au.interactionsDisabled && canCommentByPrivacy && (
             <form onSubmit={handlePostComment} className="p-3 border-t border-white/10 space-y-2">
               {replyTo && (
                 <div className="flex items-center justify-between text-[11px] text-sky-300 bg-sky-500/10 px-2.5 py-1 rounded-lg">

@@ -13,7 +13,6 @@ import {
   Lock,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   Unlock,
   Upload,
@@ -37,10 +36,8 @@ const PLATFORM_HANDLE_FIELDS: { key: PlatformHandleKey; label: string; placehold
 
 export function LeftDock({
   project,
-  aiSlot,
 }: {
   project: Project;
-  aiSlot: React.ReactNode;
 }) {
   const {
     leftTab,
@@ -141,7 +138,6 @@ export function LeftDock({
     { id: 'cast', label: 'Cast', icon: <Users className="w-4 h-4" /> },
     { id: 'templates', label: 'Templates', icon: <LayoutTemplate className="w-4 h-4" /> },
     { id: 'assets', label: 'Assets', icon: <ImagePlus className="w-4 h-4" /> },
-    { id: 'ai', label: 'AI', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'versions', label: 'History', icon: <History className="w-4 h-4" /> },
   ];
 
@@ -175,7 +171,7 @@ export function LeftDock({
         </div>
 
         {/* Tab Strip */}
-        <div className="grid grid-cols-6 border-b border-slate-200 dark:border-white/10 p-1.5 gap-1">
+        <div className="grid grid-cols-5 border-b border-slate-200 dark:border-white/10 p-1.5 gap-1">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -812,9 +808,6 @@ export function LeftDock({
             </div>
           </>
         )}
-
-        {/* AI STORY STUDIO TAB */}
-        {leftTab === 'ai' && aiSlot}
 
         {/* VERSION HISTORY TAB */}
         {leftTab === 'versions' && (

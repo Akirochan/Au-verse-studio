@@ -57,7 +57,7 @@ export function ProfileRenderer({
           isDark ? 'bg-black text-white' : 'bg-white text-slate-900'
         }`}
       >
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div className="px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-bold text-[17px] min-w-0">
             <span className="truncate">{getCharacterHandle(char, skin)}</span>
@@ -191,7 +191,7 @@ export function ProfileRenderer({
           isDark ? 'bg-[#18191A] text-[#E4E6EB]' : 'bg-white text-[#050505]'
         }`}
       >
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div
           className="h-32 w-full relative"
           style={{
@@ -273,7 +273,7 @@ export function ProfileRenderer({
           isDark ? 'bg-[#000000] text-white' : 'bg-white text-slate-900'
         }`}
       >
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div className="px-4 py-3 flex items-center justify-between border-b border-current/[0.06]">
           <ArrowLeft className="w-5 h-5" strokeWidth={1.85} />
           <span className="font-bold text-[15.5px] truncate">
@@ -374,7 +374,7 @@ export function ProfileRenderer({
           isDark ? 'bg-[#101010] text-white' : 'bg-white text-slate-900'
         }`}
       >
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div className="px-4 py-3 flex items-center justify-between">
           <ArrowLeft className="w-5 h-5" strokeWidth={1.85} />
           <MoreHorizontal className="w-5 h-5" strokeWidth={1.85} />
@@ -441,7 +441,7 @@ export function ProfileRenderer({
           isDark ? 'bg-[#121212] text-white' : 'bg-white text-slate-900'
         }`}
       >
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div className="px-4 py-3 flex items-center justify-between">
           <ArrowLeft className="w-5 h-5" strokeWidth={1.85} />
           <MoreHorizontal className="w-5 h-5" strokeWidth={1.85} />
@@ -495,7 +495,7 @@ export function ProfileRenderer({
         isDark ? 'bg-black text-[#E7E9EA]' : 'bg-white text-[#0F1419]'
       }`}
     >
-      {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+      {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
       <div
         className="h-28 w-full relative"
         style={{
@@ -615,7 +615,7 @@ export function StoryAndLiveRenderer({
           isDark ? 'bg-zinc-950 text-white' : 'bg-white text-slate-900'
         }`}
       >
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         {/* Story preview strip header */}
         <div className="px-4 pt-3 pb-2.5 flex items-center justify-between border-b border-current/10">
           <div className="flex items-center gap-2 font-semibold text-[15px]">
@@ -706,7 +706,7 @@ export function StoryAndLiveRenderer({
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/45 pointer-events-none" />
 
         <div className="relative z-10 space-y-2">
-          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark />}
+          {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark style={style} />}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 bg-black/45 backdrop-blur-md rounded-full pl-1 pr-2.5 py-1 min-w-0">
               <div
@@ -1000,7 +1000,7 @@ export function StoryAndLiveRenderer({
   if (skin === 'bereal') {
     return (
       <div className="w-full bg-black text-white flex flex-col justify-between p-3.5 select-none">
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark style={style} />}
         <div className="py-2 flex items-center justify-between">
           <ArrowLeft className="w-5 h-5 opacity-80" strokeWidth={1.85} />
           <div className="text-center">
@@ -1075,7 +1075,7 @@ export function StoryAndLiveRenderer({
 
       {/* Top Story Progress & Author */}
       <div className="relative z-10 space-y-2.5">
-        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark />}
+        {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark style={style} />}
         <div className="flex gap-1">
           <div className="h-[2.5px] flex-1 rounded-full bg-white" />
           <div className="h-[2.5px] flex-1 rounded-full bg-white/35" />

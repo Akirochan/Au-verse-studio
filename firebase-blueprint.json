@@ -36,6 +36,8 @@
         "privacy": { "type": "object" },
         "privacySettings": { "type": "object" },
         "notificationPrefs": { "type": "object" },
+        "profileEffect": { "type": "object" },
+        "statsPrivacy": { "type": "object" },
         "role": {
           "type": "string",
           "enum": ["owner", "super_admin", "admin", "moderator", "content_moderator", "community_manager", "verified_creator", "creator", "reader", "user"]
@@ -141,6 +143,8 @@
         "privacy": { "type": "object" },
         "privacySettings": { "type": "object" },
         "notificationPrefs": { "type": "object" },
+        "profileEffect": { "type": "object" },
+        "statsPrivacy": { "type": "object" },
         "followersCount": { "type": "number" },
         "followingCount": { "type": "number" },
         "online": { "type": "boolean" },
@@ -650,6 +654,52 @@
         "updatedBy": { "type": "string", "maxLength": 100 }
       },
       "required": ["id", "maintenanceMode", "updatedAt"]
+    },
+    "WriterStats": {
+      "title": "WriterStats",
+      "description": "Pre-aggregated writer analytics and privacy preferences stored under /writer_stats/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["public", "followers", "private"] },
+        "sectionPrivacy": { "type": "object" },
+        "views": { "type": "number" },
+        "reads": { "type": "number" },
+        "completedReads": { "type": "number" },
+        "readTimeTotalMinutes": { "type": "number" },
+        "likes": { "type": "number" },
+        "favorites": { "type": "number" },
+        "reposts": { "type": "number" },
+        "comments": { "type": "number" },
+        "shares": { "type": "number" },
+        "returningReaders": { "type": "number" },
+        "totalUniqueReaders": { "type": "number" },
+        "followers7d": { "type": "number" },
+        "followers30d": { "type": "number" },
+        "viewsThisWeek": { "type": "number" },
+        "readsThisMonth": { "type": "number" },
+        "countryBuckets": { "type": "object" },
+        "deviceBuckets": { "type": "object" },
+        "hourlyBuckets": { "type": "object" },
+        "weekdayBuckets": { "type": "object" },
+        "monthlyViews": { "type": "object" },
+        "monthlyReads": { "type": "object" },
+        "monthlyEngagement": { "type": "object" },
+        "auReads": { "type": "object" },
+        "auShares": { "type": "object" },
+        "auCompletions": { "type": "object" },
+        "popularAuId": { "type": "string", "maxLength": 128 },
+        "popularAuTitle": { "type": "string", "maxLength": 140 },
+        "mostSharedAuId": { "type": "string", "maxLength": 128 },
+        "mostSharedAuTitle": { "type": "string", "maxLength": 140 },
+        "publishedAusCount": { "type": "number" },
+        "totalChaptersCount": { "type": "number" },
+        "eventParticipation": { "type": "number" },
+        "featuredAuthor": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "visibility", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -776,6 +826,10 @@
     "/site_settings/{docId}": {
       "schema": { "$ref": "#/entities/WebsiteSettings" },
       "description": "Global platform configuration, legal policies, and role permissions."
+    },
+    "/writer_stats/{userId}": {
+      "schema": { "$ref": "#/entities/WriterStats" },
+      "description": "Pre-aggregated writer statistics and privacy controls per creator."
     }
   }
 }

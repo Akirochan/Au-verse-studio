@@ -180,7 +180,7 @@ export function AdminOverviewTab({
     {
       label: 'Live Traffic',
       value: ctx.serverMetrics?.totalRequests ?? 0,
-      sub: `${ctx.serverMetrics?.aiRequests ?? 0} AI calls · ${ctx.serverMetrics?.blockedRequests ?? 0} rate-limited`,
+      sub: `${ctx.serverMetrics?.apiRequests ?? 0} API calls · ${ctx.serverMetrics?.blockedRequests ?? 0} rate-limited`,
       Icon: TrendingUp,
     },
     {

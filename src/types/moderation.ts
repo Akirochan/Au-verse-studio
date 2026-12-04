@@ -171,6 +171,183 @@ export const WRITING_STATUS_OPTIONS: WritingStatus[] = [
 
 export type ThemePreference = 'dark' | 'light' | 'system';
 
+export type ProfileEffectType =
+  | 'none'
+  | 'snow'
+  | 'sakura'
+  | 'stars'
+  | 'hearts'
+  | 'leaves'
+  | 'rain'
+  | 'bubbles'
+  | 'fireflies'
+  | 'shooting_stars'
+  | 'confetti'
+  | 'aurora'
+  | 'butterflies'
+  | 'lanterns';
+
+export type ProfileEffectIntensity = 'low' | 'medium' | 'high';
+export type ProfileEffectSize = 'small' | 'medium' | 'large' | 'huge';
+export type ProfileEffectScope = 'profile_only' | 'site_wide';
+
+export interface ProfileEffectSettings {
+  enabled: boolean;
+  effect: ProfileEffectType;
+  intensity: ProfileEffectIntensity;
+  size: ProfileEffectSize;
+  speed: number; // 0.4 to 2.0 multiplier
+  opacity: number; // 0.15 to 1.0
+  scope: ProfileEffectScope;
+  respectReducedMotion: boolean;
+  confettiOnAchievement: boolean;
+}
+
+export const DEFAULT_PROFILE_EFFECT: ProfileEffectSettings = {
+  enabled: false,
+  effect: 'sakura',
+  intensity: 'medium',
+  size: 'medium',
+  speed: 1,
+  opacity: 0.78,
+  scope: 'profile_only',
+  respectReducedMotion: true,
+  confettiOnAchievement: true,
+};
+
+export const PROFILE_EFFECT_OPTIONS: {
+  id: ProfileEffectType;
+  label: string;
+  emoji: string;
+  description: string;
+  isNew?: boolean;
+}[] = [
+  { id: 'snow', label: 'Falling Snow', emoji: '❄️', description: 'Detailed six-arm snowflakes spinning in layered wind' },
+  { id: 'sakura', label: 'Sakura Petals', emoji: '🌸', description: 'Shaded cherry blossom petals flipping and tumbling' },
+  { id: 'stars', label: 'Sparkling Stars', emoji: '✨', description: 'Glowing multi-point stars twinkling with halo light' },
+  { id: 'hearts', label: 'Floating Hearts', emoji: '❤️', description: 'Glowing hearts pulsing and swaying as they rise' },
+  { id: 'leaves', label: 'Falling Leaves', emoji: '🍂', description: 'Maple, oak & birch leaves in warm autumn shades' },
+  { id: 'rain', label: 'Rain', emoji: '🌧️', description: 'Luminous diagonal rain streaks with surface splashes' },
+  { id: 'bubbles', label: 'Floating Bubbles', emoji: '🫧', description: 'Glossy wobbling bubbles that shimmer and pop' },
+  { id: 'fireflies', label: 'Fireflies', emoji: '🌙', description: 'Soft bioluminescent glow orbs wandering in curves' },
+  { id: 'shooting_stars', label: 'Shooting Stars', emoji: '☄️', description: 'Twinkling night sky with long glowing meteor trails' },
+  { id: 'confetti', label: 'Confetti', emoji: '🎊', description: 'Mixed shapes and ribbons fluttering in celebration' },
+  { id: 'aurora', label: 'Aurora', emoji: '🌌', description: 'Sweeping northern lights curtains with shimmering rays', isNew: true },
+  { id: 'butterflies', label: 'Butterflies', emoji: '🦋', description: 'Iridescent articulated butterflies gliding across air', isNew: true },
+  { id: 'lanterns', label: 'Floating Lanterns', emoji: '🏮', description: 'Warm glowing sky lanterns drifting upward gently', isNew: true },
+];
+
+export type WriterStatsPrivacyLevel = 'public' | 'followers' | 'private';
+
+export interface StatsPrivacySettings {
+  overall: WriterStatsPrivacyLevel;
+  general: WriterStatsPrivacyLevel;
+  readingAnalytics: WriterStatsPrivacyLevel;
+  audience: WriterStatsPrivacyLevel;
+  growth: WriterStatsPrivacyLevel;
+  achievements: WriterStatsPrivacyLevel;
+}
+
+export const DEFAULT_STATS_PRIVACY: StatsPrivacySettings = {
+  overall: 'public',
+  general: 'public',
+  readingAnalytics: 'public',
+  audience: 'public',
+  growth: 'public',
+  achievements: 'public',
+};
+
+export interface WriterStatsRecord {
+  userId: string;
+  visibility: WriterStatsPrivacyLevel;
+  sectionPrivacy: StatsPrivacySettings;
+  // Cumulative interaction counters updated live
+  views: number;
+  reads: number;
+  completedReads: number;
+  readTimeTotalMinutes: number;
+  likes: number;
+  favorites: number;
+  reposts: number;
+  comments: number;
+  shares: number;
+  returningReaders: number;
+  totalUniqueReaders: number;
+  // Growth window metrics
+  followers7d: number;
+  followers30d: number;
+  viewsThisWeek: number;
+  readsThisMonth: number;
+  // Bounded bucket maps (month key, country name, mobile/desktop, hour 00-23, Mon-Sun)
+  countryBuckets: Record<string, number>;
+  deviceBuckets: Record<string, number>;
+  hourlyBuckets: Record<string, number>;
+  weekdayBuckets: Record<string, number>;
+  monthlyViews: Record<string, number>;
+  monthlyReads: Record<string, number>;
+  monthlyEngagement: Record<string, number>;
+  // Chapter / AU highlights
+  auReads: Record<string, number>;
+  auShares: Record<string, number>;
+  auCompletions: Record<string, number>;
+  popularAuId?: string;
+  popularAuTitle?: string;
+  mostSharedAuId?: string;
+  mostSharedAuTitle?: string;
+  // Author & achievement metadata
+  publishedAusCount: number;
+  totalChaptersCount: number;
+  eventParticipation: number;
+  featuredAuthor: boolean;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface ComputedWriterStatistics {
+  // General
+  totalViews: number;
+  totalReads: number;
+  totalLikes: number;
+  totalFavorites: number;
+  totalReposts: number;
+  totalComments: number;
+  followers: number;
+  following: number;
+  totalPublishedAUs: number;
+  totalChapters: number;
+  draftCount: number; // Strictly owner-only
+  // Reading Analytics
+  avgReadTimeMinutes: number;
+  completionRate: number; // 0-100
+  avgLikesPerChapter: number;
+  avgCommentsPerChapter: number;
+  mostPopularChapter: { id?: string; title: string; views: number; likes: number };
+  mostSharedChapter: { id?: string; title: string; shares: number };
+  readerReturnRate: number; // 0-100
+  // Audience
+  topCountries: { country: string; count: number; pct: number }[];
+  devices: { mobile: number; desktop: number; mobilePct: number; desktopPct: number };
+  peakReadingHours: { hour: number; label: string; count: number }[];
+  peakHourSummary: string;
+  weekdayActivity: { day: string; count: number }[];
+  mostActiveDay: string;
+  // Growth
+  newFollowers7d: number;
+  newFollowers30d: number;
+  viewsThisWeek: number;
+  readsThisMonth: number;
+  engagementRate: number; // 0-100+
+  monthlySeries: { month: string; label: string; views: number; reads: number; engagement: number }[];
+  // Achievements
+  verifiedStatus: boolean;
+  achievementBadges: { id: string; label: string; detail: string; earned: boolean; progressPct: number }[];
+  eventParticipation: number;
+  communityRank: number;
+  communityTotalCreators: number;
+  communityPercentile: number;
+  featuredAuthorStatus: boolean;
+}
+
 export interface UserPrivacySettings {
   profileVisibility: 'public' | 'private';
   whoCanFollow: 'everyone' | 'verified_only' | 'nobody';
@@ -249,6 +426,8 @@ export interface PublicProfileRecord extends StaffProfileFields {
   pinnedAuId?: string;
   favoriteGenres?: string[];
   privacy: UserPrivacySettings;
+  profileEffect?: ProfileEffectSettings;
+  statsPrivacy?: StatsPrivacySettings;
   followersCount: number;
   followingCount: number;
   online?: boolean;
@@ -278,6 +457,8 @@ export interface AdminUserRecord extends StaffProfileFields {
   themePreference?: ThemePreference;
   favoriteGenres?: string[];
   privacy?: UserPrivacySettings;
+  profileEffect?: ProfileEffectSettings;
+  statsPrivacy?: StatsPrivacySettings;
   role: UserRole;
   verifiedCreator: boolean;
   status: AccountStatus;

@@ -34,7 +34,7 @@ interface StudioState {
   uiTheme: 'dark' | 'light';
   viewMode: 'dashboard' | 'editor' | 'admin';
   editorLayout: 'canvas' | 'storyboard';
-  leftTab: 'panels' | 'cast' | 'templates' | 'assets' | 'ai' | 'versions';
+  leftTab: 'panels' | 'cast' | 'templates' | 'assets' | 'versions';
   rightTab: 'content' | 'style' | 'layout';
 
   projects: Project[];
@@ -338,7 +338,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           editorLayout: parsed.editorLayout === 'storyboard' ? 'storyboard' : 'canvas',
           leftTab:
             parsed.leftTab &&
-            ['panels', 'cast', 'templates', 'assets', 'ai', 'versions'].includes(parsed.leftTab)
+            ['panels', 'cast', 'templates', 'assets', 'versions'].includes(parsed.leftTab)
               ? parsed.leftTab
               : 'panels',
           rightTab:

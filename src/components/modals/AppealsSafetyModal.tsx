@@ -37,7 +37,8 @@ export function AppealsSafetyModal({
   userStatus?: AccountStatus;
   onOpenTransparency: () => void;
 }) {
-  const { isAppealsModalOpen, setAppealsModalOpen, pushToast } = useStudioStore();
+  const { isAppealsModalOpen, isTransparencyModalOpen, setAppealsModalOpen, pushToast } =
+    useStudioStore();
   const [tab, setTab] = useState<SafetyTab>('standing');
   const [warnings, setWarnings] = useState<UserWarningRecord[]>([]);
   const [bans, setBans] = useState<UserBanRecord[]>([]);
@@ -76,6 +77,17 @@ export function AppealsSafetyModal({
       loadSafety();
     }
   }, [isAppealsModalOpen, loadSafety]);
+
+  useEffect(() => {
+    if (!isAppealsModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isTransparencyModalOpen) {
+        setAppealsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAppealsModalOpen, isTransparencyModalOpen, setAppealsModalOpen]);
 
   if (!isAppealsModalOpen) return null;
 
@@ -130,7 +142,7 @@ export function AppealsSafetyModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[65] bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
       onClick={() => setAppealsModalOpen(false)}
     >
       <div

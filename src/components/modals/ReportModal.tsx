@@ -27,6 +27,15 @@ export function ReportModal({
     }
   }, [reportModalTarget]);
 
+  useEffect(() => {
+    if (!reportModalTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setReportModalTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [reportModalTarget, setReportModalTarget]);
+
   if (!reportModalTarget) return null;
 
   const selectedMeta =
@@ -79,7 +88,7 @@ export function ReportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[65] bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
       onClick={() => setReportModalTarget(null)}
     >
       <div

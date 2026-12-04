@@ -27,10 +27,16 @@ import {
   AuditLogRecord,
   BanType,
   DEFAULT_PRIVACY_SETTINGS,
+  DEFAULT_PROFILE_EFFECT,
   DEFAULT_ROLE_PERMISSIONS,
+  DEFAULT_STATS_PRIVACY,
   ModerationContentStatus,
   ModerationReportRecord,
   PermissionKey,
+  PROFILE_EFFECT_OPTIONS,
+  ProfileEffectSettings,
+  ProfileEffectSize,
+  ProfileEffectType,
   PublicProfileRecord,
   ReportCategory,
   ReportInternalNote,
@@ -38,6 +44,7 @@ import {
   ReportStatus,
   RolePermissionsMatrix,
   SocialLinks,
+  StatsPrivacySettings,
   ThemePreference,
   UserBanRecord,
   UserNotificationRecord,
@@ -50,6 +57,7 @@ import {
   WebsiteSettingsRecord,
   WRITING_STATUS_OPTIONS,
   WritingStatus,
+  WriterStatsPrivacyLevel,
 } from '../types/moderation';
 
 export const DEFAULT_WEBSITE_SETTINGS: WebsiteSettingsRecord = {
@@ -232,6 +240,14 @@ function mapPublicProfile(id: string, data: Record<string, unknown>): PublicProf
       ...DEFAULT_PRIVACY_SETTINGS,
       ...rawPrivacy,
     },
+    profileEffect:
+      data.profileEffect && typeof data.profileEffect === 'object'
+        ? sanitizeProfileEffectPayload(data.profileEffect as Partial<ProfileEffectSettings>)
+        : { ...DEFAULT_PROFILE_EFFECT },
+    statsPrivacy:
+      data.statsPrivacy && typeof data.statsPrivacy === 'object'
+        ? sanitizeStatsPrivacyPayload(data.statsPrivacy as Partial<StatsPrivacySettings>)
+        : { ...DEFAULT_STATS_PRIVACY },
     followersCount: Number(data.followersCount || 0),
     followingCount: Number(data.followingCount || 0),
     online: Boolean(data.online),
@@ -282,6 +298,8 @@ export interface ProfileUpdatePatch {
   pinnedAuId: string;
   favoriteGenres: string[];
   privacy: UserPrivacySettings;
+  profileEffect: ProfileEffectSettings;
+  statsPrivacy: StatsPrivacySettings;
   twoFactorEnabled: boolean;
   // Admin-only Staff Settings fields
   staffStatus: string;
@@ -295,6 +313,76 @@ export interface ProfileUpdatePatch {
   staffDescription: string;
   staffRoleTitle: string;
   staffSignature: string;
+}
+
+const VALID_EFFECT_IDS = new Set<ProfileEffectType>([
+  'none',
+  ...PROFILE_EFFECT_OPTIONS.map((o) => o.id),
+]);
+
+export function sanitizeProfileEffectPayload(
+  input?: Partial<ProfileEffectSettings> | null
+): ProfileEffectSettings {
+  const src = input || {};
+  const effect: ProfileEffectType =
+    typeof src.effect === 'string' && VALID_EFFECT_IDS.has(src.effect as ProfileEffectType)
+      ? (src.effect as ProfileEffectType)
+      : DEFAULT_PROFILE_EFFECT.effect;
+  const intensity =
+    src.intensity === 'low' || src.intensity === 'medium' || src.intensity === 'high'
+      ? src.intensity
+      : DEFAULT_PROFILE_EFFECT.intensity;
+  const size: ProfileEffectSize =
+    src.size === 'small' || src.size === 'medium' || src.size === 'large' || src.size === 'huge'
+      ? src.size
+      : DEFAULT_PROFILE_EFFECT.size;
+  const speed =
+    typeof src.speed === 'number' && Number.isFinite(src.speed)
+      ? Math.max(0.4, Math.min(2.0, Number(src.speed.toFixed(2))))
+      : DEFAULT_PROFILE_EFFECT.speed;
+  const opacity =
+    typeof src.opacity === 'number' && Number.isFinite(src.opacity)
+      ? Math.max(0.15, Math.min(1.0, Number(src.opacity.toFixed(2))))
+      : DEFAULT_PROFILE_EFFECT.opacity;
+  const scope =
+    src.scope === 'site_wide' || src.scope === 'profile_only'
+      ? src.scope
+      : DEFAULT_PROFILE_EFFECT.scope;
+  return {
+    enabled: Boolean(src.enabled),
+    effect,
+    intensity,
+    size,
+    speed,
+    opacity,
+    scope,
+    respectReducedMotion:
+      typeof src.respectReducedMotion === 'boolean'
+        ? src.respectReducedMotion
+        : DEFAULT_PROFILE_EFFECT.respectReducedMotion,
+    confettiOnAchievement:
+      typeof src.confettiOnAchievement === 'boolean'
+        ? src.confettiOnAchievement
+        : DEFAULT_PROFILE_EFFECT.confettiOnAchievement,
+  };
+}
+
+function normalizeVisibilityLevel(val: unknown): WriterStatsPrivacyLevel {
+  return val === 'followers' || val === 'private' ? val : 'public';
+}
+
+export function sanitizeStatsPrivacyPayload(
+  input?: Partial<StatsPrivacySettings> | null
+): StatsPrivacySettings {
+  const src = input || {};
+  return {
+    overall: normalizeVisibilityLevel(src.overall),
+    general: normalizeVisibilityLevel(src.general ?? src.overall),
+    readingAnalytics: normalizeVisibilityLevel(src.readingAnalytics ?? src.overall),
+    audience: normalizeVisibilityLevel(src.audience ?? src.overall),
+    growth: normalizeVisibilityLevel(src.growth ?? src.overall),
+    achievements: normalizeVisibilityLevel(src.achievements ?? src.overall),
+  };
 }
 
 const ALLOWED_SOCIAL_KEYS: (keyof SocialLinks)[] = [
@@ -455,6 +543,16 @@ export async function updateMyProfile(
     pubPayload.privacy = cleanedPrivacy;
     userPayload.privacy = cleanedPrivacy;
     pubPayload.online = cleanedPrivacy.showOnlineStatus !== false;
+  }
+  if (patch.profileEffect !== undefined) {
+    const cleanedEffect = sanitizeProfileEffectPayload(patch.profileEffect);
+    pubPayload.profileEffect = cleanedEffect;
+    userPayload.profileEffect = cleanedEffect;
+  }
+  if (patch.statsPrivacy !== undefined) {
+    const cleanedStatsPrivacy = sanitizeStatsPrivacyPayload(patch.statsPrivacy);
+    pubPayload.statsPrivacy = cleanedStatsPrivacy;
+    userPayload.statsPrivacy = cleanedStatsPrivacy;
   }
   if (patch.twoFactorEnabled !== undefined) {
     userPayload.twoFactorEnabled = Boolean(patch.twoFactorEnabled);
@@ -1882,6 +1980,41 @@ export async function submitVerificationRequest(input: {
     return reqId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listMyVerificationRequests(
+  userId: string
+): Promise<VerificationRequestRecord[]> {
+  const clean = cleanId(userId);
+  const path = 'verification_requests';
+  try {
+    const q = query(collection(db, path), where('userId', '==', clean));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          userId: String(data.userId || ''),
+          userName: String(data.userName || 'Creator'),
+          username: String(data.username || 'creator'),
+          portfolioUrl:
+            typeof data.portfolioUrl === 'string' ? data.portfolioUrl : undefined,
+          reason: String(data.reason || ''),
+          status:
+            data.status === 'approved' || data.status === 'rejected'
+              ? data.status
+              : 'pending',
+          reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+          reviewNote: typeof data.reviewNote === 'string' ? data.reviewNote : undefined,
+          createdAt: toIso(data.createdAt),
+          updatedAt: toIso(data.updatedAt),
+        } as VerificationRequestRecord;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 

@@ -1,12 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Save, ShieldCheck, X } from 'lucide-react';
+import { BarChart3, Lock, Save, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { getFriendlyProfileErrorMessage, updateMyProfile } from '../../lib/moderationSync';
+import { saveWriterStatsPrivacy } from '../../lib/writerStatsSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
   DEFAULT_PRIVACY_SETTINGS,
+  DEFAULT_PROFILE_EFFECT,
+  DEFAULT_STATS_PRIVACY,
+  ProfileEffectSettings,
   PublicProfileRecord,
+  StatsPrivacySettings,
   UserPrivacySettings,
+  WriterStatsPrivacyLevel,
 } from '../../types/moderation';
+import { ProfileEffectControls } from '../ProfileEffectControls';
 
 export function PrivacySettingsModal({
   authUserUid,
@@ -21,6 +28,8 @@ export function PrivacySettingsModal({
 }) {
   const { isPrivacyModalOpen, setPrivacyModalOpen, pushToast } = useStudioStore();
   const [privacy, setPrivacy] = useState<UserPrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
+  const [profileEffect, setProfileEffect] = useState<ProfileEffectSettings>(DEFAULT_PROFILE_EFFECT);
+  const [statsPrivacy, setStatsPrivacy] = useState<StatsPrivacySettings>(DEFAULT_STATS_PRIVACY);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -30,9 +39,26 @@ export function PrivacySettingsModal({
         ...DEFAULT_PRIVACY_SETTINGS,
         ...(myProfile?.privacy || {}),
       });
+      setProfileEffect({
+        ...DEFAULT_PROFILE_EFFECT,
+        ...(myProfile?.profileEffect || {}),
+      });
+      setStatsPrivacy({
+        ...DEFAULT_STATS_PRIVACY,
+        ...(myProfile?.statsPrivacy || {}),
+      });
       setTwoFactorEnabled(Boolean(twoFactorEnabledInitial));
     }
   }, [isPrivacyModalOpen, myProfile, twoFactorEnabledInitial]);
+
+  useEffect(() => {
+    if (!isPrivacyModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPrivacyModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPrivacyModalOpen, setPrivacyModalOpen]);
 
   if (!isPrivacyModalOpen) return null;
 
@@ -40,17 +66,22 @@ export function PrivacySettingsModal({
     e.preventDefault();
     setSaving(true);
     try {
-      const updated = await updateMyProfile(authUserUid, {
-        privacy,
-        twoFactorEnabled,
-      });
+      const [updated] = await Promise.all([
+        updateMyProfile(authUserUid, {
+          privacy,
+          profileEffect,
+          statsPrivacy,
+          twoFactorEnabled,
+        }),
+        saveWriterStatsPrivacy(authUserUid, statsPrivacy).catch(() => statsPrivacy),
+      ]);
       onSaved(updated);
       setPrivacyModalOpen(false);
-      pushToast({ type: 'success', title: 'Privacy & notification settings saved' });
+      pushToast({ type: 'success', title: 'Preferences & profile settings saved' });
     } catch (err) {
       pushToast({
         type: 'error',
-        title: 'Failed to save privacy settings',
+        title: 'Failed to save settings',
         message: getFriendlyProfileErrorMessage(err),
       });
     } finally {
@@ -60,29 +91,93 @@ export function PrivacySettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[65] bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
       onClick={() => setPrivacyModalOpen(false)}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-w-xl w-full max-h-[90vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
+        className="max-w-2xl w-full max-h-[90vh] rounded-[24px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-sky-400" />
-            <h2 className="text-sm font-bold font-display">Privacy, Security & Notification Preferences</h2>
+            <h2 className="text-sm font-bold font-display">
+              Settings · Privacy, Effects & Writer Stats
+            </h2>
           </div>
           <button
             onClick={() => setPrivacyModalOpen(false)}
             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            aria-label="Close Privacy Settings"
+            aria-label="Close Settings"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-6 text-xs">
+          {/* Animated Profiles Settings Section */}
           <div className="space-y-3">
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-sky-400" />
+              Animated Profile Effects
+            </div>
+            <ProfileEffectControls
+              value={profileEffect}
+              onChange={setProfileEffect}
+              accentColor={myProfile?.accentColor}
+              compactPreview
+            />
+          </div>
+
+          {/* Writer Statistics Privacy Section */}
+          <div className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <BarChart3 className="w-4 h-4 text-sky-400" />
+              Public Writer Statistics Privacy
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  Overall Statistics Access
+                </label>
+                <select
+                  value={statsPrivacy.overall}
+                  onChange={(e) =>
+                    setStatsPrivacy((s) => ({
+                      ...s,
+                      overall: e.target.value as WriterStatsPrivacyLevel,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
+                >
+                  <option value="public">Public (Everyone)</option>
+                  <option value="followers">Followers Only</option>
+                  <option value="private">Private (Only Me)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  Audience Breakdown Privacy
+                </label>
+                <select
+                  value={statsPrivacy.audience}
+                  onChange={(e) =>
+                    setStatsPrivacy((s) => ({
+                      ...s,
+                      audience: e.target.value as WriterStatsPrivacyLevel,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
+                >
+                  <option value="public">Public (Everyone)</option>
+                  <option value="followers">Followers Only</option>
+                  <option value="private">Private (Only Me)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
             <div className="font-bold text-slate-900 dark:text-white">Account Privacy</div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -194,15 +289,20 @@ export function PrivacySettingsModal({
               <ShieldCheck className="w-4 h-4 text-sky-400" />
               Account Security
             </div>
-            <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
-              <span>Enable secondary session verification gate (recommended for Staff)</span>
+            <div className="flex items-center justify-between gap-3 py-1">
+              <div>
+                <div>Staff Console verification prompt</div>
+                <div className="text-[10px] text-slate-400">
+                  Requires passphrase confirmation before opening Admin Console · Authenticator / SMS 2FA: Coming soon
+                </div>
+              </div>
               <input
                 type="checkbox"
                 checked={twoFactorEnabled}
                 onChange={(e) => setTwoFactorEnabled(e.target.checked)}
-                className="rounded accent-sky-500"
+                className="rounded accent-sky-500 shrink-0 cursor-pointer"
               />
-            </label>
+            </div>
           </div>
 
           <div className="pt-3 border-t border-slate-200 dark:border-white/10 space-y-2">
@@ -232,6 +332,20 @@ export function PrivacySettingsModal({
                   />
                 </label>
               ))}
+              <div className="flex items-center justify-between gap-2 py-1 opacity-65 cursor-not-allowed">
+                <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                  Email Digest Alerts
+                  <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-white/10 text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">
+                    Coming soon
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  disabled
+                  checked={false}
+                  className="rounded accent-sky-500 cursor-not-allowed"
+                />
+              </div>
             </div>
           </div>
 

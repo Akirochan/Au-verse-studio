@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Award,
   BadgeCheck,
+  BarChart3,
   Bell,
   Bookmark,
   BookOpen,
@@ -20,6 +21,7 @@ import {
   Globe,
   Heart,
   ImagePlus,
+  Link2,
   Lock,
   Move,
   Palette,
@@ -51,6 +53,7 @@ import {
   listFollowers,
   listFollowing,
   listFollowRequests,
+  listMyVerificationRequests,
   normalizeUsernameHandle,
   removeFollowRequest,
   requestFollow,
@@ -59,24 +62,36 @@ import {
   updateMyProfile,
   acceptFollowRequest,
 } from '../../lib/moderationSync';
+import {
+  recordStoryAnalyticsEvent,
+  saveWriterStatsPrivacy,
+} from '../../lib/writerStatsSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
   DEFAULT_PRIVACY_SETTINGS,
+  DEFAULT_PROFILE_EFFECT,
+  DEFAULT_STATS_PRIVACY,
   isFullAdminRole,
   isStaffRole,
+  ProfileEffectSettings,
   PublicProfileRecord,
   sanitizeSafeHttpUrl,
   SocialLinks,
+  StatsPrivacySettings,
   ThemePreference,
   UserPrivacySettings,
+  VerificationRequestRecord,
   WRITING_STATUS_OPTIONS,
   WritingStatus,
 } from '../../types/moderation';
 import { RoleTag } from '../RoleTag';
+import { ProfileEffectsOverlay } from '../ProfileEffectsOverlay';
+import { ProfileEffectControls } from '../ProfileEffectControls';
+import { WriterStatisticsTab } from '../WriterStatisticsTab';
 import { ImageCropperModal } from './ImageCropperModal';
 
-type ProfileTab = 'aus' | 'reading' | 'followers' | 'following';
-type EditorSection = 'identity' | 'social' | 'privacy' | 'staff';
+type ProfileTab = 'aus' | 'stats' | 'reading' | 'followers' | 'following';
+type EditorSection = 'identity' | 'social' | 'effects' | 'privacy' | 'staff';
 
 const PRESET_GENRES = [
   'Angst',
@@ -122,6 +137,8 @@ interface DraftProfileForm {
   favoriteGenres: string[];
   socialLinks: SocialLinks;
   privacy: UserPrivacySettings;
+  profileEffect: ProfileEffectSettings;
+  statsPrivacy: StatsPrivacySettings;
   twoFactorEnabled: boolean;
   // Admin-only Staff Settings
   staffStatus: string;
@@ -215,6 +232,10 @@ export function ProfileModal({
 }) {
   const {
     isProfileModalOpen,
+    isPrivacyModalOpen,
+    isAppealsModalOpen,
+    isTransparencyModalOpen,
+    reportModalTarget,
     viewingProfileUid,
     setProfileModalOpen,
     setViewingProfileUid,
@@ -285,6 +306,14 @@ export function ProfileModal({
         ...DEFAULT_PRIVACY_SETTINGS,
         ...(src?.privacy || {}),
       },
+      profileEffect: {
+        ...DEFAULT_PROFILE_EFFECT,
+        ...(src?.profileEffect || {}),
+      },
+      statsPrivacy: {
+        ...DEFAULT_STATS_PRIVACY,
+        ...(src?.statsPrivacy || {}),
+      },
       twoFactorEnabled: Boolean(twoFactorEnabledInitial),
       staffStatus: src?.staffStatus || '',
       customAdminBanner: src?.customAdminBanner || '',
@@ -317,6 +346,7 @@ export function ProfileModal({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [saveSuccessVisible, setSaveSuccessVisible] = useState(false);
+  const [effectBurstTick, setEffectBurstTick] = useState(0);
 
   // Image cropper state
   const [cropperState, setCropperState] = useState<{
@@ -340,6 +370,21 @@ export function ProfileModal({
   const [verifyPortfolio, setVerifyPortfolio] = useState('');
   const [verifyReason, setVerifyReason] = useState('');
   const [submittingVerify, setSubmittingVerify] = useState(false);
+  const [myVerifyRequests, setMyVerifyRequests] = useState<VerificationRequestRecord[]>([]);
+
+  const applyThemePreference = useCallback(
+    (pref: ThemePreference) => {
+      if (pref === 'system') {
+        const prefersDark =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches;
+        setUiTheme(prefersDark ? 'dark' : 'light');
+      } else {
+        setUiTheme(pref);
+      }
+    },
+    [setUiTheme]
+  );
 
   const loadSocialData = useCallback(async () => {
     if (!isProfileModalOpen || !targetUid) return;
@@ -350,6 +395,7 @@ export function ProfileModal({
     setBookmarks([]);
     if (requestedUid !== authUser.uid) {
       setFollowRequests([]);
+      setMyVerifyRequests([]);
     }
 
     try {
@@ -380,17 +426,19 @@ export function ProfileModal({
         setBookmarks(bkmks);
       } else {
         setFollowState({ uid: requestedUid, isFollowing: false, isRequested: false });
-        const [flwrs, flwing, bkmks, reqs] = await Promise.all([
+        const [flwrs, flwing, bkmks, reqs, verReqs] = await Promise.all([
           listFollowers(requestedUid).catch(() => [] as FollowEdgeRecord[]),
           listFollowing(requestedUid).catch(() => [] as FollowEdgeRecord[]),
           listBookmarks(requestedUid).catch(() => [] as BookmarkRecord[]),
           listFollowRequests(requestedUid).catch(() => [] as FollowEdgeRecord[]),
+          listMyVerificationRequests(requestedUid).catch(() => [] as VerificationRequestRecord[]),
         ]);
         if (activeTargetRef.current !== requestedUid) return;
         setFollowers(flwrs);
         setFollowing(flwing);
         setBookmarks(bkmks);
         setFollowRequests(reqs);
+        setMyVerifyRequests(verReqs);
       }
     } finally {
       if (activeTargetRef.current === requestedUid) {
@@ -399,16 +447,58 @@ export function ProfileModal({
     }
   }, [authUser.uid, isProfileModalOpen, targetUid]);
 
+  const handleCloseModal = useCallback(() => {
+    if (editing && isOwnProfile) {
+      applyThemePreference(initialForm.themePreference);
+    }
+    setEditing(false);
+    setPreviewChanges(false);
+    setSaveError('');
+    setProfileModalOpen(false);
+  }, [applyThemePreference, editing, initialForm.themePreference, isOwnProfile, setProfileModalOpen]);
+
   useEffect(() => {
     if (!isProfileModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setProfileModalOpen(false);
+      if (
+        e.key === 'Escape' &&
+        !isPrivacyModalOpen &&
+        !isAppealsModalOpen &&
+        !isTransparencyModalOpen &&
+        !reportModalTarget &&
+        !cropperState.open
+      ) {
+        handleCloseModal();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isProfileModalOpen, setProfileModalOpen]);
+  }, [
+    cropperState.open,
+    handleCloseModal,
+    isAppealsModalOpen,
+    isPrivacyModalOpen,
+    isProfileModalOpen,
+    isTransparencyModalOpen,
+    reportModalTarget,
+  ]);
+
+  useEffect(() => {
+    if (!isProfileModalOpen || !editing || !isOwnProfile) return;
+    if (previewChanges) {
+      applyThemePreference(form.themePreference);
+    } else {
+      applyThemePreference(initialForm.themePreference);
+    }
+  }, [
+    applyThemePreference,
+    editing,
+    form.themePreference,
+    initialForm.themePreference,
+    isOwnProfile,
+    isProfileModalOpen,
+    previewChanges,
+  ]);
 
   useEffect(() => {
     if (isProfileModalOpen) {
@@ -498,12 +588,13 @@ export function ProfileModal({
     };
   }, [userAus]);
 
-  // Display record uses unsaved draft when in Live Preview Mode
+  // Display record uses unsaved draft in Live Preview Mode or when tuning Profile Effects
   const displayedProfile = useMemo<PublicProfileRecord | null>(() => {
     if (!profile && !isOwnProfile) return null;
-    if (editing && previewChanges && isOwnProfile) {
-      return {
-        ...(profile || {
+    if (editing && isOwnProfile && (previewChanges || editorSection === 'effects')) {
+      const baseRecord =
+        profile ||
+        ({
           uid: authUser.uid,
           role: userRole,
           verifiedCreator: false,
@@ -511,7 +602,18 @@ export function ProfileModal({
           followingCount: following.length,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
-        }),
+        } as PublicProfileRecord);
+
+      if (!previewChanges && editorSection === 'effects') {
+        return {
+          ...baseRecord,
+          accentColor: form.accentColor,
+          profileEffect: form.profileEffect,
+        } as PublicProfileRecord;
+      }
+
+      return {
+        ...baseRecord,
         displayName: form.displayName.trim() || 'AU Creator',
         username: normalizeUsernameHandle(form.username) || 'au_creator',
         photoURL: form.photoURL || undefined,
@@ -528,6 +630,8 @@ export function ProfileModal({
         favoriteGenres: form.favoriteGenres,
         socialLinks: form.socialLinks,
         privacy: form.privacy,
+        profileEffect: form.profileEffect,
+        statsPrivacy: form.statsPrivacy,
         ...(isFullAdmin
           ? {
               staffStatus: form.staffStatus || undefined,
@@ -551,6 +655,7 @@ export function ProfileModal({
     isOwnProfile,
     editing,
     previewChanges,
+    editorSection,
     authUser.uid,
     userRole,
     followers.length,
@@ -638,25 +743,28 @@ export function ProfileModal({
       return { ...prev, bannerUrl: dataUrl, bannerPosition: '50% 50%' };
     });
     setCropperState({ open: false, src: '', mode: 'avatar', target: 'avatar' });
-  };
-
-  const applyThemePreference = (pref: ThemePreference) => {
-    if (pref === 'system') {
-      const prefersDark =
-        typeof window !== 'undefined' &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches;
-      setUiTheme(prefersDark ? 'dark' : 'light');
-    } else {
-      setUiTheme(pref);
-    }
+    pushToast({
+      type: 'success',
+      title: 'Image cropped',
+      message: 'Click Save Changes when ready to publish.',
+    });
   };
 
   const handleSaveProfile = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setSaveError('');
 
+    if (!form.displayName.trim()) {
+      const msg = 'Display name cannot be empty.';
+      setSaveError(msg);
+      pushToast({ type: 'error', title: 'Display name required', message: msg });
+      return;
+    }
+
     if (usernameStatus.state === 'unavailable') {
-      setSaveError(usernameStatus.message || 'Please choose an available username.');
+      const msg = usernameStatus.message || 'Please choose an available username.';
+      setSaveError(msg);
+      pushToast({ type: 'error', title: 'Username unavailable', message: msg });
       return;
     }
 
@@ -681,6 +789,8 @@ export function ProfileModal({
           favoriteGenres: form.favoriteGenres,
           socialLinks: form.socialLinks,
           privacy: form.privacy,
+          profileEffect: form.profileEffect,
+          statsPrivacy: form.statsPrivacy,
           twoFactorEnabled: form.twoFactorEnabled,
           ...(isFullAdmin
             ? {
@@ -701,11 +811,15 @@ export function ProfileModal({
         { isAdmin: isFullAdmin, isOwner: isOwnerUser }
       );
 
+      saveWriterStatsPrivacy(authUser.uid, form.statsPrivacy).catch(() => undefined);
       applyThemePreference(form.themePreference);
       setInitialForm(form);
       setEditing(false);
       setPreviewChanges(false);
       setSaveSuccessVisible(true);
+      if (form.profileEffect.confettiOnAchievement && earnedAchievements.length > 0) {
+        setEffectBurstTick((t) => t + 1);
+      }
       window.setTimeout(() => setSaveSuccessVisible(false), 3200);
       onProfileSaved(updated);
       pushToast({
@@ -728,27 +842,37 @@ export function ProfileModal({
 
   const handleResetUnsaved = () => {
     setForm(initialForm);
+    applyThemePreference(initialForm.themePreference);
     setSaveError('');
     setPreviewChanges(false);
+    pushToast({ type: 'info', title: 'Unsaved changes reset' });
   };
 
   const handleCancelEdit = () => {
     setForm(initialForm);
+    applyThemePreference(initialForm.themePreference);
     setSaveError('');
     setPreviewChanges(false);
     setEditing(false);
+    pushToast({
+      type: 'info',
+      title: 'Edits canceled',
+      message: 'Previous profile and effect settings were restored.',
+    });
   };
 
   const handleAddGenre = (genre: string) => {
     const clean = genre.trim().slice(0, 40);
     if (!clean) return;
-    setForm((prev) => {
-      if (prev.favoriteGenres.some((g) => g.toLowerCase() === clean.toLowerCase())) {
-        return prev;
-      }
-      if (prev.favoriteGenres.length >= 12) return prev;
-      return { ...prev, favoriteGenres: [...prev.favoriteGenres, clean] };
-    });
+    if (form.favoriteGenres.some((g) => g.toLowerCase() === clean.toLowerCase())) {
+      pushToast({ type: 'info', title: `${clean} is already in your genres` });
+      return;
+    }
+    if (form.favoriteGenres.length >= 12) {
+      pushToast({ type: 'warning', title: 'Maximum 12 genres allowed' });
+      return;
+    }
+    setForm((prev) => ({ ...prev, favoriteGenres: [...prev.favoriteGenres, clean] }));
     setCustomGenreInput('');
   };
 
@@ -834,6 +958,12 @@ export function ProfileModal({
           currentlyFollowing: false,
         });
         setFollowState({ uid: targetUid, isFollowing: next, isRequested: false });
+        if (next) {
+          recordStoryAnalyticsEvent({
+            authorId: targetUid,
+            event: 'follow',
+          }).catch(() => undefined);
+        }
         onFollowChanged?.();
         await loadSocialData();
         onProfileSaved();
@@ -860,6 +990,10 @@ export function ProfileModal({
         targetPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
         requester: req,
       });
+      recordStoryAnalyticsEvent({
+        authorId: authUser.uid,
+        event: 'follow',
+      }).catch(() => undefined);
       setFollowRequests((prev) => prev.filter((r) => r.uid !== req.uid));
       await loadSocialData();
       onFollowChanged?.();
@@ -913,8 +1047,22 @@ export function ProfileModal({
     }
   };
 
+  const latestPendingVerify = myVerifyRequests.find((r) => r.status === 'pending') || null;
+  const latestRejectedVerify =
+    !latestPendingVerify && myVerifyRequests[0]?.status === 'rejected'
+      ? myVerifyRequests[0]
+      : null;
+
   const handleSubmitVerification = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (latestPendingVerify) {
+      pushToast({
+        type: 'info',
+        title: 'Verification request already pending',
+        message: 'Staff will review your existing submission shortly.',
+      });
+      return;
+    }
     if (!verifyReason.trim()) {
       pushToast({ type: 'error', title: 'Please explain why you are requesting verification' });
       return;
@@ -931,6 +1079,8 @@ export function ProfileModal({
       setShowVerifyForm(false);
       setVerifyPortfolio('');
       setVerifyReason('');
+      const refreshed = await listMyVerificationRequests(authUser.uid).catch(() => []);
+      setMyVerifyRequests(refreshed);
       pushToast({
         type: 'success',
         title: 'Verification request submitted',
@@ -946,6 +1096,24 @@ export function ProfileModal({
       setSubmittingVerify(false);
     }
   };
+
+  const handleCopyProfileLink = async () => {
+    const url = `${window.location.origin}${window.location.pathname}?profile=${encodeURIComponent(targetUid)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      pushToast({ type: 'success', title: 'Profile link copied' });
+    } catch {
+      pushToast({ type: 'info', title: 'Profile link ready', message: url });
+    }
+  };
+
+  const hideActivityStats =
+    !isOwnProfile && !isStaffRole(userRole) && displayedProfile?.privacy?.showActivity === false;
+
+  const isSiteWideOverlay = Boolean(
+    displayedProfile?.profileEffect?.enabled &&
+      displayedProfile.profileEffect.scope === 'site_wide'
+  );
 
   const activeBannerUrl =
     isStaffRole(displayedProfile?.role) && displayedProfile?.customAdminBanner
@@ -975,14 +1143,21 @@ export function ProfileModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
-      onClick={() => setProfileModalOpen(false)}
+      onClick={handleCloseModal}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="max-w-4xl w-full max-h-[92vh] rounded-[26px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
+        className="relative max-w-4xl w-full max-h-[92vh] rounded-[26px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
       >
+        <ProfileEffectsOverlay
+          settings={displayedProfile?.profileEffect}
+          accentColor={activeAccent}
+          variant={isSiteWideOverlay ? 'fullscreen' : 'scoped'}
+          burstTrigger={effectBurstTick}
+          className={isSiteWideOverlay ? 'z-[55]' : 'z-[15]'}
+        />
         {/* Single Scrollable Container (Banner + Profile Content so -mt-11 avatar is never clipped) */}
-        <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto">
           {/* Banner Header */}
           <div
             className="relative h-36 sm:h-44 bg-gradient-to-br from-sky-600 via-indigo-700 to-slate-900 transition-all"
@@ -1014,7 +1189,7 @@ export function ProfileModal({
               </div>
               <button
                 type="button"
-                onClick={() => setProfileModalOpen(false)}
+                onClick={handleCloseModal}
                 className="p-1.5 rounded-xl bg-black/45 text-white hover:bg-black/65 transition-colors"
                 aria-label="Close Profile"
               >
@@ -1149,15 +1324,35 @@ export function ProfileModal({
                         Safety & Appeals
                       </button>
                       {!displayedProfile?.verifiedCreator && !isStaffRole(userRole) && (
-                        <button
-                          type="button"
-                          onClick={() => setShowVerifyForm((v) => !v)}
-                          className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5"
-                        >
-                          <BadgeCheck className="w-3.5 h-3.5" />
-                          Request Verification
-                        </button>
+                        latestPendingVerify ? (
+                          <button
+                            type="button"
+                            onClick={() => setShowVerifyForm((v) => !v)}
+                            className="px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <BadgeCheck className="w-3.5 h-3.5" />
+                            Verification Pending
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShowVerifyForm((v) => !v)}
+                            className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <BadgeCheck className="w-3.5 h-3.5" />
+                            Request Verification
+                          </button>
+                        )
                       )}
+                      <button
+                        type="button"
+                        onClick={handleCopyProfileLink}
+                        className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400"
+                        title="Copy shareable profile link"
+                      >
+                        <Link2 className="w-3.5 h-3.5 text-slate-400" />
+                        Share
+                      </button>
                     </>
                   )}
                 </>
@@ -1197,6 +1392,15 @@ export function ProfileModal({
                         Follow
                       </>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyProfileLink}
+                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400"
+                    title="Copy profile link"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-slate-400" />
+                    Share
                   </button>
                   <button
                     type="button"
@@ -1250,44 +1454,70 @@ export function ProfileModal({
           </AnimatePresence>
 
           {showVerifyForm && isOwnProfile && !editing && (
-            <form
-              onSubmit={handleSubmitVerification}
-              className="mt-4 p-4 rounded-2xl bg-sky-500/10 border border-sky-500/25 space-y-3"
-            >
-              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <BadgeCheck className="w-4 h-4 text-sky-400" />
-                Request Verified Creator Badge
+            latestPendingVerify ? (
+              <div className="mt-4 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-xs">
+                <div className="font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <BadgeCheck className="w-4 h-4" />
+                    Verification Request Pending Review
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowVerifyForm(false)}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    Close
+                  </button>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300">
+                  Submitted on {new Date(latestPendingVerify.createdAt).toLocaleDateString()}. Community staff will review your request shortly.
+                </p>
               </div>
-              <input
-                value={verifyPortfolio}
-                onChange={(e) => setVerifyPortfolio(e.target.value)}
-                placeholder="Portfolio or social AU link (optional)"
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-              />
-              <textarea
-                rows={2}
-                value={verifyReason}
-                onChange={(e) => setVerifyReason(e.target.value)}
-                placeholder="Briefly describe your published AUs or creator presence..."
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-              />
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  disabled={submittingVerify}
-                  className="px-4 py-1.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-semibold disabled:opacity-50"
-                >
-                  {submittingVerify ? 'Submitting...' : 'Submit Request'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowVerifyForm(false)}
-                  className="px-3 py-1.5 rounded-xl text-xs text-slate-500"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
+            ) : (
+              <form
+                onSubmit={handleSubmitVerification}
+                className="mt-4 p-4 rounded-2xl bg-sky-500/10 border border-sky-500/25 space-y-3"
+              >
+                <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <BadgeCheck className="w-4 h-4 text-sky-400" />
+                  Request Verified Creator Badge
+                </div>
+                {latestRejectedVerify && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] text-rose-600 dark:text-rose-300">
+                    Previous request was declined{latestRejectedVerify.reviewNote ? `: ${latestRejectedVerify.reviewNote}` : '.'} You may submit an updated request below.
+                  </div>
+                )}
+                <input
+                  value={verifyPortfolio}
+                  onChange={(e) => setVerifyPortfolio(e.target.value)}
+                  placeholder="Portfolio or social AU link (optional)"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                />
+                <textarea
+                  rows={2}
+                  value={verifyReason}
+                  onChange={(e) => setVerifyReason(e.target.value)}
+                  placeholder="Briefly describe your published AUs or creator presence..."
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={submittingVerify}
+                    className="px-4 py-1.5 rounded-xl bg-sky-500 text-slate-950 text-xs font-semibold disabled:opacity-50"
+                  >
+                    {submittingVerify ? 'Submitting...' : 'Submit Request'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowVerifyForm(false)}
+                    className="px-3 py-1.5 rounded-xl text-xs text-slate-500"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )
           )}
 
           {/* LIVE PREVIEW BANNER */}
@@ -1326,6 +1556,7 @@ export function ProfileModal({
                   [
                     ['identity', 'Profile & Media', Edit3],
                     ['social', 'Socials, Genres & Theme', Palette],
+                    ['effects', 'Profile Effects', Sparkles],
                     ['privacy', 'Privacy & Notifications', Bell],
                     ...(isFullAdmin
                       ? ([['staff', 'Staff Settings', ShieldCheck]] as const)
@@ -1545,6 +1776,15 @@ export function ProfileModal({
                               }
                               className="flex-1 accent-sky-500 cursor-pointer"
                             />
+                            {form.bannerPosition !== '50% 50%' && (
+                              <button
+                                type="button"
+                                onClick={() => setForm((p) => ({ ...p, bannerPosition: '50% 50%' }))}
+                                className="px-2 py-0.5 rounded-md border border-slate-300 dark:border-white/15 text-[10px] text-sky-500 hover:border-sky-400 shrink-0"
+                              >
+                                Center
+                              </button>
+                            )}
                           </div>
                         </div>
                       ) : (
@@ -1841,6 +2081,17 @@ export function ProfileModal({
                 </div>
               )}
 
+              {/* SECTION 2B: ANIMATED PROFILE EFFECTS */}
+              {editorSection === 'effects' && (
+                <ProfileEffectControls
+                  value={form.profileEffect}
+                  onChange={(nextEffect) =>
+                    setForm((p) => ({ ...p, profileEffect: nextEffect }))
+                  }
+                  accentColor={form.accentColor}
+                />
+              )}
+
               {/* SECTION 3: PRIVACY & NOTIFICATIONS */}
               {editorSection === 'privacy' && (
                 <div className="space-y-4 text-xs">
@@ -1957,17 +2208,22 @@ export function ProfileModal({
                         />
                       </label>
                     ))}
-                    <label className="flex items-center justify-between py-1 cursor-pointer">
-                      <span>Secondary session verification gate</span>
+                    <div className="flex items-center justify-between py-1 gap-3">
+                      <div>
+                        <div>Staff Console verification prompt</div>
+                        <div className="text-[10px] text-slate-400">
+                          Requires passphrase confirmation before opening Admin Console · Authenticator / SMS 2FA: Coming soon
+                        </div>
+                      </div>
                       <input
                         type="checkbox"
                         checked={form.twoFactorEnabled}
                         onChange={(e) =>
                           setForm((p) => ({ ...p, twoFactorEnabled: e.target.checked }))
                         }
-                        className="rounded accent-sky-500"
+                        className="rounded accent-sky-500 shrink-0 cursor-pointer"
                       />
-                    </label>
+                    </div>
                   </div>
 
                   <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-white/10">
@@ -1985,7 +2241,6 @@ export function ProfileModal({
                           ['notifyFollows', 'New Followers'],
                           ['notifyFeatured', 'Featured AU Alerts'],
                           ['notifyAnnouncements', 'Platform Announcements'],
-                          ['emailNotifications', 'Email Digest Alerts'],
                         ] as [keyof UserPrivacySettings, string][]
                       ).map(([k, label]) => (
                         <label
@@ -2006,6 +2261,20 @@ export function ProfileModal({
                           />
                         </label>
                       ))}
+                      <div className="flex items-center justify-between gap-2 py-1 opacity-65 cursor-not-allowed">
+                        <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+                          Email Digest Alerts
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-white/10 text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">
+                            Coming soon
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          disabled
+                          checked={false}
+                          className="rounded accent-sky-500 cursor-not-allowed"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2409,7 +2678,7 @@ export function ProfileModal({
                 <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
                   <div className="text-[10px] text-slate-500 uppercase tracking-wider">Published · Views</div>
                   <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
-                    {userAus.length} AUs · {metrics.totalViews.toLocaleString()}
+                    {userAus.length} AUs · {hideActivityStats ? 'Hidden' : metrics.totalViews.toLocaleString()}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
@@ -2417,7 +2686,7 @@ export function ProfileModal({
                     <Heart className="w-3 h-3 text-rose-400" /> Likes · <Star className="w-3 h-3 text-amber-400" /> Favs
                   </div>
                   <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
-                    {metrics.totalLikes} · {metrics.totalFavorites}
+                    {hideActivityStats ? 'Hidden' : `${metrics.totalLikes} · ${metrics.totalFavorites}`}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
@@ -2524,6 +2793,7 @@ export function ProfileModal({
                 {(
                   [
                     ['aus', `Published AUs (${userAus.length})`],
+                    ['stats', 'Statistics'],
                     ['reading', `Reading Lists (${bookmarks.length})`],
                     ['followers', `Followers (${followers.length})`],
                     ['following', `Following (${following.length})`],
@@ -2533,16 +2803,45 @@ export function ProfileModal({
                     key={k}
                     type="button"
                     onClick={() => setTab(k)}
-                    className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap ${
+                    className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                       tab === k
                         ? 'border-sky-500 text-slate-900 dark:text-white'
                         : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
+                    {k === 'stats' && <BarChart3 className="w-3.5 h-3.5 text-sky-400" />}
                     {label}
                   </button>
                 ))}
               </div>
+
+              {tab === 'stats' && (
+                <WriterStatisticsTab
+                  authUserUid={authUser.uid}
+                  targetUid={targetUid}
+                  targetProfile={displayedProfile}
+                  allPublishedAus={publishedAus}
+                  allPublicProfiles={publicProfiles}
+                  followersCount={followers.length}
+                  followingCount={following.length}
+                  isOwnProfile={isOwnProfile}
+                  isStaff={isStaffRole(userRole)}
+                  isFollower={amIFollowing}
+                  onOpenAu={(au) => {
+                    setProfileModalOpen(false);
+                    onReadPublishedAu(au);
+                  }}
+                  onPrivacyUpdated={(updated) => {
+                    if (updated) {
+                      setForm((p) => ({
+                        ...p,
+                        statsPrivacy: updated.statsPrivacy || p.statsPrivacy,
+                      }));
+                    }
+                    onProfileSaved(updated);
+                  }}
+                />
+              )}
 
               {tab === 'aus' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2596,7 +2895,9 @@ export function ProfileModal({
                           </div>
                           <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono-nums">
                             <span>
-                              {au.viewsCount} views · {au.likesCount} likes · {au.favoritesCount} favs
+                              {hideActivityStats
+                                ? 'Activity hidden'
+                                : `${au.viewsCount} views · ${au.likesCount} likes · ${au.favoritesCount} favs`}
                             </span>
                             <button
                               type="button"
@@ -2649,7 +2950,7 @@ export function ProfileModal({
                                 by {bm.authorName || matched?.authorName || 'Creator'}
                               </div>
                             </div>
-                            {matched && (
+                            {matched ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2660,6 +2961,10 @@ export function ProfileModal({
                               >
                                 Read
                               </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 shrink-0">
+                                Unavailable
+                              </span>
                             )}
                           </div>
                         );

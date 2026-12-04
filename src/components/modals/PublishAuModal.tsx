@@ -12,9 +12,11 @@ import {
 import { useStudioStore } from '../../store/useStudioStore';
 import {
   estimatePanelsWordCount,
+  listPublishedAus,
   publishProjectOnline,
   UserRole,
 } from '../../lib/firestoreSync';
+import { syncAuthorBaselineToWriterStats } from '../../lib/writerStatsSync';
 import { readAndCompressImage } from '../../lib/imageUtils';
 import {
   AuStoryStatus,
@@ -195,6 +197,15 @@ export function PublishAuModal({
               : 'Published AU online',
         message: `Share link ID: ?au=${pubId}`,
       });
+      listPublishedAus({ uid: authUser.uid })
+        .then((all) =>
+          syncAuthorBaselineToWriterStats(
+            authUser.uid,
+            all.filter((a) => a.authorId === authUser.uid)
+          )
+        )
+        .catch(() => undefined);
+
       setPublishModalOpen(false);
       onPublished();
     } catch (err) {

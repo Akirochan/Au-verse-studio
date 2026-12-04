@@ -63,6 +63,7 @@ import { PrivacySettingsModal } from './components/modals/PrivacySettingsModal';
 import { ReportModal } from './components/modals/ReportModal';
 import { AppealsSafetyModal } from './components/modals/AppealsSafetyModal';
 import { TransparencyModal } from './components/modals/TransparencyModal';
+import { ProfileEffectsOverlay } from './components/ProfileEffectsOverlay';
 
 const SESSION_START_KEY = 'auverse_session_start_v1';
 
@@ -86,6 +87,7 @@ export default function App() {
     setAppealsModalOpen,
     setTransparencyModalOpen,
     setReportModalTarget,
+    isProfileModalOpen,
   } = useStudioStore();
 
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -391,7 +393,7 @@ export default function App() {
     return publishedAus.filter((au) => canViewAuthorWorks(au.authorId));
   }, [authUser, canViewAuthorWorks, followingLoaded, isStaff, profilesLoaded, publishedAus]);
 
-  // Handle ?au=<publishId> shareable URL deep links
+  // Handle ?au=<publishId> and ?profile=<uid> shareable URL deep links
   useEffect(() => {
     if (
       !authUser ||
@@ -405,6 +407,31 @@ export default function App() {
     setDeepLinkChecked(true);
     const params = new URLSearchParams(window.location.search);
     const auParam = params.get('au');
+    const profileParam = params.get('profile');
+
+    if (profileParam && !auParam) {
+      const existingProfile = publicProfiles[profileParam];
+      if (existingProfile || profileParam === authUser.uid) {
+        setViewingProfileUid(profileParam);
+        setProfileModalOpen(true);
+      } else {
+        getPublicProfile(profileParam)
+          .then((fetched) => {
+            if (!fetched) {
+              pushToast({ type: 'warning', title: 'Creator profile not found' });
+              return;
+            }
+            setPublicProfiles((prev) => ({ ...prev, [profileParam]: fetched }));
+            setViewingProfileUid(profileParam);
+            setProfileModalOpen(true);
+          })
+          .catch(() => {
+            pushToast({ type: 'warning', title: 'Creator profile unavailable' });
+          });
+      }
+      return;
+    }
+
     if (!auParam) return;
     getPublishedAuById(auParam)
       .then(async (found) => {
@@ -452,6 +479,8 @@ export default function App() {
     profilesLoaded,
     publicProfiles,
     pushToast,
+    setProfileModalOpen,
+    setViewingProfileUid,
   ]);
 
   // Close an open AU if access is revoked (e.g., unfollowing a private author),
@@ -958,6 +987,20 @@ export default function App() {
         !isMaintenanceBlocked &&
         !(viewMode === 'admin' && isStaff) && (
           <BottomNav unreadNotificationsCount={unreadNotificationsCount} />
+        )}
+
+      {authUser &&
+        authUser.emailVerified &&
+        !isRestrictedStanding &&
+        !isMaintenanceBlocked &&
+        !isProfileModalOpen &&
+        myProfile?.profileEffect?.enabled &&
+        myProfile.profileEffect.scope === 'site_wide' && (
+          <ProfileEffectsOverlay
+            settings={myProfile.profileEffect}
+            accentColor={myProfile.accentColor}
+            variant="fullscreen"
+          />
         )}
 
       <ToastStack />

@@ -120,6 +120,80 @@ export const TEMPLATE_CATALOG: TemplateDefinition[] = [
   { skin: 'google-search', category: 'browser-media', name: 'Google Search / Safari', subtitle: 'Browser address bar, query & search results', defaultWidth: 430, defaultAppearance: 'light', accent: '#4285F4' },
 ];
 
+export interface ResolvedStatusBarSettings {
+  time: string;
+  batteryPercent: number;
+  batteryStyle: NonNullable<PanelStyleSettings['statusBarBatteryStyle']>;
+  charging: boolean;
+  connection: NonNullable<PanelStyleSettings['statusBarConnection']>;
+  wifiStrength: 1 | 2 | 3;
+  simMode: NonNullable<PanelStyleSettings['statusBarSimMode']>;
+  sim1Network: NonNullable<PanelStyleSettings['statusBarSim1Network']>;
+  sim2Network: NonNullable<PanelStyleSettings['statusBarSim2Network']>;
+  sim1Signal: 0 | 1 | 2 | 3 | 4;
+  sim2Signal: 0 | 1 | 2 | 3 | 4;
+  volte: boolean;
+  dnd: boolean;
+  phoneTop: NonNullable<PanelStyleSettings['statusBarPhoneTop']>;
+}
+
+export function resolveStatusBarSettings(
+  style?: Partial<PanelStyleSettings>
+): ResolvedStatusBarSettings {
+  const rawPct = typeof style?.statusBarBatteryPercent === 'number' ? style.statusBarBatteryPercent : 86;
+  const batteryPercent = Number.isFinite(rawPct) ? Math.min(100, Math.max(0, Math.round(rawPct))) : 86;
+
+  const rawWifi = style?.statusBarWifiStrength;
+  const wifiStrength: 1 | 2 | 3 = rawWifi === 1 || rawWifi === 2 || rawWifi === 3 ? rawWifi : 3;
+
+  const clampSignal = (val: unknown, fallback: 0 | 1 | 2 | 3 | 4): 0 | 1 | 2 | 3 | 4 =>
+    val === 0 || val === 1 || val === 2 || val === 3 || val === 4 ? val : fallback;
+
+  const validNetworks = new Set(['5G', '4.5G', '4G', 'LTE', '3G']);
+  const sim1Network =
+    style?.statusBarSim1Network && validNetworks.has(style.statusBarSim1Network)
+      ? style.statusBarSim1Network
+      : '5G';
+  const sim2Network =
+    style?.statusBarSim2Network && validNetworks.has(style.statusBarSim2Network)
+      ? style.statusBarSim2Network
+      : '4G';
+
+  return {
+    time: style?.statusBarTime?.trim() ? style.statusBarTime : '8:46',
+    batteryPercent,
+    batteryStyle:
+      style?.statusBarBatteryStyle === 'inside' ||
+      style?.statusBarBatteryStyle === 'beside' ||
+      style?.statusBarBatteryStyle === 'icon'
+        ? style.statusBarBatteryStyle
+        : 'icon',
+    charging: Boolean(style?.statusBarCharging),
+    connection:
+      style?.statusBarConnection === 'wifi' ||
+      style?.statusBarConnection === 'mobile' ||
+      style?.statusBarConnection === 'both' ||
+      style?.statusBarConnection === 'airplane'
+        ? style.statusBarConnection
+        : 'both',
+    wifiStrength,
+    simMode: style?.statusBarSimMode === 'dual' ? 'dual' : 'single',
+    sim1Network,
+    sim2Network,
+    sim1Signal: clampSignal(style?.statusBarSim1Signal, 4),
+    sim2Signal: clampSignal(style?.statusBarSim2Signal, 3),
+    volte: Boolean(style?.statusBarVolte),
+    dnd: Boolean(style?.statusBarDnd),
+    phoneTop:
+      style?.statusBarPhoneTop === 'none' ||
+      style?.statusBarPhoneTop === 'notch' ||
+      style?.statusBarPhoneTop === 'punch-hole' ||
+      style?.statusBarPhoneTop === 'pill'
+        ? style.statusBarPhoneTop
+        : 'pill',
+  };
+}
+
 export function createDefaultStyle(): PanelStyleSettings {
   return {
     designVariant: 'classic',
@@ -132,7 +206,20 @@ export function createDefaultStyle(): PanelStyleSettings {
     showStatusBar: false,
     showBottomPanel: true,
     userBlocked: false,
-    statusBarTime: '12:22',
+    statusBarTime: '8:46',
+    statusBarBatteryPercent: 86,
+    statusBarBatteryStyle: 'icon',
+    statusBarCharging: false,
+    statusBarConnection: 'both',
+    statusBarWifiStrength: 3,
+    statusBarSimMode: 'single',
+    statusBarSim1Network: '5G',
+    statusBarSim2Network: '4G',
+    statusBarSim1Signal: 4,
+    statusBarSim2Signal: 3,
+    statusBarVolte: false,
+    statusBarDnd: false,
+    statusBarPhoneTop: 'pill',
     backBadge: '',
     typingCharacterId: '',
     unsentDraft: '',
@@ -199,6 +286,17 @@ export function createDefaultPayload(
     postMediaUrl: '',
     postIsLiked: true,
     postIsBookmarked: false,
+    postIsReposted: false,
+    postPrivacy: 'public',
+    xPostType: 'normal',
+    xRepostedByCharacterId: charBId,
+    xQuoteUnavailable: false,
+    xQuoteOriginalCharacterId: charBId,
+    xQuoteOriginalText: "i don't want to end this yet, im still not ready.",
+    xQuoteOriginalImageUrl: '',
+    xQuoteOriginalTime: '2h',
+    xQuoteOriginalVerified: false,
+    xQuoteOriginalPrivate: false,
     postReplies: [
       {
         id: 'r1',

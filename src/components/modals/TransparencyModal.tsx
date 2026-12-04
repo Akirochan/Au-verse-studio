@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen, Copyright, FileCheck2, HelpCircle, Scale, Shield, X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { WebsiteSettingsRecord } from '../../types/moderation';
@@ -124,6 +124,15 @@ export function TransparencyModal({
   const { isTransparencyModalOpen, setTransparencyModalOpen } = useStudioStore();
   const [active, setActive] = useState<PolicySection>('guidelines');
 
+  useEffect(() => {
+    if (!isTransparencyModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTransparencyModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isTransparencyModalOpen, setTransparencyModalOpen]);
+
   if (!isTransparencyModalOpen) return null;
 
   const current = SECTIONS.find((s) => s.id === active) || SECTIONS[0];
@@ -138,7 +147,7 @@ export function TransparencyModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
       onClick={() => setTransparencyModalOpen(false)}
     >
       <div

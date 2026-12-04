@@ -155,7 +155,8 @@ service cloud.firestore {
       return ['displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
         'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd', 'socialLinks',
         'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
-        'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy', 'pinnedAuId',
+        'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+        'profileEffect', 'statsPrivacy', 'pinnedAuId',
         'online', 'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel',
         'loginHistory', 'updatedAt'];
     }
@@ -221,6 +222,7 @@ service cloud.firestore {
           'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
           'writingStatus', 'accentColor', 'themePreference', 'profileTheme', 'profileVisibility',
           'favoriteGenres', 'privacy', 'privacySettings', 'notificationPrefs',
+          'profileEffect', 'statsPrivacy',
           'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
           'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
           'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
@@ -262,6 +264,8 @@ service cloud.firestore {
         && (!('privacy' in changed) || data.privacy == null || (data.privacy is map && data.privacy.size() <= 25))
         && (!('privacySettings' in changed) || data.privacySettings == null || (data.privacySettings is map && data.privacySettings.size() <= 25))
         && (!('notificationPrefs' in changed) || data.notificationPrefs == null || (data.notificationPrefs is map && data.notificationPrefs.size() <= 20))
+        && (!('profileEffect' in changed) || data.profileEffect == null || (data.profileEffect is map && data.profileEffect.size() <= 12))
+        && (!('statsPrivacy' in changed) || data.statsPrivacy == null || (data.statsPrivacy is map && data.statsPrivacy.size() <= 10))
         && (!('role' in changed) || validRoleEnum(data.role))
         && (!('owner' in changed) || data.owner is bool)
         && (!('super_admin' in changed) || data.super_admin is bool)
@@ -318,7 +322,7 @@ service cloud.firestore {
           'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
           'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
           'staffRoleTitle', 'staffSignature', 'pinnedAuId', 'favoriteGenres',
-          'privacy', 'privacySettings', 'notificationPrefs',
+          'privacy', 'privacySettings', 'notificationPrefs', 'profileEffect', 'statsPrivacy',
           'followersCount', 'followingCount', 'online', 'lastActiveAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
@@ -373,6 +377,8 @@ service cloud.firestore {
         && (!('privacy' in changed) || data.privacy == null || (data.privacy is map && data.privacy.size() <= 25))
         && (!('privacySettings' in changed) || data.privacySettings == null || (data.privacySettings is map && data.privacySettings.size() <= 25))
         && (!('notificationPrefs' in changed) || data.notificationPrefs == null || (data.notificationPrefs is map && data.notificationPrefs.size() <= 20))
+        && (!('profileEffect' in changed) || data.profileEffect == null || (data.profileEffect is map && data.profileEffect.size() <= 12))
+        && (!('statsPrivacy' in changed) || data.statsPrivacy == null || (data.statsPrivacy is map && data.statsPrivacy.size() <= 10))
         && (!('followersCount' in changed) || (data.followersCount is number && data.followersCount >= 0))
         && (!('followingCount' in changed) || (data.followingCount is number && data.followingCount >= 0))
         && (!('online' in changed) || data.online is bool)
@@ -841,6 +847,61 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWriterStats(data, userId) {
+      return data.keys().hasAll(['userId', 'visibility', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'visibility', 'sectionPrivacy',
+          'views', 'reads', 'completedReads', 'readTimeTotalMinutes',
+          'likes', 'favorites', 'reposts', 'comments', 'shares',
+          'returningReaders', 'totalUniqueReaders',
+          'followers7d', 'followers30d', 'viewsThisWeek', 'readsThisMonth',
+          'countryBuckets', 'deviceBuckets', 'hourlyBuckets', 'weekdayBuckets',
+          'monthlyViews', 'monthlyReads', 'monthlyEngagement',
+          'auReads', 'auShares', 'auCompletions',
+          'popularAuId', 'popularAuTitle', 'mostSharedAuId', 'mostSharedAuTitle',
+          'publishedAusCount', 'totalChaptersCount', 'eventParticipation', 'featuredAuthor',
+          'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.visibility in ['public', 'followers', 'private']
+        && (!('sectionPrivacy' in data) || (data.sectionPrivacy is map && data.sectionPrivacy.size() <= 10))
+        && (!('views' in data) || (data.views is number && data.views >= 0))
+        && (!('reads' in data) || (data.reads is number && data.reads >= 0))
+        && (!('completedReads' in data) || (data.completedReads is number && data.completedReads >= 0))
+        && (!('readTimeTotalMinutes' in data) || (data.readTimeTotalMinutes is number && data.readTimeTotalMinutes >= 0))
+        && (!('likes' in data) || (data.likes is number && data.likes >= 0))
+        && (!('favorites' in data) || (data.favorites is number && data.favorites >= 0))
+        && (!('reposts' in data) || (data.reposts is number && data.reposts >= 0))
+        && (!('comments' in data) || (data.comments is number && data.comments >= 0))
+        && (!('shares' in data) || (data.shares is number && data.shares >= 0))
+        && (!('returningReaders' in data) || (data.returningReaders is number && data.returningReaders >= 0))
+        && (!('totalUniqueReaders' in data) || (data.totalUniqueReaders is number && data.totalUniqueReaders >= 0))
+        && (!('followers7d' in data) || (data.followers7d is number && data.followers7d >= 0))
+        && (!('followers30d' in data) || (data.followers30d is number && data.followers30d >= 0))
+        && (!('viewsThisWeek' in data) || (data.viewsThisWeek is number && data.viewsThisWeek >= 0))
+        && (!('readsThisMonth' in data) || (data.readsThisMonth is number && data.readsThisMonth >= 0))
+        && (!('countryBuckets' in data) || (data.countryBuckets is map && data.countryBuckets.size() <= 40))
+        && (!('deviceBuckets' in data) || (data.deviceBuckets is map && data.deviceBuckets.size() <= 4))
+        && (!('hourlyBuckets' in data) || (data.hourlyBuckets is map && data.hourlyBuckets.size() <= 24))
+        && (!('weekdayBuckets' in data) || (data.weekdayBuckets is map && data.weekdayBuckets.size() <= 7))
+        && (!('monthlyViews' in data) || (data.monthlyViews is map && data.monthlyViews.size() <= 36))
+        && (!('monthlyReads' in data) || (data.monthlyReads is map && data.monthlyReads.size() <= 36))
+        && (!('monthlyEngagement' in data) || (data.monthlyEngagement is map && data.monthlyEngagement.size() <= 36))
+        && (!('auReads' in data) || (data.auReads is map && data.auReads.size() <= 100))
+        && (!('auShares' in data) || (data.auShares is map && data.auShares.size() <= 100))
+        && (!('auCompletions' in data) || (data.auCompletions is map && data.auCompletions.size() <= 100))
+        && (!('popularAuId' in data) || (data.popularAuId is string && data.popularAuId.size() <= 128))
+        && (!('popularAuTitle' in data) || (data.popularAuTitle is string && data.popularAuTitle.size() <= 140))
+        && (!('mostSharedAuId' in data) || (data.mostSharedAuId is string && data.mostSharedAuId.size() <= 128))
+        && (!('mostSharedAuTitle' in data) || (data.mostSharedAuTitle is string && data.mostSharedAuTitle.size() <= 140))
+        && (!('publishedAusCount' in data) || (data.publishedAusCount is number && data.publishedAusCount >= 0))
+        && (!('totalChaptersCount' in data) || (data.totalChaptersCount is number && data.totalChaptersCount >= 0))
+        && (!('eventParticipation' in data) || (data.eventParticipation is number && data.eventParticipation >= 0))
+        && (!('featuredAuthor' in data) || data.featuredAuthor is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Users & Private Creator Resources (PII Strictly Isolated)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
@@ -888,7 +949,7 @@ service cloud.firestore {
             'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
             'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
             'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
-            'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
+            'notificationPrefs', 'privacySettings', 'privacy', 'profileEffect', 'statsPrivacy', 'writingStatus',
             'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
           ]))
           || (isOwner(userId) && isAdmin()
@@ -898,7 +959,7 @@ service cloud.firestore {
               'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
               'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
               'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
-              'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
+              'notificationPrefs', 'privacySettings', 'privacy', 'profileEffect', 'statsPrivacy', 'writingStatus',
               'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
               'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
               'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
@@ -916,7 +977,7 @@ service cloud.firestore {
               'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
               'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
               'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
-              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy', 'profileEffect', 'statsPrivacy',
               'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
               'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
               'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
@@ -1015,7 +1076,7 @@ service cloud.firestore {
             'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
             'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
             'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
-            'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+            'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy', 'profileEffect', 'statsPrivacy',
             'pinnedAuId', 'online', 'lastActiveAt', 'updatedAt'
           ]))
           || (isOwner(userId) && isAdmin()
@@ -1027,7 +1088,7 @@ service cloud.firestore {
               'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
               'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
               'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
-              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy', 'profileEffect', 'statsPrivacy',
               'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
               'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
               'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
@@ -1042,7 +1103,7 @@ service cloud.firestore {
               'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
               'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
               'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
-              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy', 'profileEffect', 'statsPrivacy',
               'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
               'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
               'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
@@ -1584,6 +1645,50 @@ service cloud.firestore {
           'termsOfService', 'privacyPolicy', 'rolePermissions', 'updatedAt', 'updatedBy'
         ]);
       allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // Cost-Optimized Writer Statistics & Privacy Controls
+    match /writer_stats/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId)
+        || isStaff()
+        || (existing().get('visibility', 'public') == 'public' && isSignedIn())
+        || (existing().get('visibility', 'public') == 'followers'
+          && isSignedIn()
+          && exists(/databases/$(database)/documents/public_profiles/$(userId)/followers/$(request.auth.uid)))
+      );
+      allow list: if isStaff();
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isValidWriterStats(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isOwner(userId)
+          || (incoming().visibility == 'public'
+            && incoming().get('featuredAuthor', false) == false
+            && incoming().get('eventParticipation', 0) == 0)
+        );
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && isValidWriterStats(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isOwner(userId)
+          || isStaff()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'views', 'reads', 'completedReads', 'readTimeTotalMinutes',
+            'likes', 'favorites', 'reposts', 'comments', 'shares',
+            'returningReaders', 'totalUniqueReaders',
+            'followers7d', 'followers30d', 'viewsThisWeek', 'readsThisMonth',
+            'countryBuckets', 'deviceBuckets', 'hourlyBuckets', 'weekdayBuckets',
+            'monthlyViews', 'monthlyReads', 'monthlyEngagement',
+            'auReads', 'auShares', 'auCompletions', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
     }
   }
 }
