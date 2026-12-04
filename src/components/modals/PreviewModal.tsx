@@ -16,8 +16,8 @@ export function PreviewModal({ project }: { project: Project }) {
 
   return (
     <div className="fixed inset-0 z-50 bg-[#050811]/95 backdrop-blur-xl flex flex-col">
-      <div className="h-14 px-6 border-b border-white/10 flex items-center justify-between text-white">
-        <div className="text-sm font-semibold">
+      <div className="h-14 px-4 sm:px-6 border-b border-white/10 flex items-center justify-between gap-3 text-white">
+        <div className="text-sm font-semibold min-w-0 truncate">
           {project.name} ·{' '}
           <span className="text-slate-400 font-normal">
             Panel {safeIndex + 1} of {visiblePanels.length} ({current.title})
@@ -25,7 +25,7 @@ export function PreviewModal({ project }: { project: Project }) {
         </div>
         <button
           onClick={() => setPreviewModalOpen(false)}
-          className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10"
+          className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 shrink-0"
         >
           <X className="w-5 h-5" />
         </button>

@@ -358,4 +358,77 @@ router.post('/quick-write', async (req: Request, res: Response) => {
   }
 });
 
+router.post('/grammar-check', async (req: Request, res: Response) => {
+  try {
+    const { text, style } = req.body ?? {};
+    if (typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'Please enter or load text to check grammar.' });
+    }
+
+    const mode =
+      style === 'au-casual'
+        ? 'AU Texting / Casual Lowercase (fix spelling, typos, tense, and real grammar errors while preserving natural lowercase texting vibe, slang, and voice)'
+        : style === 'editorial'
+          ? 'Editorial Story Narration (polish grammar, tense consistency, flow, punctuation, and rhythm for AU prose/notes)'
+          : 'Standard Polish (correct grammar, spelling, capitalization, punctuation, and clarity while keeping the writer’s voice)';
+
+    const ai = getGeminiClient();
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: `Correction Mode: ${mode}\n\nText to review:\n${text.trim().slice(0, 8000)}`,
+        config: {
+          systemInstruction:
+            'You are an expert fiction copy-editor for Alternate Universe (AU) writers inside AUVERSE Studio. Correct grammar, spelling, punctuation, and tense errors accurately without altering character names, handles (@user), or plot meaning. Return JSON matching the schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              correctedText: {
+                type: Type.STRING,
+                description: 'The full corrected version of the input text.',
+              },
+              changesSummary: {
+                type: Type.STRING,
+                description: 'One-sentence summary of what was corrected or confirmed clean.',
+              },
+              issues: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    original: { type: Type.STRING },
+                    corrected: { type: Type.STRING },
+                    reason: { type: Type.STRING },
+                    category: {
+                      type: Type.STRING,
+                      description: 'One of: grammar, spelling, punctuation, clarity, flow',
+                    },
+                  },
+                },
+              },
+              auAlternatives: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Up to 2 natural alternative phrasings fitting AU storytelling.',
+              },
+            },
+            required: ['correctedText', 'changesSummary', 'issues', 'auAlternatives'],
+          },
+        },
+      })
+    );
+
+    const parsed = parseJsonResponse(response.text, {
+      correctedText: text.trim(),
+      changesSummary: 'No issues found.',
+      issues: [],
+      auAlternatives: [],
+    });
+    return res.json(parsed);
+  } catch (err) {
+    return handleGeminiError(res, err, 'Failed to run grammar correction.');
+  }
+});
+
 export default router;

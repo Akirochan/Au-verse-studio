@@ -48,6 +48,7 @@ interface StudioState {
   panX: number;
   panY: number;
   snapGrid: boolean;
+  canvasBlur: number;
 
   // Undo/redo per session
   past: HistorySnapshot[];
@@ -132,6 +133,7 @@ interface StudioState {
   setZoom: (zoom: number) => void;
   setPan: (x: number, y: number) => void;
   toggleSnapGrid: () => void;
+  setCanvasBlur: (blur: number) => void;
 
   // Project CRUD
   openProject: (projectId: string) => void;
@@ -196,6 +198,7 @@ function persistLocal(
     | 'editorLayout'
     | 'leftTab'
     | 'rightTab'
+    | 'canvasBlur'
   >
 ) {
   try {
@@ -212,6 +215,7 @@ function persistLocal(
         editorLayout: state.editorLayout,
         leftTab: state.leftTab,
         rightTab: state.rightTab,
+        canvasBlur: state.canvasBlur,
       })
     );
   } catch {
@@ -236,6 +240,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   panX: 40,
   panY: 30,
   snapGrid: true,
+  canvasBlur: 24,
 
   past: [],
   future: [],
@@ -341,6 +346,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
               ? parsed.rightTab
               : 'content',
           uiTheme: parsed.uiTheme === 'light' ? 'light' : 'dark',
+          canvasBlur:
+            typeof parsed.canvasBlur === 'number'
+              ? Math.min(48, Math.max(0, parsed.canvasBlur))
+              : 24,
         });
         if (parsed.uiTheme === 'light') {
           document.documentElement.classList.remove('dark');
@@ -417,6 +426,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setZoom: (zoom) => set({ zoom: Math.min(2, Math.max(0.35, Number(zoom.toFixed(2)))) }),
   setPan: (panX, panY) => set({ panX, panY }),
   toggleSnapGrid: () => set((s) => ({ snapGrid: !s.snapGrid })),
+  setCanvasBlur: (blur) => {
+    const clamped = Math.min(48, Math.max(0, Math.round(blur)));
+    set((s) => {
+      persistLocal({ ...s, canvasBlur: clamped });
+      return { canvasBlur: clamped };
+    });
+  },
 
   openProject: (projectId) => {
     const proj = get().projects.find((p) => p.id === projectId);

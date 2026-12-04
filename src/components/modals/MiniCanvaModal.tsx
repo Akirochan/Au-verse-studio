@@ -143,6 +143,8 @@ const BG_PRESETS = [
   { label: 'Rose Velvet', value: 'linear-gradient(135deg, #1F102E 0%, #831843 55%, #FDA4AF 130%)' },
   { label: 'Paper Cream', value: '#FAF6EE' },
   { label: 'Deep Obsidian', value: '#090D16' },
+  { label: 'Pure White', value: '#FFFFFF' },
+  { label: 'Pure Black', value: '#000000' },
 ];
 
 const STICKER_PRESETS = [
@@ -1771,6 +1773,44 @@ export function MiniCanvaModal({ project }: { project: Project }) {
           >
             Set Photo as Backdrop
           </button>
+
+          <div>
+            <span className="block font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
+              Photo AU Background
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBgImageUrl('');
+                  setBgStyle('#FFFFFF');
+                }}
+                className={`py-2 px-2.5 rounded-xl border flex items-center justify-center gap-2 font-semibold transition-colors ${
+                  !bgImageUrl && bgStyle === '#FFFFFF'
+                    ? 'border-sky-400 bg-sky-500/10 text-sky-500 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-white/15 hover:border-sky-400'
+                }`}
+              >
+                <span className="w-4 h-4 rounded-md bg-white border border-slate-300 shrink-0" />
+                White BG
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBgImageUrl('');
+                  setBgStyle('#000000');
+                }}
+                className={`py-2 px-2.5 rounded-xl border flex items-center justify-center gap-2 font-semibold transition-colors ${
+                  !bgImageUrl && bgStyle === '#000000'
+                    ? 'border-sky-400 bg-sky-500/10 text-sky-500 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-white/15 hover:border-sky-400'
+                }`}
+              >
+                <span className="w-4 h-4 rounded-md bg-black border border-white/25 shrink-0" />
+                Black BG
+              </button>
+            </div>
+          </div>
 
           {assets.length > 0 ? (
             <div>

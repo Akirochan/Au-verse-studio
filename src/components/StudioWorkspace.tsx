@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Cloud,
   Download,
+  Droplets,
   Eye,
   Globe,
   Grid,
@@ -14,6 +15,7 @@ import {
   LogOut,
   Minus,
   Moon,
+  MoreHorizontal,
   PanelLeft,
   Plus,
   Redo2,
@@ -79,6 +81,8 @@ export function StudioWorkspace({
     setPan,
     snapGrid,
     toggleSnapGrid,
+    canvasBlur,
+    setCanvasBlur,
     past,
     future,
     undo,
@@ -97,6 +101,8 @@ export function StudioWorkspace({
 
   const [editingTitle, setEditingTitle] = React.useState(false);
   const [storyMenuOpen, setStoryMenuOpen] = React.useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+  const [blurMenuOpen, setBlurMenuOpen] = React.useState(false);
   const project = projects.find((p) => p.id === activeProjectId) || projects[0];
 
   useEffect(() => {
@@ -120,16 +126,16 @@ export function StudioWorkspace({
   return (
     <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0">
       {/* Top Studio Bar */}
-      <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200/80 dark:border-white/12 au-glass-bar flex items-center justify-between gap-2 shrink-0 z-30">
-        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0 relative">
+      <header className="h-14 px-2 sm:px-4 border-b border-slate-200/80 dark:border-white/12 au-glass-bar flex items-center justify-between gap-2 shrink-0 z-30">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 max-w-full sm:max-w-[270px] lg:max-w-[300px] relative">
           <button
             onClick={() => setViewMode('dashboard')}
-            className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 transition-colors active:scale-95 shrink-0"
+            className="p-1.5 sm:p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 transition-colors active:scale-95 shrink-0"
             title="Back to Home"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <BrandLogo size={24} showWordmark={false} className="hidden sm:inline-flex shrink-0" />
+          <BrandLogo size={24} showWordmark={false} className="hidden md:inline-flex shrink-0" />
           {editingTitle ? (
             <input
               autoFocus
@@ -141,22 +147,26 @@ export function StudioWorkspace({
                   setEditingTitle(false);
                 }
               }}
-              className="text-sm font-bold font-display bg-slate-100 dark:bg-slate-900 outline-none border border-sky-500 rounded-lg px-2 py-1 w-[135px] sm:w-[170px]"
+              aria-label="Story title"
+              className="text-xs sm:text-sm font-bold font-display bg-slate-100 dark:bg-slate-900 outline-none border border-sky-500 rounded-lg px-2 py-1 w-full min-w-[72px] max-w-[200px]"
             />
           ) : (
-            <div className="flex items-center gap-0.5 min-w-0">
+            <div className="flex items-center gap-0.5 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setEditingTitle(true)}
-                className="inline-flex items-center text-xs sm:text-sm font-bold font-display hover:text-sky-400 rounded-lg px-1.5 sm:px-2 py-1 max-w-[110px] sm:max-w-[170px] truncate transition-colors"
-                title="Click to rename story"
+                className="min-w-0 flex-1 text-left text-xs sm:text-sm font-bold font-display hover:text-sky-400 rounded-lg px-1 sm:px-1.5 py-1 truncate transition-colors"
+                title={`${project.name} (click to rename)`}
               >
-                <span className="truncate">{project.name}</span>
+                {project.name}
               </button>
               {projects.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => setStoryMenuOpen((v) => !v)}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setStoryMenuOpen((v) => !v);
+                  }}
                   className="p-1 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors shrink-0"
                   title="Switch story"
                   aria-label="Switch story"
@@ -204,49 +214,72 @@ export function StudioWorkspace({
             </>
           )}
 
-          <span className="text-xs text-slate-400 hidden xl:inline-flex items-center gap-1 whitespace-nowrap">
-            {saveStatus === 'saved' && <Check className="w-3.5 h-3.5 text-emerald-400" />}
-            {saveStatus === 'saving'
-              ? 'Saving...'
-              : saveStatus === 'syncing'
-                ? 'Syncing...'
-                : saveStatus === 'offline'
-                  ? 'Offline'
-                  : 'Saved'}
+          <span
+            className="hidden sm:inline-flex items-center gap-1 text-[11px] text-slate-400 whitespace-nowrap shrink-0"
+            title={
+              saveStatus === 'saving'
+                ? 'Saving...'
+                : saveStatus === 'syncing'
+                  ? 'Syncing...'
+                  : saveStatus === 'offline'
+                    ? 'Offline'
+                    : 'Saved'
+            }
+          >
+            {saveStatus === 'saved' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  saveStatus === 'offline' ? 'bg-amber-400' : 'bg-sky-400 animate-pulse'
+                }`}
+              />
+            )}
+            <span className="hidden 2xl:inline">
+              {saveStatus === 'saving'
+                ? 'Saving...'
+                : saveStatus === 'syncing'
+                  ? 'Syncing...'
+                  : saveStatus === 'offline'
+                    ? 'Offline'
+                    : 'Saved'}
+            </span>
           </span>
         </div>
 
-        <div className="flex-1 min-w-0 flex items-center justify-end gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="shrink-0 flex items-center gap-1 sm:gap-1.5 relative">
           <button
             disabled={past.length === 0}
             onClick={undo}
-            className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-30 shrink-0"
+            className="p-1.5 sm:p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-30 shrink-0"
             title="Undo (Ctrl+Z)"
+            aria-label="Undo"
           >
             <Undo2 className="w-4 h-4" />
           </button>
           <button
             disabled={future.length === 0}
             onClick={redo}
-            className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-30 shrink-0"
+            className="p-1.5 sm:p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-30 shrink-0"
             title="Redo (Ctrl+Shift+Z)"
+            aria-label="Redo"
           >
             <Redo2 className="w-4 h-4" />
           </button>
           <button
             onClick={() => setSearchModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-slate-300 hover:border-sky-400 hidden md:flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-slate-300 hover:border-sky-400 hidden xl:flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Search className="w-3.5 h-3.5" />
             <span>Search</span>
           </button>
           <button
             onClick={() => setCanvaModalOpen(true)}
-            className="px-2.5 sm:px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-xs font-semibold text-sky-500 dark:text-sky-300 hover:bg-sky-500/20 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="hidden sm:flex px-2.5 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-xs font-semibold text-sky-500 dark:text-sky-300 hover:bg-sky-500/20 items-center gap-1.5 whitespace-nowrap shrink-0"
             title="Open Mini Canva Graphic Editor"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Mini Canva</span>
+            <span className="hidden lg:inline">Mini Canva</span>
           </button>
           <button
             onClick={() => {
@@ -256,12 +289,13 @@ export function StudioWorkspace({
                 setRightInspectorOpen(false);
               }
             }}
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+            className={`p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
               isLeftDockOpen
                 ? 'border-sky-400 bg-sky-500/15 text-sky-500 dark:text-sky-300'
                 : 'border-slate-200 dark:border-white/10 hover:border-sky-400'
             }`}
             title={isLeftDockOpen ? 'Hide tools drawer' : 'Open tools & templates'}
+            aria-label="Tools drawer"
           >
             <PanelLeft className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Tools</span>
@@ -274,93 +308,247 @@ export function StudioWorkspace({
                 setLeftDockOpen(false);
               }
             }}
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+            className={`p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
               isRightInspectorOpen
                 ? 'border-sky-400 bg-sky-500/15 text-sky-500 dark:text-sky-300'
                 : 'border-slate-200 dark:border-white/10 hover:border-sky-400'
             }`}
             title={isRightInspectorOpen ? 'Hide edit panel' : 'Open edit panel'}
+            aria-label="Edit panel"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             <span className="hidden md:inline">{isRightInspectorOpen ? 'Edit On' : 'Edit Panel'}</span>
           </button>
-          <button
-            onClick={onSyncNow}
-            className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium hidden sm:flex items-center gap-1.5 hover:border-sky-400 whitespace-nowrap shrink-0"
-            title="Sync project to cloud"
-          >
-            <Cloud className="w-3.5 h-3.5 text-sky-400" />
-            Sync
-          </button>
-          {onOpenNotifications && (
+
+          <div className="hidden xl:flex items-center gap-1.5 shrink-0">
             <button
-              onClick={onOpenNotifications}
-              className="relative p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
-              title="Notifications"
+              onClick={onSyncNow}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium flex items-center gap-1.5 hover:border-sky-400 whitespace-nowrap shrink-0"
+              title="Sync project to cloud"
             >
-              <Bell className="w-4 h-4 text-sky-400" />
-              {unreadNotificationsCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
-                  {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
-                </span>
-              )}
+              <Cloud className="w-3.5 h-3.5 text-sky-400" />
+              Sync
             </button>
-          )}
-          {onOpenProfile && (
+            {onOpenNotifications && (
+              <button
+                onClick={onOpenNotifications}
+                className="relative p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
+                title="Notifications"
+              >
+                <Bell className="w-4 h-4 text-sky-400" />
+                {unreadNotificationsCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                    {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+            )}
+            {onOpenProfile && (
+              <button
+                onClick={onOpenProfile}
+                className="p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
+                title="Creator Profile"
+              >
+                <UserIcon className="w-4 h-4 text-sky-400" />
+              </button>
+            )}
+            {isStaff && (
+              <button
+                onClick={onOpenAdminPanel}
+                className="p-2 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 dark:text-sky-300 hover:bg-sky-500/20 shrink-0"
+                title="Open Staff Admin Console"
+              >
+                <ShieldCheck className="w-4 h-4" />
+              </button>
+            )}
             <button
-              onClick={onOpenProfile}
+              onClick={onSignOut}
+              className="p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-rose-400 text-slate-400 hover:text-rose-400 shrink-0"
+              title="Sign out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setUiTheme(uiTheme === 'dark' ? 'light' : 'dark')}
               className="p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
-              title="Creator Profile"
+              title="Toggle Studio Theme"
             >
-              <UserIcon className="w-4 h-4 text-sky-400" />
+              {uiTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-          )}
-          {isStaff && (
-            <button
-              onClick={onOpenAdminPanel}
-              className="p-2 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 dark:text-sky-300 hover:bg-sky-500/20 shrink-0"
-              title="Open Staff Admin Console"
-            >
-              <ShieldCheck className="w-4 h-4" />
-            </button>
-          )}
-          <button
-            onClick={onSignOut}
-            className="p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-rose-400 text-slate-400 hover:text-rose-400 shrink-0"
-            title="Sign out"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => setUiTheme(uiTheme === 'dark' ? 'light' : 'dark')}
-            className="p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
-            title="Toggle Studio Theme"
-          >
-            {uiTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+          </div>
+
           <button
             onClick={() => setPreviewModalOpen(true)}
-            className="px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400 whitespace-nowrap shrink-0"
+            className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400 whitespace-nowrap shrink-0"
             title="Preview AU"
+            aria-label="Preview AU"
           >
             <Eye className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Preview</span>
+            <span className="hidden lg:inline">Preview</span>
           </button>
           <button
             onClick={() => setPublishModalOpen(true)}
-            className="px-2.5 sm:px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 hover:bg-emerald-500/20 whitespace-nowrap shrink-0"
+            className="hidden sm:flex px-2.5 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 dark:text-emerald-300 text-xs font-semibold items-center gap-1.5 hover:bg-emerald-500/20 whitespace-nowrap shrink-0"
             title="Publish this AU online to Explore AUs"
           >
             <Globe className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Publish AU</span>
+            <span className="hidden lg:inline">Publish AU</span>
           </button>
           <button
             onClick={() => setExportModalOpen(true)}
-            className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="p-1.5 sm:px-3 sm:py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            title="Export story"
+            aria-label="Export story"
           >
             <Download className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Export</span>
           </button>
+
+          <div className="xl:hidden relative shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setStoryMenuOpen(false);
+                setMoreMenuOpen((v) => !v);
+              }}
+              className="relative p-1.5 sm:p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0"
+              title="More workspace options"
+              aria-label="More workspace options"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-[#070B14]" />
+              )}
+            </button>
+
+            {moreMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setMoreMenuOpen(false)}
+                />
+                <div className="absolute right-0 top-11 z-50 w-56 rounded-2xl au-glass-surface border border-slate-200/80 dark:border-white/15 p-1.5 space-y-0.5 shadow-2xl au-fade-in">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setCanvaModalOpen(true);
+                    }}
+                    className="sm:hidden w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs font-semibold text-sky-500 dark:text-sky-300 hover:bg-sky-500/10"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Mini Canva</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setPublishModalOpen(true);
+                    }}
+                    className="sm:hidden w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs font-semibold text-emerald-500 dark:text-emerald-300 hover:bg-emerald-500/10"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Publish AU</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setSearchModalOpen(true);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs hover:bg-slate-900/5 dark:hover:bg-white/5"
+                  >
+                    <Search className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Search Panels</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onSyncNow();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs hover:bg-slate-900/5 dark:hover:bg-white/5"
+                  >
+                    <Cloud className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Sync to Cloud</span>
+                  </button>
+                  {onOpenNotifications && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenNotifications();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 text-xs hover:bg-slate-900/5 dark:hover:bg-white/5"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Bell className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Notifications</span>
+                      </span>
+                      {unreadNotificationsCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                          {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                  {onOpenProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenProfile();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs hover:bg-slate-900/5 dark:hover:bg-white/5"
+                    >
+                      <UserIcon className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Creator Profile</span>
+                    </button>
+                  )}
+                  {isStaff && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenAdminPanel();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs font-semibold text-sky-500 dark:text-sky-300 hover:bg-sky-500/10"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Admin Console</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setUiTheme(uiTheme === 'dark' ? 'light' : 'dark');
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs hover:bg-slate-900/5 dark:hover:bg-white/5"
+                  >
+                    {uiTheme === 'dark' ? (
+                      <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                    <span>{uiTheme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-200/70 dark:border-white/10" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onSignOut();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2 text-xs text-rose-500 hover:bg-rose-500/10"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
@@ -405,6 +593,64 @@ export function StudioWorkspace({
           >
             <Grid className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Snap Grid</span>
           </button>
+
+          {/* Liquid Glass Blur Control */}
+          <div className="relative flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBlurMenuOpen((v) => !v)}
+              className="sm:hidden flex items-center gap-1 text-[11px] font-medium text-sky-500 dark:text-sky-300 whitespace-nowrap"
+              title="Adjust liquid glass blur"
+            >
+              <Droplets className="w-3.5 h-3.5" />
+              <span className="font-mono-nums">{canvasBlur}px</span>
+            </button>
+            <div className="hidden sm:flex items-center gap-2 px-2 py-0.5 rounded-lg bg-slate-100/80 dark:bg-white/5 border border-slate-200/70 dark:border-white/10">
+              <Droplets className="w-3 h-3 text-sky-400 shrink-0" />
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-300 whitespace-nowrap">
+                Glass Blur
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={48}
+                step={1}
+                value={canvasBlur}
+                onChange={(e) => setCanvasBlur(Number(e.target.value))}
+                aria-label="Liquid glass blur intensity"
+                className="w-20 accent-sky-500 cursor-pointer h-1"
+              />
+              <span className="font-mono-nums text-[10px] w-7 text-right text-slate-600 dark:text-slate-300">
+                {canvasBlur}px
+              </span>
+            </div>
+            {blurMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40 sm:hidden"
+                  onClick={() => setBlurMenuOpen(false)}
+                />
+                <div className="fixed left-3 bottom-24 z-50 sm:hidden w-60 p-3 rounded-2xl au-glass-surface border border-slate-200/80 dark:border-white/15 space-y-2 au-sheet-up">
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span className="flex items-center gap-1.5">
+                      <Droplets className="w-3.5 h-3.5 text-sky-400" />
+                      Liquid Glass Blur
+                    </span>
+                    <span className="font-mono-nums text-sky-400">{canvasBlur}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={48}
+                    step={1}
+                    value={canvasBlur}
+                    onChange={(e) => setCanvasBlur(Number(e.target.value))}
+                    className="w-full accent-sky-500 cursor-pointer"
+                  />
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2.5 sm:gap-4 font-mono-nums text-[11px] shrink-0">

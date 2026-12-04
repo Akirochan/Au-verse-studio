@@ -13,39 +13,14 @@ export function BrandLogo({
 }) {
   return (
     <div className={`inline-flex items-center gap-2.5 select-none ${className}`}>
-      <svg
+      <img
+        src="/assets/aistudio/AU_Verse_logo_f9be16ef.png"
+        alt="AUVERSE Studio Logo"
         width={size}
         height={size}
-        viewBox="0 0 40 40"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className="shrink-0"
-        aria-hidden="true"
-      >
-        <defs>
-          <linearGradient id="auverse_logo_bg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#0EA5E9" />
-            <stop offset="55%" stopColor="#38BDF8" />
-            <stop offset="100%" stopColor="#6366F1" />
-          </linearGradient>
-        </defs>
-        <rect width="40" height="40" rx="11" fill="url(#auverse_logo_bg)" />
-        {/* Layered story frames forming stylized 'A' */}
-        <path
-          d="M11 29L18.4 10.5C19 9 21 9 21.6 10.5L29 29"
-          stroke="#070B14"
-          strokeWidth="3.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M14.5 23.5H25.5"
-          stroke="#070B14"
-          strokeWidth="3"
-          strokeLinecap="round"
-        />
-        <circle cx="29.5" cy="10.5" r="3" fill="#FFFFFF" />
-      </svg>
+        style={{ width: size, height: size }}
+        className="shrink-0 rounded-[24%] object-cover shadow-sm ring-1 ring-slate-900/10 dark:ring-white/15 bg-[#09091A]"
+      />
 
       {showWordmark && (
         <div className="leading-none">

@@ -29,6 +29,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
     panX,
     panY,
     snapGrid,
+    canvasBlur,
     selectPanel,
     addPanel,
     updatePanel,
@@ -222,17 +223,58 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
     }
   };
 
+  const liquidBackdrop = (
+    <div className="absolute inset-0 pointer-events-none overflow-hidden">
+      {/* Crisp liquid light blobs behind the frosted glass veil so blur adjustment is clearly visible */}
+      <div
+        className={`absolute -top-24 -left-24 w-[420px] h-[420px] rounded-full ${
+          uiTheme === 'dark'
+            ? 'bg-gradient-to-br from-sky-500/35 via-cyan-400/20 to-transparent'
+            : 'bg-gradient-to-br from-sky-400/45 via-cyan-300/30 to-transparent'
+        }`}
+      />
+      <div
+        className={`absolute top-1/4 -right-24 w-[460px] h-[460px] rounded-full ${
+          uiTheme === 'dark'
+            ? 'bg-gradient-to-bl from-indigo-500/32 via-violet-500/20 to-transparent'
+            : 'bg-gradient-to-bl from-indigo-400/35 via-violet-300/25 to-transparent'
+        }`}
+      />
+      <div
+        className={`absolute -bottom-28 left-1/3 w-[500px] h-[380px] rounded-full ${
+          uiTheme === 'dark'
+            ? 'bg-gradient-to-tr from-sky-400/25 via-fuchsia-500/14 to-transparent'
+            : 'bg-gradient-to-tr from-sky-300/40 via-rose-300/22 to-transparent'
+        }`}
+      />
+      {/* Adjustable liquid glass frost layer */}
+      <div
+        style={{
+          backdropFilter: `blur(${canvasBlur}px) saturate(170%)`,
+          WebkitBackdropFilter: `blur(${canvasBlur}px) saturate(170%)`,
+        }}
+        className={`absolute inset-0 transition-[backdrop-filter] duration-150 ${
+          uiTheme === 'dark'
+            ? 'bg-[#070B14]/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+            : 'bg-white/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)]'
+        }`}
+      />
+    </div>
+  );
+
   if (editorLayout === 'storyboard') {
     return (
       <div
-        className={`flex-1 overflow-y-auto p-4 sm:p-8 ${
-          uiTheme === 'dark' ? 'canvas-dot-grid-dark' : 'canvas-dot-grid-light'
+        className={`flex-1 relative overflow-hidden flex flex-col ${
+          uiTheme === 'dark' ? 'canvas-liquid-glass-dark' : 'canvas-liquid-glass-light'
         }`}
       >
-        <div
-          className="max-w-5xl mx-auto flex flex-col items-center gap-8 sm:gap-10 pb-28 sm:pb-24"
-          style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
-        >
+        {liquidBackdrop}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-8 relative z-10">
+          <div
+            className="max-w-5xl mx-auto flex flex-col items-center gap-8 sm:gap-10 pb-28 sm:pb-24"
+            style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
+          >
           {visiblePanels.map((panel) => {
             const selected = selectedPanelIds.includes(panel.id);
             return (
@@ -255,6 +297,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
               </div>
             );
           })}
+          </div>
         </div>
       </div>
     );
@@ -289,10 +332,11 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
       style={{ touchAction: 'none' }}
       className={`flex-1 relative overflow-hidden select-none touch-none ${
         isSpacePressed || panning ? 'cursor-grab active:cursor-grabbing' : ''
-      } ${uiTheme === 'dark' ? 'canvas-dot-grid-dark' : 'canvas-dot-grid-light'} ${
+      } ${uiTheme === 'dark' ? 'canvas-liquid-glass-dark' : 'canvas-liquid-glass-light'} ${
         isDragOver ? 'ring-2 ring-inset ring-sky-400/70' : ''
       }`}
     >
+      {liquidBackdrop}
       {/* Floating Quick Panel Navigator (Left) */}
       {visiblePanels.length > 0 && (
         <div
@@ -464,11 +508,11 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
               {/* Floating Contextual Header & Dedicated Drag Handle */}
               <div className="mb-2 flex items-center justify-between gap-2 px-1">
                 <div
-                  className={`flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded-xl border transition-colors ${
+                  className={`flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded-xl border transition-colors min-w-0 ${
                     panel.locked
                       ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
                       : 'bg-slate-900/75 border-white/10 text-slate-200 cursor-grab active:cursor-grabbing'
-                  } max-w-[210px]`}
+                  } ${isSelected ? 'max-w-[145px]' : 'max-w-[210px]'}`}
                   title={panel.locked ? 'Panel locked' : 'Drag here to move panel'}
                 >
                   {panel.locked ? (
@@ -482,7 +526,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
                 {isSelected && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1 rounded-xl bg-slate-900/90 backdrop-blur-md border border-white/15 px-1.5 py-1 shadow-xl text-white"
+                    className="flex items-center gap-1 rounded-xl bg-slate-900/90 backdrop-blur-md border border-white/15 px-1.5 py-1 shadow-xl text-white shrink-0"
                   >
                     {!isRightInspectorOpen && (
                       <button
