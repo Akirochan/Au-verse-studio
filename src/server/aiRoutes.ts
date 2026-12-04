@@ -31,20 +31,78 @@ function resolveDocMimeType(file: Express.Multer.File): string {
   return file.mimetype || 'application/octet-stream';
 }
 
+function isTransientError(message: string): boolean {
+  return (
+    message.includes('503') ||
+    message.includes('UNAVAILABLE') ||
+    message.includes('high demand') ||
+    message.includes('ECONNRESET') ||
+    message.includes('ETIMEDOUT')
+  );
+}
+
+async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt < maxRetries && isTransientError(msg)) {
+        const delayMs = 700 * Math.pow(2, attempt);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+function parseJsonResponse<T>(rawText: string | undefined, fallback: T): T {
+  const cleaned = (rawText ?? '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return fallback;
+  return JSON.parse(cleaned) as T;
+}
+
 function handleGeminiError(res: Response, err: unknown, fallbackMsg: string) {
-  const message = err instanceof Error ? err.message : String(err);
-  console.error('[AUVERSE AI Error]', message);
-  if (message.includes('API key') || message.includes('403') || message.includes('PERMISSION_DENIED')) {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  let extractedMessage = rawMessage;
+  try {
+    const parsed = JSON.parse(rawMessage);
+    if (parsed?.error?.message) {
+      extractedMessage = String(parsed.error.message);
+    }
+  } catch {
+    // Keep rawMessage
+  }
+  console.error('[AUVERSE AI Error]', extractedMessage);
+  if (
+    rawMessage.includes('API key') ||
+    rawMessage.includes('API_KEY_INVALID') ||
+    rawMessage.includes('403') ||
+    rawMessage.includes('PERMISSION_DENIED')
+  ) {
     return res.status(403).json({
       error: 'Gemini API key error. Please check your key in Settings > Secrets.',
     });
   }
-  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
     return res.status(429).json({
       error: 'Gemini API quota temporarily reached. Please wait a moment and try again.',
     });
   }
-  return res.status(500).json({ error: message || fallbackMsg });
+  if (rawMessage.includes('503') || rawMessage.includes('UNAVAILABLE')) {
+    return res.status(503).json({
+      error: 'Gemini is temporarily experiencing high demand. Please retry in a few seconds.',
+    });
+  }
+  return res.status(500).json({ error: extractedMessage || fallbackMsg });
 }
 
 router.post('/analyze-doc', upload.single('file'), async (req: Request, res: Response) => {
@@ -64,80 +122,86 @@ router.post('/analyze-doc', upload.single('file'), async (req: Request, res: Res
     }
 
     const ai = getGeminiClient();
-    const base64Data = file.buffer.toString('base64');
+    const isPlainTextDoc =
+      mimeType === 'text/plain' || mimeType === 'text/markdown' || mimeType === 'text/csv';
 
     const promptText = question
       ? `Analyze the uploaded document thoroughly for an Alternate Universe (AU) story creator. Answer this specific question grounded strictly in the document: "${question}". Also summarize key points, extract character profiles if present, and propose up to 4 structured AU panels (iMessage chat, X post, or narration note) based on the content.`
       : `Analyze the uploaded document for an Alternate Universe (AU) story creator. Summarize key points, extract structured data (characters, timeline beats, relationships), and propose up to 4 ready-to-use AU panels (chat messages, social posts, or narration notes) grounded in the uploaded file.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType,
-              data: base64Data,
-            },
+    const docPart = isPlainTextDoc
+      ? {
+          text: `Uploaded file (${file.originalname}):\n\n${file.buffer.toString('utf-8')}`,
+        }
+      : {
+          inlineData: {
+            mimeType,
+            data: file.buffer.toString('base64'),
           },
-          { text: promptText },
-        ],
-      },
-      config: {
-        systemInstruction:
-          'You are an editorial story analyst inside AUVERSE Studio. Extract accurate, grounded insights from uploaded scripts, character sheets, outlines, spreadsheets, and slide decks. Return clean JSON matching the requested schema.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            summary: { type: Type.STRING, description: 'Concise executive summary of the document.' },
-            answer: { type: Type.STRING, description: 'Direct grounded answer if a question was asked, else key takeaway.' },
-            keyPoints: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: '3 to 6 key bullet takeaways.',
-            },
-            extractedCharacters: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  name: { type: Type.STRING },
-                  role: { type: Type.STRING },
-                  username: { type: Type.STRING },
-                  bio: { type: Type.STRING },
+        };
+
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [docPart, { text: promptText }],
+        },
+        config: {
+          systemInstruction:
+            'You are an editorial story analyst inside AUVERSE Studio. Extract accurate, grounded insights from uploaded scripts, character sheets, outlines, spreadsheets, and slide decks. Return clean JSON matching the requested schema.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING, description: 'Concise executive summary of the document.' },
+              answer: { type: Type.STRING, description: 'Direct grounded answer if a question was asked, else key takeaway.' },
+              keyPoints: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 to 6 key bullet takeaways.',
+              },
+              extractedCharacters: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    role: { type: Type.STRING },
+                    username: { type: Type.STRING },
+                    bio: { type: Type.STRING },
+                  },
                 },
               },
-            },
-            suggestedPanels: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  category: { type: Type.STRING, description: 'One of: chat, post, narration, story, email' },
-                  skin: { type: Type.STRING, description: 'e.g. imessage, x-post, notepad, ig-story, gmail' },
-                  summaryText: { type: Type.STRING },
-                  lines: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        speaker: { type: Type.STRING },
-                        text: { type: Type.STRING },
+              suggestedPanels: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    category: { type: Type.STRING, description: 'One of: chat, post, narration, story, email' },
+                    skin: { type: Type.STRING, description: 'e.g. imessage, x-post, notepad, ig-story, gmail' },
+                    summaryText: { type: Type.STRING },
+                    lines: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          speaker: { type: Type.STRING },
+                          text: { type: Type.STRING },
+                        },
                       },
                     },
                   },
                 },
               },
             },
+            required: ['summary', 'keyPoints', 'extractedCharacters', 'suggestedPanels'],
           },
-          required: ['summary', 'keyPoints', 'extractedCharacters', 'suggestedPanels'],
         },
-      },
-    });
+      })
+    );
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = parseJsonResponse(response.text, {});
     return res.json(parsed);
   } catch (err) {
     return handleGeminiError(res, err, 'Failed to analyze document.');
@@ -162,52 +226,54 @@ router.post('/analyze-image', upload.single('image'), async (req: Request, res: 
         : 'Analyze this image for an AU story creator: describe the visual mood, palette, any visible text or chat dialogue, and suggest how to turn it into an AU panel.';
 
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: file.mimetype === 'image/jpg' ? 'image/jpeg' : file.mimetype,
-              data: file.buffer.toString('base64'),
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: file.mimetype === 'image/jpg' ? 'image/jpeg' : file.mimetype,
+                data: file.buffer.toString('base64'),
+              },
             },
-          },
-          { text: promptFocus },
-        ],
-      },
-      config: {
-        systemInstruction:
-          'You are a visual storytelling director for AUVERSE Studio. Inspect uploaded reference images or chat screenshots and return structured JSON.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            mood: { type: Type.STRING },
-            paletteHex: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            detectedText: { type: Type.STRING },
-            sceneDescription: { type: Type.STRING },
-            suggestedCaption: { type: Type.STRING },
-            suggestedPanelCategory: { type: Type.STRING },
-            extractedDialogue: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  speaker: { type: Type.STRING },
-                  text: { type: Type.STRING },
+            { text: promptFocus },
+          ],
+        },
+        config: {
+          systemInstruction:
+            'You are a visual storytelling director for AUVERSE Studio. Inspect uploaded reference images or chat screenshots and return structured JSON.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              mood: { type: Type.STRING },
+              paletteHex: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              detectedText: { type: Type.STRING },
+              sceneDescription: { type: Type.STRING },
+              suggestedCaption: { type: Type.STRING },
+              suggestedPanelCategory: { type: Type.STRING },
+              extractedDialogue: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    speaker: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                  },
                 },
               },
             },
+            required: ['mood', 'paletteHex', 'sceneDescription', 'suggestedCaption', 'suggestedPanelCategory'],
           },
-          required: ['mood', 'paletteHex', 'sceneDescription', 'suggestedCaption', 'suggestedPanelCategory'],
         },
-      },
-    });
+      })
+    );
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = parseJsonResponse(response.text, {});
     return res.json(parsed);
   } catch (err) {
     return handleGeminiError(res, err, 'Failed to analyze image.');
@@ -226,17 +292,19 @@ router.post('/story-architect', async (req: Request, res: Response) => {
       ? `\n\nCurrent AU Project Context:\n${JSON.stringify(projectContext).slice(0, 12000)}`
       : '';
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `${prompt.trim()}${contextBlock}`,
-      config: {
-        thinkingConfig: {
-          thinkingLevel: ThinkingLevel.HIGH,
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `${prompt.trim()}${contextBlock}`,
+        config: {
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.HIGH,
+          },
+          systemInstruction:
+            'You are the Senior Story Architect in AUVERSE Studio. Reason deeply about character voices, pacing, emotional subtext, continuity across chat/social panels, and multi-thread storytelling. Provide concrete, actionable scene beats and panel suggestions in clean markdown.',
         },
-        systemInstruction:
-          'You are the Senior Story Architect in AUVERSE Studio. Reason deeply about character voices, pacing, emotional subtext, continuity across chat/social panels, and multi-thread storytelling. Provide concrete, actionable scene beats and panel suggestions in clean markdown.',
-      },
-    });
+      })
+    );
 
     return res.json({
       analysis: response.text ?? '',
@@ -254,34 +322,36 @@ router.post('/quick-write', async (req: Request, res: Response) => {
     }
 
     const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
-      contents: `Mode: ${mode || 'chat-continuation'}\nTone: ${tone || 'natural, realistic, emotional'}\nCast: ${Array.isArray(characters) ? characters.join(', ') : 'Characters'}\nInput:\n${context.trim()}`,
-      config: {
-        systemInstruction:
-          'You write ultra-realistic social media posts, replies, and text message exchanges for Alternate Universe (AU) fiction. Keep messages concise, lowercase/authentic where appropriate, and true to character voice. Return JSON.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            suggestions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  speaker: { type: Type.STRING },
-                  text: { type: Type.STRING },
-                  note: { type: Type.STRING },
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: `Mode: ${mode || 'chat-continuation'}\nTone: ${tone || 'natural, realistic, emotional'}\nCast: ${Array.isArray(characters) ? characters.join(', ') : 'Characters'}\nInput:\n${context.trim()}`,
+        config: {
+          systemInstruction:
+            'You write ultra-realistic social media posts, replies, and text message exchanges for Alternate Universe (AU) fiction. Keep messages concise, lowercase/authentic where appropriate, and true to character voice. Return JSON.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              suggestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    speaker: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                    note: { type: Type.STRING },
+                  },
                 },
               },
             },
+            required: ['suggestions'],
           },
-          required: ['suggestions'],
         },
-      },
-    });
+      })
+    );
 
-    const parsed = JSON.parse((response.text ?? '{"suggestions":[]}').trim());
+    const parsed = parseJsonResponse(response.text, { suggestions: [] });
     return res.json(parsed);
   } catch (err) {
     return handleGeminiError(res, err, 'Failed to generate quick dialogue.');

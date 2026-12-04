@@ -69,6 +69,25 @@ export function AiStoryPanel({ project }: { project: Project }) {
   const [architectQuery, setArchitectQuery] = useState('');
   const [architectAnswer, setArchitectAnswer] = useState('');
 
+  const parseApiResponse = async (res: Response, fallbackMsg: string) => {
+    const text = await res.text();
+    let data: Record<string, any> = {};
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        if (!res.ok) {
+          throw new Error(`${fallbackMsg} (HTTP ${res.status})`);
+        }
+        throw new Error('Unexpected response format from AI server.');
+      }
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `${fallbackMsg} (HTTP ${res.status})`);
+    }
+    return data;
+  };
+
   const handleQuickWrite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickPrompt.trim()) return;
@@ -84,8 +103,7 @@ export function AiStoryPanel({ project }: { project: Project }) {
           characters: project.characters.map((c) => `${c.name} (@${c.username})`),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to generate dialogue');
+      const data = await parseApiResponse(res, 'Failed to generate dialogue');
       setQuickSuggestions(data.suggestions || []);
     } catch (err) {
       pushToast({
@@ -110,8 +128,7 @@ export function AiStoryPanel({ project }: { project: Project }) {
       form.append('file', docFile);
       if (docQuestion.trim()) form.append('question', docQuestion.trim());
       const res = await fetch('/api/ai/analyze-doc', { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Document analysis failed');
+      const data = await parseApiResponse(res, 'Document analysis failed');
       setDocResult(data);
       pushToast({ type: 'success', title: 'Document analyzed' });
     } catch (err) {
@@ -137,8 +154,7 @@ export function AiStoryPanel({ project }: { project: Project }) {
       form.append('image', imgFile);
       if (imgPrompt.trim()) form.append('prompt', imgPrompt.trim());
       const res = await fetch('/api/ai/analyze-image', { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Image analysis failed');
+      const data = await parseApiResponse(res, 'Image analysis failed');
       setImgResult(data);
       pushToast({ type: 'success', title: 'Image analyzed' });
     } catch (err) {
@@ -180,8 +196,7 @@ export function AiStoryPanel({ project }: { project: Project }) {
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Story Architect failed');
+      const data = await parseApiResponse(res, 'Story Architect failed');
       setArchitectAnswer(data.analysis || '');
     } catch (err) {
       pushToast({

@@ -155,11 +155,15 @@ export function csrfOriginGuard(
     });
   }
   const origin = req.headers.origin;
-  const host = req.headers.host;
-  if (origin && host) {
+  const forwardedHost = (req.headers['x-forwarded-host'] as string)
+    ?.split(',')[0]
+    ?.trim();
+  const rawHost = req.headers.host;
+  const allowedHosts = new Set([forwardedHost, rawHost].filter(Boolean));
+  if (origin && allowedHosts.size > 0) {
     try {
       const originHost = new URL(origin).host;
-      if (originHost !== host) {
+      if (!allowedHosts.has(originHost)) {
         metrics.blockedRequests += 1;
         return res.status(403).json({
           error: 'Origin mismatch blocked by CSRF policy.',
