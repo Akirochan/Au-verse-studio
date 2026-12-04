@@ -37,6 +37,7 @@ import {
   ReportStatus,
   RolePermissionsMatrix,
   SocialLinks,
+  ThemePreference,
   UserBanRecord,
   UserNotificationRecord,
   UserNotificationType,
@@ -46,6 +47,8 @@ import {
   VerificationRequestRecord,
   WarningLevel,
   WebsiteSettingsRecord,
+  WRITING_STATUS_OPTIONS,
+  WritingStatus,
 } from '../types/moderation';
 
 export const DEFAULT_WEBSITE_SETTINGS: WebsiteSettingsRecord = {
@@ -93,6 +96,82 @@ export const DEFAULT_WEBSITE_SETTINGS: WebsiteSettingsRecord = {
 // Public Profiles, Followers, Following, Bookmarks
 // ============================================================================
 
+export function getFriendlyProfileErrorMessage(err: unknown): string {
+  console.error('[ProfileSystem]', err);
+  const raw = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (raw.includes('permission') || raw.includes('insufficient')) {
+    return "You don't have permission to modify one or more restricted fields.";
+  }
+  if (raw.includes('size') || raw.includes('too large') || raw.includes('exceeds')) {
+    return 'One of your uploaded images or fields is too large. Please try a smaller image.';
+  }
+  if (raw.includes('network') || raw.includes('unavailable') || raw.includes('offline')) {
+    return 'Network connection interrupted. Please check your connection and try again.';
+  }
+  return "We couldn't save your profile. Please try again.";
+}
+
+const RESERVED_USERNAMES = new Set([
+  'admin',
+  'administrator',
+  'owner',
+  'staff',
+  'moderator',
+  'mod',
+  'auverse',
+  'auverse_studio',
+  'support',
+  'system',
+  'root',
+]);
+
+export function normalizeUsernameHandle(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9_.-]/g, '')
+    .slice(0, 64);
+}
+
+export async function checkUsernameAvailability(
+  rawUsername: string,
+  currentUid: string
+): Promise<{ available: boolean; normalized: string; reason?: string }> {
+  const normalized = normalizeUsernameHandle(rawUsername);
+  if (normalized.length < 3) {
+    return {
+      available: false,
+      normalized,
+      reason: 'Username must be at least 3 characters (letters, numbers, _, ., -).',
+    };
+  }
+  if (RESERVED_USERNAMES.has(normalized)) {
+    return {
+      available: false,
+      normalized,
+      reason: 'This username is reserved.',
+    };
+  }
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'public_profiles'), where('username', '==', normalized))
+    );
+    const takenByOther = snap.docs.some((d) => d.id !== currentUid);
+    if (takenByOther) {
+      return {
+        available: false,
+        normalized,
+        reason: 'That username is already in use.',
+      };
+    }
+    return { available: true, normalized };
+  } catch (error) {
+    console.warn('Username availability lookup fallback:', error);
+    return { available: true, normalized };
+  }
+}
+
 function mapPublicProfile(id: string, data: Record<string, unknown>): PublicProfileRecord {
   const rawPrivacy = (data.privacy || {}) as Partial<UserPrivacySettings>;
   return {
@@ -101,6 +180,8 @@ function mapPublicProfile(id: string, data: Record<string, unknown>): PublicProf
     username: String(data.username || 'au_creator'),
     photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
     bannerUrl: typeof data.bannerUrl === 'string' ? data.bannerUrl : undefined,
+    bannerPosition:
+      typeof data.bannerPosition === 'string' ? data.bannerPosition : '50% 50%',
     bio: String(data.bio || ''),
     pronouns: typeof data.pronouns === 'string' ? data.pronouns : undefined,
     website: typeof data.website === 'string' ? data.website : undefined,
@@ -112,12 +193,36 @@ function mapPublicProfile(id: string, data: Record<string, unknown>): PublicProf
       typeof data.favoriteQuote === 'string' ? data.favoriteQuote : undefined,
     statusMessage:
       typeof data.statusMessage === 'string' ? data.statusMessage : undefined,
+    writingStatus:
+      typeof data.writingStatus === 'string'
+        ? (data.writingStatus as WritingStatus)
+        : undefined,
     accentColor: typeof data.accentColor === 'string' ? data.accentColor : undefined,
+    themePreference:
+      data.themePreference === 'dark' ||
+      data.themePreference === 'light' ||
+      data.themePreference === 'system'
+        ? data.themePreference
+        : undefined,
     role: normalizeRole(data.role),
     verifiedCreator: Boolean(data.verifiedCreator),
     staffStatus: typeof data.staffStatus === 'string' ? data.staffStatus : undefined,
     customAdminBanner:
       typeof data.customAdminBanner === 'string' ? data.customAdminBanner : undefined,
+    verifiedAdminBadge: Boolean(data.verifiedAdminBadge),
+    roleBadge: typeof data.roleBadge === 'string' ? data.roleBadge : undefined,
+    ownerBadge: Boolean(data.ownerBadge),
+    moderatorBadge: Boolean(data.moderatorBadge),
+    staffAccentColor:
+      typeof data.staffAccentColor === 'string' ? data.staffAccentColor : undefined,
+    staffDepartment:
+      typeof data.staffDepartment === 'string' ? data.staffDepartment : undefined,
+    staffDescription:
+      typeof data.staffDescription === 'string' ? data.staffDescription : undefined,
+    staffRoleTitle:
+      typeof data.staffRoleTitle === 'string' ? data.staffRoleTitle : undefined,
+    staffSignature:
+      typeof data.staffSignature === 'string' ? data.staffSignature : undefined,
     pinnedAuId: typeof data.pinnedAuId === 'string' ? data.pinnedAuId : undefined,
     favoriteGenres: Array.isArray(data.favoriteGenres)
       ? data.favoriteGenres.map(String)
@@ -158,28 +263,97 @@ export async function getPublicProfile(uid: string): Promise<PublicProfileRecord
   }
 }
 
+export interface ProfileUpdatePatch {
+  displayName: string;
+  username: string;
+  photoURL: string;
+  bannerUrl: string;
+  bannerPosition: string;
+  bio: string;
+  pronouns: string;
+  website: string;
+  socialLinks: SocialLinks;
+  favoriteQuote: string;
+  statusMessage: string;
+  writingStatus: WritingStatus;
+  accentColor: string;
+  themePreference: ThemePreference;
+  pinnedAuId: string;
+  favoriteGenres: string[];
+  privacy: UserPrivacySettings;
+  twoFactorEnabled: boolean;
+  // Admin-only Staff Settings fields
+  staffStatus: string;
+  customAdminBanner: string;
+  verifiedAdminBadge: boolean;
+  roleBadge: string;
+  ownerBadge: boolean;
+  moderatorBadge: boolean;
+  staffAccentColor: string;
+  staffDepartment: string;
+  staffDescription: string;
+  staffRoleTitle: string;
+  staffSignature: string;
+}
+
+const ALLOWED_SOCIAL_KEYS: (keyof SocialLinks)[] = [
+  'twitter',
+  'instagram',
+  'tiktok',
+  'discord',
+  'tumblr',
+  'carrd',
+  'pinterest',
+  'youtube',
+];
+
+const ALLOWED_PRIVACY_KEYS: (keyof UserPrivacySettings)[] = [
+  'profileVisibility',
+  'whoCanFollow',
+  'whoCanComment',
+  'whoCanViewReadingLists',
+  'showActivity',
+  'showOnlineStatus',
+  'notifyLikes',
+  'notifyFavorites',
+  'notifyReposts',
+  'notifyComments',
+  'notifyReplies',
+  'notifyFollows',
+  'notifyFeatured',
+  'notifyAnnouncements',
+  'emailNotifications',
+];
+
+function sanitizeSocialLinksPayload(input: SocialLinks): SocialLinks {
+  const out: SocialLinks = {};
+  for (const key of ALLOWED_SOCIAL_KEYS) {
+    const raw = input[key];
+    if (typeof raw === 'string') {
+      out[key] = raw.trim().slice(0, 150);
+    }
+  }
+  return out;
+}
+
+function sanitizePrivacyPayload(input: Partial<UserPrivacySettings>): UserPrivacySettings {
+  const merged: UserPrivacySettings = {
+    ...DEFAULT_PRIVACY_SETTINGS,
+  };
+  for (const key of ALLOWED_PRIVACY_KEYS) {
+    const val = input[key];
+    if (val !== undefined) {
+      (merged as unknown as Record<string, unknown>)[key] = val;
+    }
+  }
+  return merged;
+}
+
 export async function updateMyProfile(
   uid: string,
-  patch: Partial<{
-    displayName: string;
-    username: string;
-    photoURL: string;
-    bannerUrl: string;
-    bio: string;
-    pronouns: string;
-    website: string;
-    socialLinks: SocialLinks;
-    favoriteQuote: string;
-    statusMessage: string;
-    accentColor: string;
-    staffStatus: string;
-    customAdminBanner: string;
-    pinnedAuId: string;
-    favoriteGenres: string[];
-    privacy: UserPrivacySettings;
-    twoFactorEnabled: boolean;
-  }>
-): Promise<void> {
+  patch: Partial<ProfileUpdatePatch>,
+  opts?: { isAdmin?: boolean; isOwner?: boolean }
+): Promise<PublicProfileRecord | null> {
   const clean = cleanId(uid);
   const pubPayload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
@@ -194,12 +368,7 @@ export async function updateMyProfile(
     userPayload.displayName = val;
   }
   if (patch.username !== undefined) {
-    const val =
-      patch.username
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_.-]/g, '')
-        .slice(0, 64) || 'au_creator';
+    const val = normalizeUsernameHandle(patch.username) || 'au_creator';
     pubPayload.username = val;
     userPayload.username = val;
   }
@@ -213,23 +382,29 @@ export async function updateMyProfile(
     pubPayload.bannerUrl = val;
     userPayload.bannerUrl = val;
   }
+  if (patch.bannerPosition !== undefined) {
+    const raw = patch.bannerPosition.trim().slice(0, 32);
+    const val = /^\d{1,3}% \d{1,3}%$/.test(raw) ? raw : '50% 50%';
+    pubPayload.bannerPosition = val;
+    userPayload.bannerPosition = val;
+  }
   if (patch.bio !== undefined) {
     const val = patch.bio.slice(0, 600);
     pubPayload.bio = val;
     userPayload.bio = val;
   }
   if (patch.pronouns !== undefined) {
-    const val = patch.pronouns.slice(0, 40);
+    const val = patch.pronouns.trim().slice(0, 40);
     pubPayload.pronouns = val;
     userPayload.pronouns = val;
   }
   if (patch.website !== undefined) {
-    const val = patch.website.slice(0, 300);
+    const val = patch.website.trim().slice(0, 300);
     pubPayload.website = val;
     userPayload.website = val;
   }
   if (patch.socialLinks !== undefined) {
-    const cleaned = stripUndefinedDeep(patch.socialLinks);
+    const cleaned = sanitizeSocialLinksPayload(patch.socialLinks);
     pubPayload.socialLinks = cleaned;
     userPayload.socialLinks = cleaned;
   }
@@ -243,45 +418,162 @@ export async function updateMyProfile(
     pubPayload.statusMessage = val;
     userPayload.statusMessage = val;
   }
+  if (
+    patch.writingStatus !== undefined &&
+    (WRITING_STATUS_OPTIONS as string[]).includes(patch.writingStatus)
+  ) {
+    pubPayload.writingStatus = patch.writingStatus;
+    userPayload.writingStatus = patch.writingStatus;
+  }
   if (patch.accentColor !== undefined) {
-    const val = patch.accentColor.slice(0, 32);
+    const val = patch.accentColor.trim().slice(0, 32);
     pubPayload.accentColor = val;
     userPayload.accentColor = val;
   }
-  if (patch.staffStatus !== undefined) {
-    const val = patch.staffStatus.slice(0, 80);
-    pubPayload.staffStatus = val;
-    userPayload.staffStatus = val;
-  }
-  if (patch.customAdminBanner !== undefined) {
-    const val = patch.customAdminBanner.slice(0, 240000);
-    pubPayload.customAdminBanner = val;
-    userPayload.customAdminBanner = val;
+  if (
+    patch.themePreference === 'dark' ||
+    patch.themePreference === 'light' ||
+    patch.themePreference === 'system'
+  ) {
+    pubPayload.themePreference = patch.themePreference;
+    userPayload.themePreference = patch.themePreference;
   }
   if (patch.pinnedAuId !== undefined) {
     pubPayload.pinnedAuId = patch.pinnedAuId.slice(0, 128);
   }
   if (patch.favoriteGenres !== undefined) {
-    pubPayload.favoriteGenres = patch.favoriteGenres.slice(0, 12).map((g) => g.slice(0, 40));
+    const genres = patch.favoriteGenres
+      .map((g) => String(g).trim().slice(0, 40))
+      .filter(Boolean)
+      .slice(0, 12);
+    pubPayload.favoriteGenres = genres;
+    userPayload.favoriteGenres = genres;
   }
   if (patch.privacy !== undefined) {
-    pubPayload.privacy = stripUndefinedDeep(patch.privacy);
+    const cleanedPrivacy = sanitizePrivacyPayload(patch.privacy);
+    pubPayload.privacy = cleanedPrivacy;
+    userPayload.privacy = cleanedPrivacy;
+    pubPayload.online = cleanedPrivacy.showOnlineStatus !== false;
   }
   if (patch.twoFactorEnabled !== undefined) {
     userPayload.twoFactorEnabled = Boolean(patch.twoFactorEnabled);
   }
 
-  try {
-    await updateDoc(doc(db, 'users', clean), userPayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${clean}`);
+  // Admin-only Staff Settings (never emitted for standard users; authoritatively enforced by Firestore Rules)
+  if (opts?.isAdmin === true) {
+    if (patch.staffStatus !== undefined) {
+      const val = patch.staffStatus.trim().slice(0, 80);
+      pubPayload.staffStatus = val;
+      userPayload.staffStatus = val;
+    }
+    if (patch.customAdminBanner !== undefined) {
+      const val = patch.customAdminBanner.slice(0, 240000);
+      pubPayload.customAdminBanner = val;
+      userPayload.customAdminBanner = val;
+    }
+    if (patch.verifiedAdminBadge !== undefined) {
+      const val = Boolean(patch.verifiedAdminBadge);
+      pubPayload.verifiedAdminBadge = val;
+      userPayload.verifiedAdminBadge = val;
+    }
+    if (patch.roleBadge !== undefined) {
+      const val = patch.roleBadge.trim().slice(0, 60);
+      pubPayload.roleBadge = val;
+      userPayload.roleBadge = val;
+    }
+    if (opts.isOwner === true && patch.ownerBadge !== undefined) {
+      const val = Boolean(patch.ownerBadge);
+      pubPayload.ownerBadge = val;
+      userPayload.ownerBadge = val;
+    }
+    if (patch.moderatorBadge !== undefined) {
+      const val = Boolean(patch.moderatorBadge);
+      pubPayload.moderatorBadge = val;
+      userPayload.moderatorBadge = val;
+    }
+    if (patch.staffAccentColor !== undefined) {
+      const val = patch.staffAccentColor.trim().slice(0, 32);
+      pubPayload.staffAccentColor = val;
+      userPayload.staffAccentColor = val;
+    }
+    if (patch.staffDepartment !== undefined) {
+      const val = patch.staffDepartment.trim().slice(0, 80);
+      pubPayload.staffDepartment = val;
+      userPayload.staffDepartment = val;
+    }
+    if (patch.staffDescription !== undefined) {
+      const val = patch.staffDescription.trim().slice(0, 400);
+      pubPayload.staffDescription = val;
+      userPayload.staffDescription = val;
+    }
+    if (patch.staffRoleTitle !== undefined) {
+      const val = patch.staffRoleTitle.trim().slice(0, 80);
+      pubPayload.staffRoleTitle = val;
+      userPayload.staffRoleTitle = val;
+    }
+    if (patch.staffSignature !== undefined) {
+      const val = patch.staffSignature.trim().slice(0, 160);
+      pubPayload.staffSignature = val;
+      userPayload.staffSignature = val;
+    }
   }
 
-  try {
-    await updateDoc(doc(db, 'public_profiles', clean), pubPayload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `public_profiles/${clean}`);
+  if (Object.keys(userPayload).length > 1) {
+    try {
+      await updateDoc(doc(db, 'users', clean), userPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${clean}`);
+    }
   }
+
+  if (Object.keys(pubPayload).length > 1) {
+    try {
+      await updateDoc(doc(db, 'public_profiles', clean), pubPayload);
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : '';
+      if (code === 'not-found') {
+        try {
+          const {
+            staffStatus: _s1,
+            customAdminBanner: _s2,
+            verifiedAdminBadge: _s3,
+            roleBadge: _s4,
+            ownerBadge: _s5,
+            moderatorBadge: _s6,
+            staffAccentColor: _s7,
+            staffDepartment: _s8,
+            staffDescription: _s9,
+            staffRoleTitle: _s10,
+            staffSignature: _s11,
+            ...safeCreateFields
+          } = pubPayload;
+          await setDoc(doc(db, 'public_profiles', clean), {
+            uid: clean,
+            displayName: 'AU Creator',
+            username: 'au_creator',
+            bio: '',
+            role: 'creator',
+            verifiedCreator: false,
+            followersCount: 0,
+            followingCount: 0,
+            online: true,
+            ...safeCreateFields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (createErr) {
+          handleFirestoreError(createErr, OperationType.WRITE, `public_profiles/${clean}`);
+        }
+      } else {
+        handleFirestoreError(error, OperationType.UPDATE, `public_profiles/${clean}`);
+      }
+    }
+  }
+
+  return getPublicProfile(clean).catch(() => null);
 }
 
 export interface FollowEdgeRecord {
@@ -1614,12 +1906,22 @@ export async function adminUpdateUser(
     username: string;
     photoURL: string;
     bannerUrl: string;
+    bannerPosition: string;
     bio: string;
     role: UserRole;
     verifiedCreator: boolean;
     status: AccountStatus;
     staffStatus: string;
     customAdminBanner: string;
+    verifiedAdminBadge: boolean;
+    roleBadge: string;
+    ownerBadge: boolean;
+    moderatorBadge: boolean;
+    staffAccentColor: string;
+    staffDepartment: string;
+    staffDescription: string;
+    staffRoleTitle: string;
+    staffSignature: string;
     customPermissions: Partial<Record<PermissionKey, boolean>>;
     forceLogoutAt: string;
   }>
@@ -1636,11 +1938,21 @@ export async function adminUpdateUser(
     'username',
     'photoURL',
     'bannerUrl',
+    'bannerPosition',
     'bio',
     'role',
     'verifiedCreator',
     'staffStatus',
     'customAdminBanner',
+    'verifiedAdminBadge',
+    'roleBadge',
+    'ownerBadge',
+    'moderatorBadge',
+    'staffAccentColor',
+    'staffDepartment',
+    'staffDescription',
+    'staffRoleTitle',
+    'staffSignature',
   ] as const;
   const pubPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
   let hasPubField = false;

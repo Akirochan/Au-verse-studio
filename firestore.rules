@@ -39,6 +39,7 @@ service cloud.firestore {
 
     function callerRole() {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && ('role' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
         : 'creator';
     }
@@ -110,36 +111,125 @@ service cloud.firestore {
         && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
     }
 
+    function hasNoStaffSettingsFields(data) {
+      return !('owner' in data)
+        && !('super_admin' in data)
+        && !('admin' in data)
+        && !('moderator' in data)
+        && !('verifiedAdminBadge' in data)
+        && !('staffStatus' in data)
+        && !('staffStatusBadge' in data)
+        && !('customAdminBanner' in data)
+        && !('staffBanner' in data)
+        && !('roleBadge' in data)
+        && !('ownerBadge' in data)
+        && !('moderatorBadge' in data)
+        && !('staffAccentColor' in data)
+        && !('staffDepartment' in data)
+        && !('department' in data)
+        && !('staffDescription' in data)
+        && !('staffRoleTitle' in data)
+        && !('staffSignature' in data)
+        && !('permissions' in data)
+        && !('customPermissions' in data)
+        && !('suspendedUntil' in data)
+        && !('banType' in data)
+        && !('banReason' in data)
+        && !('appealEligible' in data)
+        && !('warningCount' in data)
+        && !('reportCount' in data)
+        && !('publishingRestricted' in data)
+        && !('commentingRestricted' in data)
+        && !('messagingRestricted' in data)
+        && !('shadowBanned' in data)
+        && !('sessionEpoch' in data)
+        && !('forceLogoutAt' in data);
+    }
+
     // Entity Validation Helpers (No existing() or diff() inside)
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'username', 'email', 'photoURL', 'bannerUrl', 'bio',
-          'pronouns', 'website', 'socialLinks', 'favoriteQuote', 'statusMessage',
-          'accentColor', 'role', 'verifiedCreator', 'status', 'staffStatus',
-          'customAdminBanner', 'customPermissions', 'twoFactorEnabled',
-          'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory',
+          'uid', 'displayName', 'username', 'email', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
+          'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+          'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+          'writingStatus', 'accentColor', 'themePreference', 'profileTheme', 'profileVisibility',
+          'favoriteGenres', 'privacy', 'privacySettings', 'notificationPrefs',
+          'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
+          'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+          'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+          'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+          'staffRoleTitle', 'staffSignature', 'permissions', 'customPermissions',
+          'suspendedUntil', 'banType', 'banReason', 'appealEligible', 'warningCount', 'reportCount',
+          'publishingRestricted', 'commentingRestricted', 'messagingRestricted', 'shadowBanned', 'sessionEpoch',
+          'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory',
           'forceLogoutAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
-        && (!('username' in data) || (data.username is string && data.username.size() <= 64))
+        && (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 64))
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 250000))
-        && (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 250000))
-        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
-        && (!('pronouns' in data) || (data.pronouns is string && data.pronouns.size() <= 40))
-        && (!('website' in data) || (data.website is string && data.website.size() <= 300))
-        && (!('socialLinks' in data) || (data.socialLinks is map && data.socialLinks.size() <= 10))
-        && (!('favoriteQuote' in data) || (data.favoriteQuote is string && data.favoriteQuote.size() <= 240))
-        && (!('statusMessage' in data) || (data.statusMessage is string && data.statusMessage.size() <= 140))
-        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 32))
+        && (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 250000))
+        && (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 250000))
+        && (!('bannerUrl' in data) || data.bannerUrl == null || (data.bannerUrl is string && data.bannerUrl.size() <= 250000))
+        && (!('bannerPosition' in data) || data.bannerPosition == null || (data.bannerPosition is string && data.bannerPosition.size() <= 32))
+        && (!('bio' in data) || data.bio == null || (data.bio is string && data.bio.size() <= 600))
+        && (!('pronouns' in data) || data.pronouns == null || (data.pronouns is string && data.pronouns.size() <= 40))
+        && (!('website' in data) || data.website == null || (data.website is string && data.website.size() <= 300))
+        && (!('carrd' in data) || data.carrd == null || (data.carrd is string && data.carrd.size() <= 200))
+        && (!('socialLinks' in data) || data.socialLinks == null || (data.socialLinks is map && data.socialLinks.size() <= 12))
+        && (!('twitter' in data) || data.twitter == null || (data.twitter is string && data.twitter.size() <= 100))
+        && (!('instagram' in data) || data.instagram == null || (data.instagram is string && data.instagram.size() <= 100))
+        && (!('tiktok' in data) || data.tiktok == null || (data.tiktok is string && data.tiktok.size() <= 100))
+        && (!('discord' in data) || data.discord == null || (data.discord is string && data.discord.size() <= 100))
+        && (!('tumblr' in data) || data.tumblr == null || (data.tumblr is string && data.tumblr.size() <= 100))
+        && (!('youtube' in data) || data.youtube == null || (data.youtube is string && data.youtube.size() <= 150))
+        && (!('pinterest' in data) || data.pinterest == null || (data.pinterest is string && data.pinterest.size() <= 100))
+        && (!('favoriteQuote' in data) || data.favoriteQuote == null || (data.favoriteQuote is string && data.favoriteQuote.size() <= 240))
+        && (!('statusMessage' in data) || data.statusMessage == null || (data.statusMessage is string && data.statusMessage.size() <= 140))
+        && (!('writingStatus' in data) || data.writingStatus == null || data.writingStatus in ['Writing', 'On Hiatus', 'Completed', 'Planning', 'Rewriting', 'Open to Collab'])
+        && (!('accentColor' in data) || data.accentColor == null || (data.accentColor is string && data.accentColor.size() <= 32))
+        && (!('themePreference' in data) || data.themePreference == null || data.themePreference in ['dark', 'light', 'system'])
+        && (!('profileTheme' in data) || data.profileTheme == null || data.profileTheme in ['dark', 'light', 'system'])
+        && (!('profileVisibility' in data) || data.profileVisibility == null || data.profileVisibility in ['public', 'private'])
+        && (!('favoriteGenres' in data) || data.favoriteGenres == null || isValidStringArray(data.favoriteGenres, 12, 40))
+        && (!('privacy' in data) || data.privacy == null || (data.privacy is map && data.privacy.size() <= 25))
+        && (!('privacySettings' in data) || data.privacySettings == null || (data.privacySettings is map && data.privacySettings.size() <= 25))
+        && (!('notificationPrefs' in data) || data.notificationPrefs == null || (data.notificationPrefs is map && data.notificationPrefs.size() <= 20))
         && (!('role' in data) || validRoleEnum(data.role))
+        && (!('owner' in data) || data.owner is bool)
+        && (!('super_admin' in data) || data.super_admin is bool)
+        && (!('admin' in data) || data.admin is bool)
+        && (!('moderator' in data) || data.moderator is bool)
         && (!('verifiedCreator' in data) || data.verifiedCreator is bool)
         && (!('status' in data) || data.status in ['active', 'disabled', 'suspended', 'banned', 'deleted'])
         && (!('staffStatus' in data) || (data.staffStatus is string && data.staffStatus.size() <= 80))
+        && (!('staffStatusBadge' in data) || (data.staffStatusBadge is string && data.staffStatusBadge.size() <= 80))
         && (!('customAdminBanner' in data) || (data.customAdminBanner is string && data.customAdminBanner.size() <= 250000))
+        && (!('staffBanner' in data) || (data.staffBanner is string && data.staffBanner.size() <= 250000))
+        && (!('verifiedAdminBadge' in data) || data.verifiedAdminBadge is bool)
+        && (!('roleBadge' in data) || (data.roleBadge is string && data.roleBadge.size() <= 60))
+        && (!('ownerBadge' in data) || data.ownerBadge is bool)
+        && (!('moderatorBadge' in data) || data.moderatorBadge is bool)
+        && (!('staffAccentColor' in data) || (data.staffAccentColor is string && data.staffAccentColor.size() <= 32))
+        && (!('staffDepartment' in data) || (data.staffDepartment is string && data.staffDepartment.size() <= 80))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 80))
+        && (!('staffDescription' in data) || (data.staffDescription is string && data.staffDescription.size() <= 400))
+        && (!('staffRoleTitle' in data) || (data.staffRoleTitle is string && data.staffRoleTitle.size() <= 80))
+        && (!('staffSignature' in data) || (data.staffSignature is string && data.staffSignature.size() <= 160))
+        && (!('permissions' in data) || ((data.permissions is map && data.permissions.size() <= 30) || isValidStringArray(data.permissions, 30, 60)))
         && (!('customPermissions' in data) || (data.customPermissions is map && data.customPermissions.size() <= 30))
+        && (!('suspendedUntil' in data) || data.suspendedUntil == null || data.suspendedUntil is timestamp || (data.suspendedUntil is string && data.suspendedUntil.size() <= 64))
+        && (!('banType' in data) || data.banType == null || (data.banType is string && data.banType.size() <= 64))
+        && (!('banReason' in data) || data.banReason == null || (data.banReason is string && data.banReason.size() <= 600))
+        && (!('appealEligible' in data) || data.appealEligible is bool)
+        && (!('warningCount' in data) || (data.warningCount is number && data.warningCount >= 0))
+        && (!('reportCount' in data) || (data.reportCount is number && data.reportCount >= 0))
+        && (!('publishingRestricted' in data) || data.publishingRestricted is bool)
+        && (!('commentingRestricted' in data) || data.commentingRestricted is bool)
+        && (!('messagingRestricted' in data) || data.messagingRestricted is bool)
+        && (!('shadowBanned' in data) || data.shadowBanned is bool)
+        && (!('sessionEpoch' in data) || (data.sessionEpoch is number && data.sessionEpoch >= 0) || (data.sessionEpoch is string && data.sessionEpoch.size() <= 64))
         && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
         && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64))
         && (!('lastActiveAt' in data) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 64))
@@ -153,31 +243,70 @@ service cloud.firestore {
     function isValidPublicProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'username', 'role', 'verifiedCreator', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'username', 'photoURL', 'bannerUrl', 'bio',
-          'pronouns', 'website', 'socialLinks', 'favoriteQuote', 'statusMessage',
-          'accentColor', 'role', 'verifiedCreator', 'staffStatus', 'customAdminBanner',
-          'pinnedAuId', 'favoriteGenres', 'privacy', 'followersCount', 'followingCount',
-          'online', 'lastActiveAt', 'createdAt', 'updatedAt'
+          'uid', 'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
+          'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+          'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+          'writingStatus', 'accentColor', 'themePreference', 'profileTheme', 'profileVisibility',
+          'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
+          'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+          'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+          'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+          'staffRoleTitle', 'staffSignature', 'pinnedAuId', 'favoriteGenres',
+          'privacy', 'privacySettings', 'notificationPrefs',
+          'followersCount', 'followingCount', 'online', 'lastActiveAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 64
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 250000))
-        && (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 250000))
-        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
-        && (!('pronouns' in data) || (data.pronouns is string && data.pronouns.size() <= 40))
-        && (!('website' in data) || (data.website is string && data.website.size() <= 300))
-        && (!('socialLinks' in data) || (data.socialLinks is map && data.socialLinks.size() <= 10))
-        && (!('favoriteQuote' in data) || (data.favoriteQuote is string && data.favoriteQuote.size() <= 240))
-        && (!('statusMessage' in data) || (data.statusMessage is string && data.statusMessage.size() <= 140))
-        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 32))
+        && (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 250000))
+        && (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 250000))
+        && (!('bannerUrl' in data) || data.bannerUrl == null || (data.bannerUrl is string && data.bannerUrl.size() <= 250000))
+        && (!('bannerPosition' in data) || data.bannerPosition == null || (data.bannerPosition is string && data.bannerPosition.size() <= 32))
+        && (!('bio' in data) || data.bio == null || (data.bio is string && data.bio.size() <= 600))
+        && (!('pronouns' in data) || data.pronouns == null || (data.pronouns is string && data.pronouns.size() <= 40))
+        && (!('website' in data) || data.website == null || (data.website is string && data.website.size() <= 300))
+        && (!('carrd' in data) || data.carrd == null || (data.carrd is string && data.carrd.size() <= 200))
+        && (!('socialLinks' in data) || data.socialLinks == null || (data.socialLinks is map && data.socialLinks.size() <= 12))
+        && (!('twitter' in data) || data.twitter == null || (data.twitter is string && data.twitter.size() <= 100))
+        && (!('instagram' in data) || data.instagram == null || (data.instagram is string && data.instagram.size() <= 100))
+        && (!('tiktok' in data) || data.tiktok == null || (data.tiktok is string && data.tiktok.size() <= 100))
+        && (!('discord' in data) || data.discord == null || (data.discord is string && data.discord.size() <= 100))
+        && (!('tumblr' in data) || data.tumblr == null || (data.tumblr is string && data.tumblr.size() <= 100))
+        && (!('youtube' in data) || data.youtube == null || (data.youtube is string && data.youtube.size() <= 150))
+        && (!('pinterest' in data) || data.pinterest == null || (data.pinterest is string && data.pinterest.size() <= 100))
+        && (!('favoriteQuote' in data) || data.favoriteQuote == null || (data.favoriteQuote is string && data.favoriteQuote.size() <= 240))
+        && (!('statusMessage' in data) || data.statusMessage == null || (data.statusMessage is string && data.statusMessage.size() <= 140))
+        && (!('writingStatus' in data) || data.writingStatus == null || data.writingStatus in ['Writing', 'On Hiatus', 'Completed', 'Planning', 'Rewriting', 'Open to Collab'])
+        && (!('accentColor' in data) || data.accentColor == null || (data.accentColor is string && data.accentColor.size() <= 32))
+        && (!('themePreference' in data) || data.themePreference == null || data.themePreference in ['dark', 'light', 'system'])
+        && (!('profileTheme' in data) || data.profileTheme == null || data.profileTheme in ['dark', 'light', 'system'])
+        && (!('profileVisibility' in data) || data.profileVisibility == null || data.profileVisibility in ['public', 'private'])
         && validRoleEnum(data.role)
+        && (!('owner' in data) || data.owner is bool)
+        && (!('super_admin' in data) || data.super_admin is bool)
+        && (!('admin' in data) || data.admin is bool)
+        && (!('moderator' in data) || data.moderator is bool)
         && data.verifiedCreator is bool
+        && (!('status' in data) || data.status in ['active', 'disabled', 'suspended', 'banned', 'deleted'])
         && (!('staffStatus' in data) || (data.staffStatus is string && data.staffStatus.size() <= 80))
+        && (!('staffStatusBadge' in data) || (data.staffStatusBadge is string && data.staffStatusBadge.size() <= 80))
         && (!('customAdminBanner' in data) || (data.customAdminBanner is string && data.customAdminBanner.size() <= 250000))
-        && (!('pinnedAuId' in data) || (data.pinnedAuId is string && data.pinnedAuId.size() <= 128))
-        && (!('favoriteGenres' in data) || isValidStringArray(data.favoriteGenres, 12, 40))
-        && (!('privacy' in data) || (data.privacy is map && data.privacy.size() <= 25))
+        && (!('staffBanner' in data) || (data.staffBanner is string && data.staffBanner.size() <= 250000))
+        && (!('verifiedAdminBadge' in data) || data.verifiedAdminBadge is bool)
+        && (!('roleBadge' in data) || (data.roleBadge is string && data.roleBadge.size() <= 60))
+        && (!('ownerBadge' in data) || data.ownerBadge is bool)
+        && (!('moderatorBadge' in data) || data.moderatorBadge is bool)
+        && (!('staffAccentColor' in data) || (data.staffAccentColor is string && data.staffAccentColor.size() <= 32))
+        && (!('staffDepartment' in data) || (data.staffDepartment is string && data.staffDepartment.size() <= 80))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 80))
+        && (!('staffDescription' in data) || (data.staffDescription is string && data.staffDescription.size() <= 400))
+        && (!('staffRoleTitle' in data) || (data.staffRoleTitle is string && data.staffRoleTitle.size() <= 80))
+        && (!('staffSignature' in data) || (data.staffSignature is string && data.staffSignature.size() <= 160))
+        && (!('pinnedAuId' in data) || data.pinnedAuId == null || (data.pinnedAuId is string && data.pinnedAuId.size() <= 128))
+        && (!('favoriteGenres' in data) || data.favoriteGenres == null || isValidStringArray(data.favoriteGenres, 12, 40))
+        && (!('privacy' in data) || data.privacy == null || (data.privacy is map && data.privacy.size() <= 25))
+        && (!('privacySettings' in data) || data.privacySettings == null || (data.privacySettings is map && data.privacySettings.size() <= 25))
+        && (!('notificationPrefs' in data) || data.notificationPrefs == null || (data.notificationPrefs is map && data.notificationPrefs.size() <= 20))
         && (!('followersCount' in data) || (data.followersCount is number && data.followersCount >= 0))
         && (!('followingCount' in data) || (data.followingCount is number && data.followingCount >= 0))
         && (!('online' in data) || data.online is bool)
@@ -656,7 +785,7 @@ service cloud.firestore {
         && incoming().uid == request.auth.uid
         && (!('verifiedCreator' in incoming()) || incoming().verifiedCreator == false)
         && (!('status' in incoming()) || incoming().status == 'active')
-        && !('customPermissions' in incoming())
+        && hasNoStaffSettingsFields(incoming())
         && (
           !('role' in incoming())
           || incoming().role in ['creator', 'user', 'reader']
@@ -672,29 +801,52 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'email', 'photoURL', 'bannerUrl', 'bio',
-            'pronouns', 'website', 'socialLinks', 'favoriteQuote', 'statusMessage',
-            'accentColor', 'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt',
-            'lastDeviceLabel', 'loginHistory', 'updatedAt'
+            'displayName', 'username', 'email', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
+            'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+            'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+            'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
+            'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
+            'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
           ]))
-          || (isOwner(userId) && isStaff() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'email', 'photoURL', 'bannerUrl', 'bio',
-            'pronouns', 'website', 'socialLinks', 'favoriteQuote', 'statusMessage',
-            'accentColor', 'staffStatus', 'customAdminBanner', 'twoFactorEnabled',
-            'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
-          ]))
+          || (isOwner(userId) && isAdmin()
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge']) || isOwnerAccount())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'username', 'email', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
+              'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+              'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+              'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
+              'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
+              'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+              'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+              'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+              'staffRoleTitle', 'staffSignature', 'twoFactorEnabled',
+              'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
+            ]))
           || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
-          || (isOwner(userId) && hasAdminInvite() && existing().role in ['user', 'creator', 'reader'] && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'updatedAt']))
-          || (isAdmin() && !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'photoURL', 'bannerUrl', 'bio', 'role',
-            'verifiedCreator', 'status', 'staffStatus', 'customAdminBanner',
-            'customPermissions', 'forceLogoutAt', 'updatedAt'
-          ]))
-          || (isStaff() && !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']) && incoming().diff(existing()).affectedKeys().hasOnly([
+          || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'updatedAt']))
+          || (isAdmin() && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
+            && (!('role' in incoming()) || ('role' in existing() && incoming().role == existing().role) || incoming().role != 'owner' || isOwnerAccount())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
+              'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+              'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+              'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
+              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+              'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
+              'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+              'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+              'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+              'staffRoleTitle', 'staffSignature', 'permissions', 'customPermissions',
+              'suspendedUntil', 'banType', 'banReason', 'appealEligible', 'warningCount', 'reportCount',
+              'publishingRestricted', 'commentingRestricted', 'messagingRestricted', 'shadowBanned',
+              'sessionEpoch', 'forceLogoutAt', 'updatedAt'
+            ]))
+          || (isStaff() && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])) && incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'verifiedCreator', 'forceLogoutAt', 'updatedAt'
           ]))
         );
-      allow delete: if isValidId(userId) && (isOwner(userId) || (isAdmin() && !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])));
+      allow delete: if isValidId(userId) && (isOwner(userId) || (isAdmin() && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))));
 
       match /folders/{folderId} {
         allow get: if isValidId(userId) && isValidId(folderId) && isOwner(userId);
@@ -743,6 +895,7 @@ service cloud.firestore {
         && incoming().uid == request.auth.uid
         && callerAuthorRoleValid(incoming().role)
         && incoming().verifiedCreator == false
+        && hasNoStaffSettingsFields(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
@@ -752,21 +905,49 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isOwner(userId) && incoming().role == existing().role && incoming().verifiedCreator == existing().verifiedCreator && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'photoURL', 'bannerUrl', 'bio', 'pronouns',
-            'website', 'socialLinks', 'favoriteQuote', 'statusMessage', 'accentColor',
-            'pinnedAuId', 'favoriteGenres', 'privacy', 'online', 'lastActiveAt', 'updatedAt'
+            'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
+            'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+            'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+            'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
+            'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+            'pinnedAuId', 'online', 'lastActiveAt', 'updatedAt'
           ]))
-          || (isOwner(userId) && isStaff() && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'photoURL', 'bannerUrl', 'bio', 'pronouns',
-            'website', 'socialLinks', 'favoriteQuote', 'statusMessage', 'accentColor',
-            'staffStatus', 'customAdminBanner', 'pinnedAuId', 'favoriteGenres',
-            'privacy', 'online', 'lastActiveAt', 'updatedAt'
-          ]))
+          || (isOwner(userId) && isAdmin()
+            && incoming().role == existing().role
+            && incoming().verifiedCreator == existing().verifiedCreator
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge']) || isOwnerAccount())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
+              'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+              'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+              'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
+              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+              'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+              'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+              'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+              'staffRoleTitle', 'staffSignature', 'pinnedAuId', 'online', 'lastActiveAt', 'updatedAt'
+            ]))
           || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verifiedCreator', 'updatedAt']))
-          || (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'photoURL', 'bannerUrl', 'bio', 'role',
-            'verifiedCreator', 'staffStatus', 'customAdminBanner', 'updatedAt'
-          ]))
+          || (isAdmin()
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
+            && (incoming().role == existing().role || incoming().role != 'owner' || isOwnerAccount())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
+              'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+              'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+              'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
+              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+              'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
+              'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+              'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+              'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+              'staffRoleTitle', 'staffSignature', 'updatedAt'
+            ]))
+          || (isStaff()
+            && incoming().role in ['creator', 'verified_creator']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'verifiedCreator', 'updatedAt'
+            ]))
         );
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 

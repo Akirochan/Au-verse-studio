@@ -138,6 +138,33 @@ export default function App() {
     }
   }, []);
 
+  const handleProfileSaved = useCallback(
+    async (updatedProfile?: PublicProfileRecord | null) => {
+      if (updatedProfile?.uid) {
+        setPublicProfiles((prev) => ({
+          ...prev,
+          [updatedProfile.uid]: updatedProfile,
+        }));
+      }
+      if (authUser?.uid) {
+        getDoc(doc(db, 'users', authUser.uid))
+          .then((snap) => {
+            if (snap.exists()) {
+              setTwoFactorEnabled(Boolean(snap.data().twoFactorEnabled));
+            }
+          })
+          .catch(() => undefined);
+      }
+      await Promise.all([
+        refreshPublicProfiles(),
+        listPublishedAus({ uid: authUser?.uid, isStaff })
+          .then((latest) => setPublishedAus(latest))
+          .catch(() => undefined),
+      ]);
+    },
+    [authUser?.uid, isStaff, refreshPublicProfiles]
+  );
+
   const reloadAnnouncements = useCallback(async () => {
     try {
       const latest = await listAnnouncements();
@@ -149,12 +176,15 @@ export default function App() {
 
   const reloadPublishedAus = useCallback(async () => {
     try {
-      const latest = await listPublishedAus();
+      const latest = await listPublishedAus({
+        uid: authUser?.uid,
+        isStaff,
+      });
       setPublishedAus(latest);
     } catch {
       // Ignore refresh error
     }
-  }, []);
+  }, [authUser?.uid, isStaff]);
 
   const reloadWebsiteSettings = useCallback(async () => {
     try {
@@ -216,6 +246,8 @@ export default function App() {
           setAccountStatus(syncRes.status);
         }
 
+        const resolvedStaffHint =
+          isOwnerEmail(userEmail) || isStaffRole(syncRes?.role);
         const [
           role,
           cloudProjects,
@@ -231,7 +263,9 @@ export default function App() {
           ),
           loadCloudProjects(user.uid).catch(() => []),
           listAnnouncements().catch(() => [] as AnnouncementRecord[]),
-          listPublishedAus().catch(() => [] as PublishedAuRecord[]),
+          listPublishedAus({ uid: user.uid, isStaff: resolvedStaffHint }).catch(
+            () => [] as PublishedAuRecord[]
+          ),
           listPublicProfiles().catch(() => [] as PublicProfileRecord[]),
           getWebsiteSettings().catch(() => DEFAULT_WEBSITE_SETTINGS),
           listMyNotifications(user.uid).catch(() => [] as UserNotificationRecord[]),
@@ -255,6 +289,13 @@ export default function App() {
           profileMap[p.uid] = p;
         }
         setPublicProfiles(profileMap);
+        const myPref = profileMap[user.uid]?.themePreference;
+        if (myPref === 'dark' || myPref === 'light') {
+          useStudioStore.getState().setUiTheme(myPref);
+        } else if (myPref === 'system' && typeof window !== 'undefined') {
+          const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+          useStudioStore.getState().setUiTheme(prefersDark ? 'dark' : 'light');
+        }
         setWebsiteSettings(settings);
         setMyNotifications(notifs);
         setSaveStatus('saved');
@@ -757,7 +798,8 @@ export default function App() {
                 myProfile={myProfile}
                 publicProfiles={publicProfiles}
                 publishedAus={publishedAus}
-                onProfileSaved={refreshPublicProfiles}
+                twoFactorEnabledInitial={twoFactorEnabled}
+                onProfileSaved={handleProfileSaved}
                 onReadPublishedAu={(au) => setReadingAu(au)}
                 onOpenPrivacy={() => setPrivacyModalOpen(true)}
                 onOpenAppeals={() => setAppealsModalOpen(true)}
@@ -773,7 +815,7 @@ export default function App() {
                 authUserUid={authUser.uid}
                 myProfile={myProfile}
                 twoFactorEnabledInitial={twoFactorEnabled}
-                onSaved={refreshPublicProfiles}
+                onSaved={handleProfileSaved}
               />
               <ReportModal authUser={authUser} />
             </>

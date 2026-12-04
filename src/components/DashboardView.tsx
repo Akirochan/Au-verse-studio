@@ -526,6 +526,10 @@ export function DashboardView({
                   <RoleTag
                     role={myProfile?.role || userRole}
                     verifiedCreator={myProfile?.verifiedCreator}
+                    verifiedAdminBadge={myProfile?.verifiedAdminBadge}
+                    ownerBadge={myProfile?.ownerBadge}
+                    moderatorBadge={myProfile?.moderatorBadge}
+                    roleBadge={myProfile?.roleBadge}
                     compact
                   />
                 </div>
@@ -571,7 +575,7 @@ export function DashboardView({
                 </p>
               </div>
               <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
-                by {latestAnnouncement.authorName}
+                by {publicProfiles[latestAnnouncement.authorId]?.displayName || latestAnnouncement.authorName}
               </span>
             </div>
           )}
@@ -671,6 +675,10 @@ export function DashboardView({
                             <RoleTag
                               role={creator.role}
                               verifiedCreator={creator.verifiedCreator}
+                              verifiedAdminBadge={creator.verifiedAdminBadge}
+                              ownerBadge={creator.ownerBadge}
+                              moderatorBadge={creator.moderatorBadge}
+                              roleBadge={creator.roleBadge}
                               compact
                             />
                           </div>
@@ -845,6 +853,10 @@ export function DashboardView({
                                 <RoleTag
                                   role={displayRole}
                                   verifiedCreator={verified}
+                                  verifiedAdminBadge={liveAuthor?.verifiedAdminBadge}
+                                  ownerBadge={liveAuthor?.ownerBadge}
+                                  moderatorBadge={liveAuthor?.moderatorBadge}
+                                  roleBadge={liveAuthor?.roleBadge}
                                   compact
                                 />
                               </div>

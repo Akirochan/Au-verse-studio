@@ -1,48 +1,186 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertCircle,
+  Award,
   BadgeCheck,
+  Bell,
   Bookmark,
   BookOpen,
+  Calendar,
   Check,
+  CheckCircle2,
+  Copy,
+  Crop,
+  Crown,
   Edit3,
   ExternalLink,
+  Eye,
   Flag,
   Globe,
+  Heart,
   ImagePlus,
   Lock,
+  Move,
+  Palette,
   Pin,
+  Plus,
   Quote,
+  RotateCcw,
   Save,
   Scale,
   Shield,
+  ShieldCheck,
   Sparkles,
+  Star,
+  Trash2,
   UserCheck,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { PublishedAuRecord, UserRole } from '../../lib/firestoreSync';
+import { isOwnerEmail, PublishedAuRecord, UserRole } from '../../lib/firestoreSync';
 import {
   BookmarkRecord,
+  checkUsernameAvailability,
   FollowEdgeRecord,
+  getFriendlyProfileErrorMessage,
   listBookmarks,
   listFollowers,
   listFollowing,
+  normalizeUsernameHandle,
   submitVerificationRequest,
   toggleFollowUser,
   updateMyProfile,
 } from '../../lib/moderationSync';
-import { readAndCompressImage } from '../../lib/imageUtils';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
+  DEFAULT_PRIVACY_SETTINGS,
+  isFullAdminRole,
   isStaffRole,
   PublicProfileRecord,
   sanitizeSafeHttpUrl,
   SocialLinks,
+  ThemePreference,
+  UserPrivacySettings,
+  WRITING_STATUS_OPTIONS,
+  WritingStatus,
 } from '../../types/moderation';
 import { RoleTag } from '../RoleTag';
+import { ImageCropperModal } from './ImageCropperModal';
 
 type ProfileTab = 'aus' | 'reading' | 'followers' | 'following';
+type EditorSection = 'identity' | 'social' | 'privacy' | 'staff';
+
+const PRESET_GENRES = [
+  'Angst',
+  'Fluff',
+  'Slow Burn',
+  'Enemies to Lovers',
+  'Campus AU',
+  'Sci-Fi',
+  'Mystery',
+  'Soulmate AU',
+  'Found Family',
+  'Slice of Life',
+  'Thriller',
+  'Fantasy',
+];
+
+const ACCENT_SWATCHES = [
+  '#0EA5E9',
+  '#38BDF8',
+  '#6366F1',
+  '#8B5CF6',
+  '#EC4899',
+  '#F43F5E',
+  '#F59E0B',
+  '#10B981',
+  '#14B8A6',
+];
+
+interface DraftProfileForm {
+  displayName: string;
+  username: string;
+  photoURL: string;
+  bannerUrl: string;
+  bannerPosition: string;
+  bio: string;
+  pronouns: string;
+  website: string;
+  favoriteQuote: string;
+  statusMessage: string;
+  writingStatus: WritingStatus;
+  accentColor: string;
+  themePreference: ThemePreference;
+  favoriteGenres: string[];
+  socialLinks: SocialLinks;
+  privacy: UserPrivacySettings;
+  twoFactorEnabled: boolean;
+  // Admin-only Staff Settings
+  staffStatus: string;
+  customAdminBanner: string;
+  verifiedAdminBadge: boolean;
+  roleBadge: string;
+  ownerBadge: boolean;
+  moderatorBadge: boolean;
+  staffAccentColor: string;
+  staffDepartment: string;
+  staffDescription: string;
+  staffRoleTitle: string;
+  staffSignature: string;
+}
+
+function parsePositionPercent(pos: string | undefined): { x: number; y: number } {
+  if (!pos) return { x: 50, y: 50 };
+  const parts = pos.trim().split(/\s+/);
+  const px = parseFloat(parts[0] || '50');
+  const py = parseFloat(parts[1] || '50');
+  return {
+    x: Number.isFinite(px) ? Math.max(0, Math.min(100, px)) : 50,
+    y: Number.isFinite(py) ? Math.max(0, Math.min(100, py)) : 50,
+  };
+}
+
+function buildSocialUrl(network: keyof SocialLinks, rawHandle: string): string | null {
+  const val = rawHandle.trim();
+  if (!val) return null;
+  if (/^https?:\/\//i.test(val)) {
+    return sanitizeSafeHttpUrl(val) || null;
+  }
+  const clean = val.replace(/^@+/, '');
+  switch (network) {
+    case 'carrd':
+      return sanitizeSafeHttpUrl(clean.includes('.') ? `https://${clean}` : `https://${clean}.carrd.co`) || null;
+    case 'twitter':
+      return `https://x.com/${encodeURIComponent(clean)}`;
+    case 'instagram':
+      return `https://instagram.com/${encodeURIComponent(clean)}`;
+    case 'tiktok':
+      return `https://www.tiktok.com/@${encodeURIComponent(clean)}`;
+    case 'tumblr':
+      return clean.includes('.') ? sanitizeSafeHttpUrl(`https://${clean}`) || null : `https://${encodeURIComponent(clean)}.tumblr.com`;
+    case 'pinterest':
+      return `https://www.pinterest.com/${encodeURIComponent(clean)}`;
+    case 'youtube':
+      return clean.startsWith('UC') && clean.length > 16
+        ? `https://www.youtube.com/channel/${encodeURIComponent(clean)}`
+        : `https://www.youtube.com/@${encodeURIComponent(clean)}`;
+    case 'discord':
+      return null;
+  }
+}
+
+const SOCIAL_NETWORK_LABELS: { key: keyof SocialLinks; label: string; placeholder: string }[] = [
+  { key: 'carrd', label: 'Carrd Link', placeholder: 'yourname.carrd.co' },
+  { key: 'twitter', label: 'X (Twitter)', placeholder: '@username' },
+  { key: 'instagram', label: 'Instagram', placeholder: '@username' },
+  { key: 'tiktok', label: 'TikTok', placeholder: '@username' },
+  { key: 'discord', label: 'Discord', placeholder: 'username' },
+  { key: 'tumblr', label: 'Tumblr', placeholder: 'blogname' },
+  { key: 'pinterest', label: 'Pinterest', placeholder: '@username' },
+  { key: 'youtube', label: 'YouTube', placeholder: '@channel' },
+];
 
 export function ProfileModal({
   authUser,
@@ -50,6 +188,7 @@ export function ProfileModal({
   myProfile,
   publicProfiles,
   publishedAus,
+  twoFactorEnabledInitial = false,
   onProfileSaved,
   onReadPublishedAu,
   onOpenPrivacy,
@@ -60,7 +199,8 @@ export function ProfileModal({
   myProfile: PublicProfileRecord | null;
   publicProfiles: Record<string, PublicProfileRecord>;
   publishedAus: PublishedAuRecord[];
-  onProfileSaved: () => void;
+  twoFactorEnabledInitial?: boolean;
+  onProfileSaved: (updatedProfile?: PublicProfileRecord | null) => void;
   onReadPublishedAu: (au: PublishedAuRecord) => void;
   onOpenPrivacy: () => void;
   onOpenAppeals: () => void;
@@ -71,38 +211,100 @@ export function ProfileModal({
     setProfileModalOpen,
     setViewingProfileUid,
     setReportModalTarget,
+    setUiTheme,
     pushToast,
   } = useStudioStore();
 
   const targetUid = viewingProfileUid || authUser.uid;
   const isOwnProfile = targetUid === authUser.uid;
+  const isFullAdmin = isFullAdminRole(userRole);
+  const isOwnerUser = isOwnerEmail(authUser.email) || userRole === 'owner';
+
   const profile = isOwnProfile
     ? myProfile || publicProfiles[authUser.uid]
     : publicProfiles[targetUid];
 
   const [tab, setTab] = useState<ProfileTab>('aus');
   const [editing, setEditing] = useState(false);
+  const [editorSection, setEditorSection] = useState<EditorSection>('identity');
+  const [previewChanges, setPreviewChanges] = useState(false);
+
   const [followers, setFollowers] = useState<FollowEdgeRecord[]>([]);
   const [following, setFollowing] = useState<FollowEdgeRecord[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [amIFollowing, setAmIFollowing] = useState(false);
   const [loadingSocial, setLoadingSocial] = useState(false);
 
-  // Edit fields
-  const [displayName, setDisplayName] = useState('');
-  const [username, setUsername] = useState('');
-  const [photoURL, setPhotoURL] = useState('');
-  const [bannerUrl, setBannerUrl] = useState('');
-  const [bio, setBio] = useState('');
-  const [pronouns, setPronouns] = useState('');
-  const [website, setWebsite] = useState('');
-  const [favoriteQuote, setFavoriteQuote] = useState('');
-  const [statusMessage, setStatusMessage] = useState('');
-  const [accentColor, setAccentColor] = useState('#0EA5E9');
-  const [genresText, setGenresText] = useState('');
-  const [socialLinks, setSocialLinks] = useState<SocialLinks>({});
-  const [staffStatus, setStaffStatus] = useState('');
+  const buildFormFromProfile = useCallback(
+    (src?: PublicProfileRecord | null): DraftProfileForm => ({
+      displayName: src?.displayName || authUser.displayName || 'AU Creator',
+      username: src?.username || 'au_creator',
+      photoURL: src?.photoURL ?? authUser.photoURL ?? '',
+      bannerUrl: src?.bannerUrl || '',
+      bannerPosition: src?.bannerPosition || '50% 50%',
+      bio: src?.bio || '',
+      pronouns: src?.pronouns || '',
+      website: src?.website || '',
+      favoriteQuote: src?.favoriteQuote || '',
+      statusMessage: src?.statusMessage || '',
+      writingStatus: src?.writingStatus || 'Writing',
+      accentColor: src?.accentColor || '#0EA5E9',
+      themePreference: src?.themePreference || 'dark',
+      favoriteGenres: src?.favoriteGenres || [],
+      socialLinks: { ...(src?.socialLinks || {}) },
+      privacy: {
+        ...DEFAULT_PRIVACY_SETTINGS,
+        ...(src?.privacy || {}),
+      },
+      twoFactorEnabled: Boolean(twoFactorEnabledInitial),
+      staffStatus: src?.staffStatus || '',
+      customAdminBanner: src?.customAdminBanner || '',
+      verifiedAdminBadge: Boolean(src?.verifiedAdminBadge),
+      roleBadge: src?.roleBadge || '',
+      ownerBadge: Boolean(src?.ownerBadge),
+      moderatorBadge: Boolean(src?.moderatorBadge),
+      staffAccentColor: src?.staffAccentColor || '#0EA5E9',
+      staffDepartment: src?.staffDepartment || '',
+      staffDescription: src?.staffDescription || '',
+      staffRoleTitle: src?.staffRoleTitle || '',
+      staffSignature: src?.staffSignature || '',
+    }),
+    [authUser.displayName, authUser.photoURL, twoFactorEnabledInitial]
+  );
+
+  const [initialForm, setInitialForm] = useState<DraftProfileForm>(() =>
+    buildFormFromProfile(profile)
+  );
+  const [form, setForm] = useState<DraftProfileForm>(() => buildFormFromProfile(profile));
+  const [customGenreInput, setCustomGenreInput] = useState('');
+
+  // Username availability checker
+  const [usernameStatus, setUsernameStatus] = useState<{
+    state: 'idle' | 'checking' | 'available' | 'unavailable';
+    message?: string;
+  }>({ state: 'idle' });
+
+  // Save state & friendly error / success animation
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [saveSuccessVisible, setSaveSuccessVisible] = useState(false);
+
+  // Image cropper state
+  const [cropperState, setCropperState] = useState<{
+    open: boolean;
+    src: string;
+    mode: 'avatar' | 'banner';
+    target: 'avatar' | 'banner' | 'staffBanner';
+  }>({ open: false, src: '', mode: 'avatar', target: 'avatar' });
+
+  // Interactive banner focal drag ref
+  const bannerDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
 
   // Verification request state
   const [showVerifyForm, setShowVerifyForm] = useState(false);
@@ -132,27 +334,51 @@ export function ProfileModal({
     if (isProfileModalOpen) {
       setTab('aus');
       setEditing(false);
+      setEditorSection('identity');
+      setPreviewChanges(false);
       setShowVerifyForm(false);
+      setSaveError('');
+      setSaveSuccessVisible(false);
       loadSocialData();
     }
   }, [isProfileModalOpen, targetUid, loadSocialData]);
 
   useEffect(() => {
     if (!profile) return;
-    setDisplayName(profile.displayName || authUser.displayName || 'AU Creator');
-    setUsername(profile.username || 'au_creator');
-    setPhotoURL(profile.photoURL || authUser.photoURL || '');
-    setBannerUrl(profile.bannerUrl || '');
-    setBio(profile.bio || '');
-    setPronouns(profile.pronouns || '');
-    setWebsite(profile.website || '');
-    setFavoriteQuote(profile.favoriteQuote || '');
-    setStatusMessage(profile.statusMessage || '');
-    setAccentColor(profile.accentColor || '#0EA5E9');
-    setGenresText((profile.favoriteGenres || []).join(', '));
-    setSocialLinks(profile.socialLinks || {});
-    setStaffStatus(profile.staffStatus || '');
-  }, [profile, authUser.displayName, authUser.photoURL]);
+    const next = buildFormFromProfile(profile);
+    setInitialForm(next);
+    if (!editing) {
+      setForm(next);
+    }
+  }, [profile, buildFormFromProfile, editing]);
+
+  // Debounced live username availability check when editing
+  useEffect(() => {
+    if (!editing || !isOwnProfile) return;
+    const normalizedCurrent = normalizeUsernameHandle(form.username);
+    const normalizedInitial = normalizeUsernameHandle(initialForm.username);
+    if (normalizedCurrent === normalizedInitial && normalizedCurrent.length >= 3) {
+      setUsernameStatus({ state: 'available', message: 'Current username' });
+      return;
+    }
+
+    setUsernameStatus({ state: 'checking' });
+    const timer = window.setTimeout(async () => {
+      const res = await checkUsernameAvailability(form.username, authUser.uid);
+      if (res.available) {
+        setUsernameStatus({ state: 'available', message: `@${res.normalized} is available` });
+      } else {
+        setUsernameStatus({ state: 'unavailable', message: res.reason });
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [editing, isOwnProfile, form.username, initialForm.username, authUser.uid]);
+
+  const isDirty = useMemo(
+    () => JSON.stringify(form) !== JSON.stringify(initialForm),
+    [form, initialForm]
+  );
 
   const userAus = useMemo(() => {
     return publishedAus
@@ -173,80 +399,275 @@ export function ProfileModal({
       });
   }, [publishedAus, targetUid, isOwnProfile, userRole, profile?.pinnedAuId]);
 
+  const metrics = useMemo(() => {
+    let totalLikes = 0;
+    let totalFavorites = 0;
+    let totalViews = 0;
+    for (const au of userAus) {
+      totalLikes += au.likesCount || 0;
+      totalFavorites += au.favoritesCount || 0;
+      totalViews += au.viewsCount || 0;
+    }
+    const score = userAus.length * 40 + totalLikes * 4 + totalFavorites * 5 + Math.floor(totalViews / 10);
+    const level = Math.max(1, Math.min(25, Math.floor(Math.sqrt(score / 25)) + 1));
+    return {
+      totalLikes,
+      totalFavorites,
+      totalViews,
+      level,
+    };
+  }, [userAus]);
+
+  // Display record uses unsaved draft when in Live Preview Mode
+  const displayedProfile = useMemo<PublicProfileRecord | null>(() => {
+    if (!profile && !isOwnProfile) return null;
+    if (editing && previewChanges && isOwnProfile) {
+      return {
+        ...(profile || {
+          uid: authUser.uid,
+          role: userRole,
+          verifiedCreator: false,
+          followersCount: followers.length,
+          followingCount: following.length,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }),
+        displayName: form.displayName.trim() || 'AU Creator',
+        username: normalizeUsernameHandle(form.username) || 'au_creator',
+        photoURL: form.photoURL || undefined,
+        bannerUrl: form.bannerUrl || undefined,
+        bannerPosition: form.bannerPosition,
+        bio: form.bio,
+        pronouns: form.pronouns || undefined,
+        website: form.website || undefined,
+        favoriteQuote: form.favoriteQuote || undefined,
+        statusMessage: form.statusMessage || undefined,
+        writingStatus: form.writingStatus,
+        accentColor: form.accentColor,
+        themePreference: form.themePreference,
+        favoriteGenres: form.favoriteGenres,
+        socialLinks: form.socialLinks,
+        privacy: form.privacy,
+        ...(isFullAdmin
+          ? {
+              staffStatus: form.staffStatus || undefined,
+              customAdminBanner: form.customAdminBanner || undefined,
+              verifiedAdminBadge: form.verifiedAdminBadge,
+              roleBadge: form.roleBadge || undefined,
+              ownerBadge: isOwnerUser ? form.ownerBadge : profile?.ownerBadge,
+              moderatorBadge: form.moderatorBadge,
+              staffAccentColor: form.staffAccentColor,
+              staffDepartment: form.staffDepartment || undefined,
+              staffDescription: form.staffDescription || undefined,
+              staffRoleTitle: form.staffRoleTitle || undefined,
+              staffSignature: form.staffSignature || undefined,
+            }
+          : {}),
+      } as PublicProfileRecord;
+    }
+    return profile || null;
+  }, [
+    profile,
+    isOwnProfile,
+    editing,
+    previewChanges,
+    authUser.uid,
+    userRole,
+    followers.length,
+    following.length,
+    form,
+    isFullAdmin,
+    isOwnerUser,
+  ]);
+
+  const earnedAchievements = useMemo(() => {
+    const p = displayedProfile;
+    if (!p) return [];
+    const list: { id: string; label: string; detail: string }[] = [];
+    if (userAus.length >= 1) {
+      list.push({ id: 'first_au', label: 'Published Author', detail: `${userAus.length} published AU${userAus.length > 1 ? 's' : ''}` });
+    }
+    if (userAus.length >= 5) {
+      list.push({ id: 'prolific', label: 'Prolific Storyteller', detail: '5+ published AUs' });
+    }
+    if (metrics.totalLikes >= 10 || metrics.totalFavorites >= 5) {
+      list.push({ id: 'loved', label: 'Reader Favorite', detail: `${metrics.totalLikes} likes · ${metrics.totalFavorites} favorites` });
+    }
+    if (metrics.totalViews >= 100) {
+      list.push({ id: 'views', label: 'Rising Readership', detail: `${metrics.totalViews} total views` });
+    }
+    if (followers.length >= 5) {
+      list.push({ id: 'community', label: 'Community Builder', detail: `${followers.length} followers` });
+    }
+    if (p.verifiedCreator) {
+      list.push({ id: 'verified', label: 'Verified Creator', detail: 'Authenticated AUVERSE creator' });
+    }
+    if (isStaffRole(p.role) || p.verifiedAdminBadge) {
+      list.push({ id: 'staff', label: 'AUVERSE Staff', detail: p.staffRoleTitle || 'Platform Governance' });
+    }
+    return list;
+  }, [displayedProfile, userAus.length, metrics.totalLikes, metrics.totalFavorites, metrics.totalViews, followers.length]);
+
   if (!isProfileModalOpen) return null;
 
   const isPrivateLocked =
     !isOwnProfile &&
     !isStaffRole(userRole) &&
-    profile?.privacy?.profileVisibility === 'private';
+    displayedProfile?.privacy?.profileVisibility === 'private';
 
   const canViewReadingLists =
     isOwnProfile ||
     isStaffRole(userRole) ||
-    profile?.privacy?.whoCanViewReadingLists === 'everyone' ||
-    (profile?.privacy?.whoCanViewReadingLists === 'followers' && amIFollowing);
+    displayedProfile?.privacy?.whoCanViewReadingLists === 'everyone' ||
+    (displayedProfile?.privacy?.whoCanViewReadingLists === 'followers' && amIFollowing);
 
   const canFollowTarget =
     !isOwnProfile &&
-    (profile?.privacy?.whoCanFollow !== 'nobody') &&
-    (profile?.privacy?.whoCanFollow !== 'verified_only' ||
+    displayedProfile?.privacy?.whoCanFollow !== 'nobody' &&
+    (displayedProfile?.privacy?.whoCanFollow !== 'verified_only' ||
       Boolean(myProfile?.verifiedCreator) ||
       isStaffRole(userRole));
 
-  const handleImageUpload = async (
+  const openFileInCropper = (
     e: React.ChangeEvent<HTMLInputElement>,
-    setter: (val: string) => void,
-    maxDimension: number
+    mode: 'avatar' | 'banner',
+    target: 'avatar' | 'banner' | 'staffBanner'
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    try {
-      const compressed = await readAndCompressImage(file, { maxDimension, quality: 0.8 });
-      setter(compressed);
-    } catch {
-      pushToast({ type: 'error', title: 'Could not process image' });
-    } finally {
-      e.target.value = '';
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCropperState({ open: true, src: reader.result, mode, target });
+      }
+    };
+    reader.onerror = () => {
+      pushToast({ type: 'error', title: 'Could not read image file' });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleApplyCrop = (dataUrl: string) => {
+    const target = cropperState.target;
+    setForm((prev) => {
+      if (target === 'avatar') return { ...prev, photoURL: dataUrl };
+      if (target === 'staffBanner') return { ...prev, customAdminBanner: dataUrl };
+      return { ...prev, bannerUrl: dataUrl, bannerPosition: '50% 50%' };
+    });
+    setCropperState({ open: false, src: '', mode: 'avatar', target: 'avatar' });
+  };
+
+  const applyThemePreference = (pref: ThemePreference) => {
+    if (pref === 'system') {
+      const prefersDark =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      setUiTheme(prefersDark ? 'dark' : 'light');
+    } else {
+      setUiTheme(pref);
     }
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveProfile = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSaveError('');
+
+    if (usernameStatus.state === 'unavailable') {
+      setSaveError(usernameStatus.message || 'Please choose an available username.');
+      return;
+    }
+
     setSaving(true);
     try {
-      const genres = genresText
-        .split(',')
-        .map((g) => g.trim())
-        .filter(Boolean)
-        .slice(0, 10);
+      const updated = await updateMyProfile(
+        authUser.uid,
+        {
+          displayName: form.displayName,
+          username: form.username,
+          photoURL: form.photoURL,
+          bannerUrl: form.bannerUrl,
+          bannerPosition: form.bannerPosition,
+          bio: form.bio,
+          pronouns: form.pronouns,
+          website: form.website,
+          favoriteQuote: form.favoriteQuote,
+          statusMessage: form.statusMessage,
+          writingStatus: form.writingStatus,
+          accentColor: form.accentColor,
+          themePreference: form.themePreference,
+          favoriteGenres: form.favoriteGenres,
+          socialLinks: form.socialLinks,
+          privacy: form.privacy,
+          twoFactorEnabled: form.twoFactorEnabled,
+          ...(isFullAdmin
+            ? {
+                staffStatus: form.staffStatus,
+                customAdminBanner: form.customAdminBanner,
+                verifiedAdminBadge: form.verifiedAdminBadge,
+                roleBadge: form.roleBadge,
+                ...(isOwnerUser ? { ownerBadge: form.ownerBadge } : {}),
+                moderatorBadge: form.moderatorBadge,
+                staffAccentColor: form.staffAccentColor,
+                staffDepartment: form.staffDepartment,
+                staffDescription: form.staffDescription,
+                staffRoleTitle: form.staffRoleTitle,
+                staffSignature: form.staffSignature,
+              }
+            : {}),
+        },
+        { isAdmin: isFullAdmin, isOwner: isOwnerUser }
+      );
 
-      await updateMyProfile(authUser.uid, {
-        displayName,
-        username,
-        photoURL: photoURL || undefined,
-        bannerUrl: bannerUrl || undefined,
-        bio,
-        pronouns,
-        website,
-        favoriteQuote,
-        statusMessage,
-        accentColor,
-        favoriteGenres: genres,
-        socialLinks,
-        ...(isStaffRole(userRole) ? { staffStatus } : {}),
-      });
+      applyThemePreference(form.themePreference);
+      setInitialForm(form);
       setEditing(false);
-      onProfileSaved();
-      pushToast({ type: 'success', title: 'Profile updated across AUVERSE Studio' });
+      setPreviewChanges(false);
+      setSaveSuccessVisible(true);
+      window.setTimeout(() => setSaveSuccessVisible(false), 3200);
+      onProfileSaved(updated);
+      pushToast({
+        type: 'success',
+        title: 'Profile updated',
+        message: 'Your changes are now live across AUVERSE Studio.',
+      });
     } catch (err) {
+      const friendly = getFriendlyProfileErrorMessage(err);
+      setSaveError(friendly);
       pushToast({
         type: 'error',
-        title: 'Could not update profile',
-        message: err instanceof Error ? err.message : undefined,
+        title: 'Profile update failed',
+        message: friendly,
       });
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleResetUnsaved = () => {
+    setForm(initialForm);
+    setSaveError('');
+    setPreviewChanges(false);
+  };
+
+  const handleCancelEdit = () => {
+    setForm(initialForm);
+    setSaveError('');
+    setPreviewChanges(false);
+    setEditing(false);
+  };
+
+  const handleAddGenre = (genre: string) => {
+    const clean = genre.trim().slice(0, 40);
+    if (!clean) return;
+    setForm((prev) => {
+      if (prev.favoriteGenres.some((g) => g.toLowerCase() === clean.toLowerCase())) {
+        return prev;
+      }
+      if (prev.favoriteGenres.length >= 12) return prev;
+      return { ...prev, favoriteGenres: [...prev.favoriteGenres, clean] };
+    });
+    setCustomGenreInput('');
   };
 
   const handleToggleFollow = async () => {
@@ -274,7 +695,7 @@ export function ProfileModal({
       pushToast({
         type: 'error',
         title: 'Follow action failed',
-        message: err instanceof Error ? err.message : undefined,
+        message: getFriendlyProfileErrorMessage(err),
       });
     }
   };
@@ -282,14 +703,18 @@ export function ProfileModal({
   const handlePinAu = async (auId: string) => {
     try {
       const nextPinned = profile?.pinnedAuId === auId ? '' : auId;
-      await updateMyProfile(authUser.uid, { pinnedAuId: nextPinned });
-      onProfileSaved();
+      const updated = await updateMyProfile(authUser.uid, { pinnedAuId: nextPinned });
+      onProfileSaved(updated);
       pushToast({
         type: 'success',
         title: nextPinned ? 'AU pinned to top of profile' : 'Pinned AU cleared',
       });
-    } catch {
-      pushToast({ type: 'error', title: 'Could not pin AU' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not pin AU',
+        message: getFriendlyProfileErrorMessage(err),
+      });
     }
   };
 
@@ -320,14 +745,37 @@ export function ProfileModal({
       pushToast({
         type: 'error',
         title: 'Could not submit request',
-        message: err instanceof Error ? err.message : undefined,
+        message: getFriendlyProfileErrorMessage(err),
       });
     } finally {
       setSubmittingVerify(false);
     }
   };
 
-  const safeWebsite = sanitizeSafeHttpUrl(profile?.website);
+  const activeBannerUrl =
+    isStaffRole(displayedProfile?.role) && displayedProfile?.customAdminBanner
+      ? displayedProfile.customAdminBanner
+      : displayedProfile?.bannerUrl;
+  const activeBannerPos = displayedProfile?.bannerPosition || '50% 50%';
+  const activeAccent = displayedProfile?.accentColor || '#0EA5E9';
+  const safeWebsite = sanitizeSafeHttpUrl(displayedProfile?.website);
+  const bannerCoords = parsePositionPercent(form.bannerPosition);
+  const joinDateLabel = displayedProfile?.createdAt
+    ? new Date(displayedProfile.createdAt).toLocaleDateString('en-US', {
+        month: 'short',
+        year: 'numeric',
+      })
+    : 'Recently';
+
+  const hasStaffCardData = Boolean(
+    displayedProfile &&
+      isStaffRole(displayedProfile.role) &&
+      (displayedProfile.staffRoleTitle ||
+        displayedProfile.staffDepartment ||
+        displayedProfile.staffDescription ||
+        displayedProfile.staffSignature ||
+        displayedProfile.staffStatus)
+  );
 
   return (
     <div
@@ -340,25 +788,37 @@ export function ProfileModal({
       >
         {/* Banner Header */}
         <div
-          className="relative h-32 sm:h-40 bg-gradient-to-br from-sky-600 via-indigo-700 to-slate-900 shrink-0"
+          className="relative h-36 sm:h-44 bg-gradient-to-br from-sky-600 via-indigo-700 to-slate-900 shrink-0 transition-all"
           style={
-            profile?.bannerUrl
+            activeBannerUrl
               ? {
-                  backgroundImage: `url(${profile.bannerUrl})`,
+                  backgroundImage: `url(${activeBannerUrl})`,
                   backgroundSize: 'cover',
-                  backgroundPosition: 'center',
+                  backgroundPosition: activeBannerPos,
                 }
               : undefined
           }
         >
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0A101F]/90 via-[#0A101F]/30 to-transparent" />
-          <div className="relative z-10 p-4 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-white/80">
-              {isOwnProfile ? 'Your Creator Profile' : 'Creator Profile'}
-            </span>
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0A101F]/90 via-[#0A101F]/30 to-black/20" />
+          <div className="relative z-10 p-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/85">
+                {editing && previewChanges
+                  ? 'Live Preview · Unsaved Changes'
+                  : isOwnProfile
+                    ? 'Your Creator Profile'
+                    : 'Creator Profile'}
+              </span>
+              {displayedProfile?.writingStatus && (
+                <span className="px-2 py-0.5 rounded-md bg-black/45 border border-white/15 text-[10px] font-semibold text-sky-300">
+                  {displayedProfile.writingStatus}
+                </span>
+              )}
+            </div>
             <button
+              type="button"
               onClick={() => setProfileModalOpen(false)}
-              className="p-1.5 rounded-xl bg-black/40 text-white hover:bg-black/60"
+              className="p-1.5 rounded-xl bg-black/45 text-white hover:bg-black/65 transition-colors"
               aria-label="Close Profile"
             >
               <X className="w-4 h-4" />
@@ -369,49 +829,63 @@ export function ProfileModal({
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-5 sm:px-6 pb-6">
           {/* Avatar + Identity Bar */}
-          <div className="-mt-10 relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-white/10">
+          <div className="-mt-11 relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-white/10">
             <div className="flex items-end gap-4">
               <div
-                className="w-20 h-20 rounded-2xl border-4 border-white dark:border-[#0A101F] bg-slate-800 overflow-hidden flex items-center justify-center text-2xl font-bold text-white shadow-lg shrink-0"
-                style={{ outline: `2px solid ${profile?.accentColor || '#0EA5E9'}` }}
+                className="w-22 h-22 rounded-2xl border-4 border-white dark:border-[#0A101F] bg-slate-800 overflow-hidden flex items-center justify-center text-2xl font-bold text-white shadow-lg shrink-0"
+                style={{ outline: `2px solid ${activeAccent}` }}
               >
-                {profile?.photoURL ? (
+                {displayedProfile?.photoURL ? (
                   <img
-                    src={profile.photoURL}
-                    alt={profile.displayName}
+                    src={displayedProfile.photoURL}
+                    alt={displayedProfile.displayName}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  (profile?.displayName || authUser.displayName || 'A')[0]?.toUpperCase()
+                  (displayedProfile?.displayName || authUser.displayName || 'A')[0]?.toUpperCase()
                 )}
               </div>
 
               <div className="min-w-0 pt-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white truncate">
-                    {profile?.displayName || authUser.displayName || 'AU Creator'}
+                    {displayedProfile?.displayName || authUser.displayName || 'AU Creator'}
                   </h2>
                   <RoleTag
-                    role={profile?.role || (isOwnProfile ? userRole : 'creator')}
-                    verifiedCreator={profile?.verifiedCreator}
+                    role={displayedProfile?.role || (isOwnProfile ? userRole : 'creator')}
+                    verifiedCreator={displayedProfile?.verifiedCreator}
+                    verifiedAdminBadge={displayedProfile?.verifiedAdminBadge}
+                    ownerBadge={displayedProfile?.ownerBadge}
+                    moderatorBadge={displayedProfile?.moderatorBadge}
+                    roleBadge={displayedProfile?.roleBadge}
                   />
-                  {profile?.online && profile?.privacy?.showOnlineStatus !== false && (
-                    <span className="text-[11px] text-emerald-400 font-medium">● Online</span>
-                  )}
+                  {displayedProfile?.online &&
+                    displayedProfile?.privacy?.showOnlineStatus !== false && (
+                      <span className="text-[11px] text-emerald-500 dark:text-emerald-400 font-medium">
+                        ● Online
+                      </span>
+                    )}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  <span className="font-mono-nums">@{profile?.username || 'creator'}</span>
-                  {profile?.pronouns && (
+                  <span className="font-mono-nums">
+                    @{displayedProfile?.username || 'creator'}
+                  </span>
+                  {displayedProfile?.pronouns && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span>{profile.pronouns}</span>
+                      <span>{displayedProfile.pronouns}</span>
                     </>
                   )}
-                  {profile?.staffStatus && isStaffRole(profile.role) && (
+                  {displayedProfile?.staffStatus && isStaffRole(displayedProfile.role) && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-sky-400 font-semibold">{profile.staffStatus}</span>
+                      <span
+                        className="font-semibold"
+                        style={{ color: displayedProfile.staffAccentColor || '#38BDF8' }}
+                      >
+                        {displayedProfile.staffStatus}
+                      </span>
                     </>
                   )}
                 </div>
@@ -421,45 +895,80 @@ export function ProfileModal({
             <div className="flex flex-wrap items-center gap-2">
               {isOwnProfile ? (
                 <>
-                  <button
-                    onClick={() => setEditing((v) => !v)}
-                    className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    {editing ? 'Cancel Edit' : 'Edit Profile'}
-                  </button>
-                  <button
-                    onClick={onOpenPrivacy}
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400"
-                  >
-                    <Lock className="w-3.5 h-3.5 text-sky-400" />
-                    Privacy
-                  </button>
-                  <button
-                    onClick={onOpenAppeals}
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400"
-                  >
-                    <Scale className="w-3.5 h-3.5 text-amber-400" />
-                    Safety & Appeals
-                  </button>
-                  {!profile?.verifiedCreator && !isStaffRole(userRole) && (
-                    <button
-                      onClick={() => setShowVerifyForm((v) => !v)}
-                      className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-500 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5"
-                    >
-                      <BadgeCheck className="w-3.5 h-3.5" />
-                      Request Verification
-                    </button>
+                  {editing ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewChanges((v) => !v)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                          previewChanges
+                            ? 'bg-sky-500 text-slate-950 border-sky-400'
+                            : 'border-slate-200 dark:border-white/15 hover:border-sky-400 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        {previewChanges ? 'Back to Editor' : 'Preview Changes'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelEdit}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-rose-400/50"
+                      >
+                        Cancel Edit
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSaveError('');
+                          setPreviewChanges(false);
+                          setEditing(true);
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Edit Profile
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenPrivacy}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-sky-400" />
+                        Privacy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenAppeals}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold flex items-center gap-1.5 hover:border-sky-400"
+                      >
+                        <Scale className="w-3.5 h-3.5 text-amber-400" />
+                        Safety & Appeals
+                      </button>
+                      {!displayedProfile?.verifiedCreator && !isStaffRole(userRole) && (
+                        <button
+                          type="button"
+                          onClick={() => setShowVerifyForm((v) => !v)}
+                          className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <BadgeCheck className="w-3.5 h-3.5" />
+                          Request Verification
+                        </button>
+                      )}
+                    </>
                   )}
                 </>
               ) : (
                 <>
                   <button
+                    type="button"
                     onClick={handleToggleFollow}
                     disabled={!canFollowTarget && !amIFollowing}
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45 ${
                       amIFollowing
-                        ? 'border border-sky-500/40 bg-sky-500/15 text-sky-400'
+                        ? 'border border-sky-500/40 bg-sky-500/15 text-sky-500 dark:text-sky-400'
                         : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
                     }`}
                   >
@@ -476,16 +985,17 @@ export function ProfileModal({
                     )}
                   </button>
                   <button
+                    type="button"
                     onClick={() =>
                       setReportModalTarget({
                         contentId: targetUid,
                         contentType: 'user',
-                        contentTitle: profile?.displayName || 'Creator Account',
+                        contentTitle: displayedProfile?.displayName || 'Creator Account',
                         reportedUserId: targetUid,
-                        reportedUserName: profile?.displayName || 'Creator',
+                        reportedUserName: displayedProfile?.displayName || 'Creator',
                       })
                     }
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-rose-400 hover:border-rose-400/50 flex items-center gap-1.5"
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-rose-500 dark:text-rose-400 hover:border-rose-400/50 flex items-center gap-1.5"
                   >
                     <Flag className="w-3.5 h-3.5" />
                     Report User
@@ -495,7 +1005,37 @@ export function ProfileModal({
             </div>
           </div>
 
-          {showVerifyForm && isOwnProfile && (
+          {/* Animated Save Success Banner */}
+          <AnimatePresence>
+            {saveSuccessVisible && (
+              <motion.div
+                initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                transition={{ duration: 0.22 }}
+                className="mt-4 p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center gap-3 text-xs"
+              >
+                <motion.div
+                  initial={{ scale: 0.5, rotate: -20 }}
+                  animate={{ scale: 1, rotate: 0 }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 20 }}
+                  className="w-7 h-7 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center shrink-0"
+                >
+                  <Check className="w-4 h-4 stroke-[2.5]" />
+                </motion.div>
+                <div>
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                    Profile saved successfully
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Your updated profile is now reflected across stories, comments, and dashboards.
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {showVerifyForm && isOwnProfile && !editing && (
             <form
               onSubmit={handleSubmitVerification}
               className="mt-4 p-4 rounded-2xl bg-sky-500/10 border border-sky-500/25 space-y-3"
@@ -536,194 +1076,966 @@ export function ProfileModal({
             </form>
           )}
 
-          {editing && isOwnProfile ? (
-            <form onSubmit={handleSaveProfile} className="mt-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Display Name
-                  </label>
-                  <input
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    maxLength={100}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Username
-                  </label>
-                  <input
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    maxLength={64}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Pronouns
-                  </label>
-                  <input
-                    value={pronouns}
-                    onChange={(e) => setPronouns(e.target.value)}
-                    placeholder="she/her, they/them, he/him"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Status Message
-                  </label>
-                  <input
-                    value={statusMessage}
-                    onChange={(e) => setStatusMessage(e.target.value)}
-                    placeholder="Writing Chapter 12 ✨"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                  />
-                </div>
+          {/* LIVE PREVIEW BANNER */}
+          {editing && previewChanges && isOwnProfile && (
+            <div className="mt-4 p-3 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-between gap-3 flex-wrap text-xs">
+              <div className="flex items-center gap-2 text-sky-700 dark:text-sky-200 font-medium">
+                <Eye className="w-4 h-4 text-sky-400 shrink-0" />
+                Previewing unsaved changes as they will appear on your public profile.
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPreviewChanges(false)}
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-white/20 font-semibold"
+                >
+                  Return to Editor
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSaveProfile()}
+                  className="px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold flex items-center gap-1.5"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {saving ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {editing && !previewChanges && isOwnProfile ? (
+            <form onSubmit={handleSaveProfile} className="mt-5 space-y-5">
+              {/* Editor Section Tabs */}
+              <div className="flex items-center gap-2 border-b border-slate-200 dark:border-white/10 pb-3 overflow-x-auto">
+                {(
+                  [
+                    ['identity', 'Profile & Media', Edit3],
+                    ['social', 'Socials, Genres & Theme', Palette],
+                    ['privacy', 'Privacy & Notifications', Bell],
+                    ...(isFullAdmin
+                      ? ([['staff', 'Staff Settings', ShieldCheck]] as const)
+                      : []),
+                  ] as [EditorSection, string, React.ComponentType<{ className?: string }>][]
+                ).map(([secKey, label, Icon]) => (
+                  <button
+                    key={secKey}
+                    type="button"
+                    onClick={() => setEditorSection(secKey)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                      editorSection === secKey
+                        ? secKey === 'staff'
+                          ? 'bg-indigo-500 text-white'
+                          : 'bg-sky-500 text-slate-950'
+                        : 'border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-sky-400/50'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {label}
+                  </button>
+                ))}
               </div>
 
-              <div>
-                <label className="text-[11px] font-semibold text-slate-400 block mb-1">Bio</label>
-                <textarea
-                  rows={3}
-                  value={bio}
-                  onChange={(e) => setBio(e.target.value)}
-                  maxLength={600}
-                  placeholder="Tell readers about your AU worlds, ships, and writing schedule..."
-                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Profile Avatar Upload
-                  </label>
-                  <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-white/20 text-xs cursor-pointer hover:border-sky-400">
-                    <ImagePlus className="w-4 h-4 text-sky-400" />
-                    <span>{photoURL ? 'Replace Avatar' : 'Upload Avatar'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handleImageUpload(e, setPhotoURL, 512)}
-                    />
-                  </label>
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Profile Banner Upload
-                  </label>
-                  <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-dashed border-slate-300 dark:border-white/20 text-xs cursor-pointer hover:border-sky-400">
-                    <ImagePlus className="w-4 h-4 text-sky-400" />
-                    <span>{bannerUrl ? 'Replace Banner' : 'Upload Banner'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => handleImageUpload(e, setBannerUrl, 960)}
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Website / Carrd URL
-                  </label>
-                  <input
-                    value={website}
-                    onChange={(e) => setWebsite(e.target.value)}
-                    placeholder="https://..."
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Favorite Genres (comma-separated)
-                  </label>
-                  <input
-                    value={genresText}
-                    onChange={(e) => setGenresText(e.target.value)}
-                    placeholder="Angst, Slow Burn, Campus"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                    Accent Color
-                  </label>
-                  <input
-                    type="color"
-                    value={accentColor}
-                    onChange={(e) => setAccentColor(e.target.value)}
-                    className="w-full h-9 rounded-xl bg-transparent cursor-pointer"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                  Favorite Quote
-                </label>
-                <input
-                  value={favoriteQuote}
-                  onChange={(e) => setFavoriteQuote(e.target.value)}
-                  placeholder="A favorite line from your AU..."
-                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {(['twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'carrd'] as const).map(
-                  (net) => (
-                    <input
-                      key={net}
-                      value={socialLinks[net] || ''}
-                      onChange={(e) =>
-                        setSocialLinks((prev) => ({ ...prev, [net]: e.target.value }))
-                      }
-                      placeholder={`${net} handle`}
-                      className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
-                    />
-                  )
-                )}
-              </div>
-
-              {isStaffRole(userRole) && (
-                <div>
-                  <label className="text-[11px] font-semibold text-sky-400 block mb-1">
-                    Staff Status Badge (Visible to Community)
-                  </label>
-                  <input
-                    value={staffStatus}
-                    onChange={(e) => setStaffStatus(e.target.value)}
-                    placeholder="Platform Moderator · On Duty"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-sky-500/40 text-xs outline-none"
-                  />
+              {saveError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{saveError}</span>
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              {/* SECTION 1: PROFILE & MEDIA */}
+              {editorSection === 'identity' && (
+                <div className="space-y-4">
+                  {/* Avatar & Banner Upload + Crop + Reposition + Remove */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                    <div className="md:col-span-5 p-3.5 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] space-y-3">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Profile Picture
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div
+                          className="w-16 h-16 rounded-full bg-slate-800 overflow-hidden flex items-center justify-center text-lg font-bold text-white shrink-0 border-2"
+                          style={{ borderColor: form.accentColor || '#0EA5E9' }}
+                        >
+                          {form.photoURL ? (
+                            <img
+                              src={form.photoURL}
+                              alt="Avatar draft"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            (form.displayName || 'A')[0]?.toUpperCase()
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <label className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-600 dark:text-sky-300 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 hover:bg-sky-500/25">
+                            <ImagePlus className="w-3.5 h-3.5" />
+                            Upload
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => openFileInCropper(e, 'avatar', 'avatar')}
+                            />
+                          </label>
+                          {form.photoURL && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCropperState({
+                                    open: true,
+                                    src: form.photoURL,
+                                    mode: 'avatar',
+                                    target: 'avatar',
+                                  })
+                                }
+                                className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-[11px] font-semibold inline-flex items-center gap-1 hover:border-sky-400"
+                              >
+                                <Crop className="w-3 h-3" />
+                                Crop
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setForm((p) => ({ ...p, photoURL: '' }))}
+                                className="px-2.5 py-1.5 rounded-xl border border-rose-500/30 text-rose-500 dark:text-rose-400 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-rose-500/10"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Remove
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-7 p-3.5 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Profile Banner {form.bannerUrl ? '· Drag preview to reposition' : ''}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <label className="px-2.5 py-1 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-600 dark:text-sky-300 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 hover:bg-sky-500/25">
+                            <ImagePlus className="w-3 h-3" />
+                            Upload
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => openFileInCropper(e, 'banner', 'banner')}
+                            />
+                          </label>
+                          {form.bannerUrl && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCropperState({
+                                    open: true,
+                                    src: form.bannerUrl,
+                                    mode: 'banner',
+                                    target: 'banner',
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-xl border border-slate-200 dark:border-white/15 text-[11px] font-semibold inline-flex items-center gap-1"
+                              >
+                                <Crop className="w-3 h-3" />
+                                Crop
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm((p) => ({
+                                    ...p,
+                                    bannerUrl: '',
+                                    bannerPosition: '50% 50%',
+                                  }))
+                                }
+                                className="px-2.5 py-1 rounded-xl border border-rose-500/30 text-rose-500 dark:text-rose-400 text-[11px] font-semibold inline-flex items-center gap-1"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Remove
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {form.bannerUrl ? (
+                        <div className="space-y-2">
+                          <div
+                            onPointerDown={(e) => {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              bannerDragRef.current = {
+                                active: true,
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                originX: bannerCoords.x,
+                                originY: bannerCoords.y,
+                              };
+                            }}
+                            onPointerMove={(e) => {
+                              if (!bannerDragRef.current?.active) return;
+                              const dx = (e.clientX - bannerDragRef.current.startX) * -0.25;
+                              const dy = (e.clientY - bannerDragRef.current.startY) * -0.45;
+                              const nx = Math.round(
+                                Math.max(0, Math.min(100, bannerDragRef.current.originX + dx))
+                              );
+                              const ny = Math.round(
+                                Math.max(0, Math.min(100, bannerDragRef.current.originY + dy))
+                              );
+                              setForm((p) => ({ ...p, bannerPosition: `${nx}% ${ny}%` }));
+                            }}
+                            onPointerUp={() => {
+                              bannerDragRef.current = null;
+                            }}
+                            style={{
+                              backgroundImage: `url(${form.bannerUrl})`,
+                              backgroundSize: 'cover',
+                              backgroundPosition: form.bannerPosition,
+                            }}
+                            className="h-20 rounded-xl border border-slate-200 dark:border-white/15 relative cursor-grab active:cursor-grabbing touch-none select-none overflow-hidden"
+                          >
+                            <span className="absolute bottom-1.5 right-2 px-2 py-0.5 rounded-md bg-black/60 text-[10px] text-white font-mono-nums inline-flex items-center gap-1">
+                              <Move className="w-2.5 h-2.5" />
+                              {form.bannerPosition}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3 text-[10px] text-slate-500">
+                            <span className="w-12 shrink-0">Vertical</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={bannerCoords.y}
+                              onChange={(e) =>
+                                setForm((p) => ({
+                                  ...p,
+                                  bannerPosition: `${bannerCoords.x}% ${e.target.value}%`,
+                                }))
+                              }
+                              className="flex-1 accent-sky-500 cursor-pointer"
+                            />
+                            <span className="w-12 shrink-0">Horizontal</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={bannerCoords.x}
+                              onChange={(e) =>
+                                setForm((p) => ({
+                                  ...p,
+                                  bannerPosition: `${e.target.value}% ${bannerCoords.y}%`,
+                                }))
+                              }
+                              className="flex-1 accent-sky-500 cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="h-16 rounded-xl bg-gradient-to-br from-sky-600/30 via-indigo-700/30 to-slate-900/50 border border-dashed border-slate-300 dark:border-white/15 flex items-center justify-center text-[11px] text-slate-500">
+                          No custom banner uploaded (using studio gradient)
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Text Identity Fields */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                        Display Name
+                      </label>
+                      <input
+                        required
+                        value={form.displayName}
+                        onChange={(e) => setForm((p) => ({ ...p, displayName: e.target.value }))}
+                        maxLength={100}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Username
+                        </label>
+                        {usernameStatus.state === 'checking' && (
+                          <span className="text-[10px] text-slate-400">Checking...</span>
+                        )}
+                        {usernameStatus.state === 'available' && (
+                          <span className="text-[10px] text-emerald-500 font-semibold">
+                            ✓ {usernameStatus.message}
+                          </span>
+                        )}
+                        {usernameStatus.state === 'unavailable' && (
+                          <span className="text-[10px] text-rose-500 font-semibold">
+                            {usernameStatus.message}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        required
+                        value={form.username}
+                        onChange={(e) => setForm((p) => ({ ...p, username: e.target.value }))}
+                        maxLength={64}
+                        className={`w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border text-xs outline-none ${
+                          usernameStatus.state === 'unavailable'
+                            ? 'border-rose-500'
+                            : 'border-slate-200 dark:border-white/10 focus:border-sky-500'
+                        }`}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                        Pronouns
+                      </label>
+                      <input
+                        value={form.pronouns}
+                        onChange={(e) => setForm((p) => ({ ...p, pronouns: e.target.value }))}
+                        maxLength={40}
+                        placeholder="she/her, they/them, he/him"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                        Writing Status
+                      </label>
+                      <select
+                        value={form.writingStatus}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, writingStatus: e.target.value as WritingStatus }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                      >
+                        {WRITING_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                      Status Message
+                    </label>
+                    <input
+                      value={form.statusMessage}
+                      onChange={(e) => setForm((p) => ({ ...p, statusMessage: e.target.value }))}
+                      maxLength={140}
+                      placeholder="Writing Chapter 12 ✨"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Biography
+                      </label>
+                      <span className="text-[10px] font-mono-nums text-slate-400">
+                        {form.bio.length}/600
+                      </span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={form.bio}
+                      onChange={(e) => setForm((p) => ({ ...p, bio: e.target.value }))}
+                      maxLength={600}
+                      placeholder="Tell readers about your AU worlds, favorite tropes, and upload cadence..."
+                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                      Favorite Quote
+                    </label>
+                    <input
+                      value={form.favoriteQuote}
+                      onChange={(e) => setForm((p) => ({ ...p, favoriteQuote: e.target.value }))}
+                      maxLength={240}
+                      placeholder="A memorable line from your favorite AU..."
+                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* SECTION 2: SOCIALS, GENRES & THEME */}
+              {editorSection === 'social' && (
+                <div className="space-y-5">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">
+                      Personal Website
+                    </label>
+                    <input
+                      value={form.website}
+                      onChange={(e) => setForm((p) => ({ ...p, website: e.target.value }))}
+                      maxLength={300}
+                      placeholder="https://yoursite.com"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                      Social Handles & Links
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {SOCIAL_NETWORK_LABELS.map(({ key, label, placeholder }) => (
+                        <div key={key}>
+                          <label className="text-[10px] font-medium text-slate-400 block mb-0.5">
+                            {label}
+                          </label>
+                          <input
+                            value={form.socialLinks[key] || ''}
+                            onChange={(e) =>
+                              setForm((p) => ({
+                                ...p,
+                                socialLinks: { ...p.socialLinks, [key]: e.target.value.slice(0, 120) },
+                              }))
+                            }
+                            placeholder={placeholder}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Favorite Genres ({form.favoriteGenres.length}/12)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PRESET_GENRES.map((genre) => {
+                        const active = form.favoriteGenres.some(
+                          (g) => g.toLowerCase() === genre.toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={genre}
+                            type="button"
+                            onClick={() =>
+                              setForm((p) => ({
+                                ...p,
+                                favoriteGenres: active
+                                  ? p.favoriteGenres.filter(
+                                      (g) => g.toLowerCase() !== genre.toLowerCase()
+                                    )
+                                  : p.favoriteGenres.length < 12
+                                    ? [...p.favoriteGenres, genre]
+                                    : p.favoriteGenres,
+                              }))
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                              active
+                                ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                                : 'border-slate-200 dark:border-white/10 text-slate-500 hover:border-sky-400/50'
+                            }`}
+                          >
+                            {active ? '✓ ' : '+ '}
+                            {genre}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex gap-2 pt-1">
+                      <input
+                        value={customGenreInput}
+                        onChange={(e) => setCustomGenreInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddGenre(customGenreInput);
+                          }
+                        }}
+                        placeholder="Add custom genre..."
+                        className="flex-1 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddGenre(customGenreInput)}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold flex items-center gap-1 hover:border-sky-400"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200 dark:border-white/10">
+                    <div className="space-y-2">
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                        Accent Color
+                      </label>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {ACCENT_SWATCHES.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => setForm((p) => ({ ...p, accentColor: hex }))}
+                            style={{ backgroundColor: hex }}
+                            className={`w-6 h-6 rounded-full transition-transform ${
+                              form.accentColor.toLowerCase() === hex.toLowerCase()
+                                ? 'ring-2 ring-offset-2 ring-sky-400 scale-110 dark:ring-offset-[#0A101F]'
+                                : 'opacity-80 hover:opacity-100'
+                            }`}
+                            aria-label={`Select accent color ${hex}`}
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          value={form.accentColor}
+                          onChange={(e) => setForm((p) => ({ ...p, accentColor: e.target.value }))}
+                          className="w-8 h-7 rounded-lg bg-transparent cursor-pointer border-0"
+                          title="Custom accent color"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                        Theme Preference
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(['dark', 'light', 'system'] as ThemePreference[]).map((pref) => (
+                          <button
+                            key={pref}
+                            type="button"
+                            onClick={() => setForm((p) => ({ ...p, themePreference: pref }))}
+                            className={`py-2 rounded-xl border text-xs font-semibold capitalize transition-colors ${
+                              form.themePreference === pref
+                                ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                                : 'border-slate-200 dark:border-white/10 text-slate-500 hover:border-sky-400/50'
+                            }`}
+                          >
+                            {pref}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SECTION 3: PRIVACY & NOTIFICATIONS */}
+              {editorSection === 'privacy' && (
+                <div className="space-y-4 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Profile Visibility
+                      </label>
+                      <select
+                        value={form.privacy.profileVisibility}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            privacy: {
+                              ...p.privacy,
+                              profileVisibility: e.target.value as UserPrivacySettings['profileVisibility'],
+                            },
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
+                      >
+                        <option value="public">Public (Everyone)</option>
+                        <option value="private">Private (Hidden bio & lists)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Who Can Follow You
+                      </label>
+                      <select
+                        value={form.privacy.whoCanFollow}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            privacy: {
+                              ...p.privacy,
+                              whoCanFollow: e.target.value as UserPrivacySettings['whoCanFollow'],
+                            },
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
+                      >
+                        <option value="everyone">Everyone</option>
+                        <option value="verified_only">Verified Creators Only</option>
+                        <option value="nobody">Nobody</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Who Can Comment
+                      </label>
+                      <select
+                        value={form.privacy.whoCanComment}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            privacy: {
+                              ...p.privacy,
+                              whoCanComment: e.target.value as UserPrivacySettings['whoCanComment'],
+                            },
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
+                      >
+                        <option value="everyone">Everyone</option>
+                        <option value="followers">Followers Only</option>
+                        <option value="nobody">Nobody</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Reading List Visibility
+                      </label>
+                      <select
+                        value={form.privacy.whoCanViewReadingLists}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            privacy: {
+                              ...p.privacy,
+                              whoCanViewReadingLists:
+                                e.target.value as UserPrivacySettings['whoCanViewReadingLists'],
+                            },
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
+                      >
+                        <option value="everyone">Everyone</option>
+                        <option value="followers">Followers Only</option>
+                        <option value="only_me">Only Me</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
+                    {(
+                      [
+                        ['showOnlineStatus', 'Show online indicator on profile'],
+                        ['showActivity', 'Display view, like, and favorite stats publicly'],
+                      ] as [keyof UserPrivacySettings, string][]
+                    ).map(([k, label]) => (
+                      <label key={k} className="flex items-center justify-between py-1 cursor-pointer">
+                        <span>{label}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(form.privacy[k])}
+                          onChange={(e) =>
+                            setForm((p) => ({
+                              ...p,
+                              privacy: { ...p.privacy, [k]: e.target.checked },
+                            }))
+                          }
+                          className="rounded accent-sky-500"
+                        />
+                      </label>
+                    ))}
+                    <label className="flex items-center justify-between py-1 cursor-pointer">
+                      <span>Secondary session verification gate</span>
+                      <input
+                        type="checkbox"
+                        checked={form.twoFactorEnabled}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, twoFactorEnabled: e.target.checked }))
+                        }
+                        className="rounded accent-sky-500"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-white/10">
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      Notification Preferences
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(
+                        [
+                          ['notifyLikes', 'AU Likes'],
+                          ['notifyFavorites', 'AU Favorites'],
+                          ['notifyReposts', 'AU Reposts'],
+                          ['notifyComments', 'Comments'],
+                          ['notifyReplies', 'Comment Replies'],
+                          ['notifyFollows', 'New Followers'],
+                          ['notifyFeatured', 'Featured AU Alerts'],
+                          ['notifyAnnouncements', 'Platform Announcements'],
+                          ['emailNotifications', 'Email Digest Alerts'],
+                        ] as [keyof UserPrivacySettings, string][]
+                      ).map(([k, label]) => (
+                        <label
+                          key={k}
+                          className="flex items-center justify-between gap-2 py-1 cursor-pointer"
+                        >
+                          <span className="text-slate-600 dark:text-slate-300">{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(form.privacy[k])}
+                            onChange={(e) =>
+                              setForm((p) => ({
+                                ...p,
+                                privacy: { ...p.privacy, [k]: e.target.checked },
+                              }))
+                            }
+                            className="rounded accent-sky-500"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SECTION 4: ADMIN-ONLY STAFF SETTINGS (Strictly never rendered for non-admins) */}
+              {isFullAdmin && editorSection === 'staff' && (
+                <div className="space-y-4 p-4 rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.06]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-indigo-600 dark:text-indigo-300 flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4" />
+                        Administrator Staff Settings
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Verified by server-enforced RBAC rules. Visible only to authorized administrators.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Staff Status Badge
+                      </label>
+                      <input
+                        value={form.staffStatus}
+                        onChange={(e) => setForm((p) => ({ ...p, staffStatus: e.target.value }))}
+                        maxLength={80}
+                        placeholder="On Duty · Governance"
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Role Badge Label
+                      </label>
+                      <input
+                        value={form.roleBadge}
+                        onChange={(e) => setForm((p) => ({ ...p, roleBadge: e.target.value }))}
+                        maxLength={60}
+                        placeholder="Lead Administrator"
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Department
+                      </label>
+                      <input
+                        value={form.staffDepartment}
+                        onChange={(e) => setForm((p) => ({ ...p, staffDepartment: e.target.value }))}
+                        maxLength={80}
+                        placeholder="Trust & Safety / Platform Engineering"
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Staff Role Title
+                      </label>
+                      <input
+                        value={form.staffRoleTitle}
+                        onChange={(e) => setForm((p) => ({ ...p, staffRoleTitle: e.target.value }))}
+                        maxLength={80}
+                        placeholder="Senior Community Architect"
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Staff Badges */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <label className="p-2.5 rounded-xl bg-white/70 dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="font-medium flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />
+                        Verified Admin Badge
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={form.verifiedAdminBadge}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, verifiedAdminBadge: e.target.checked }))
+                        }
+                        className="rounded accent-indigo-500"
+                      />
+                    </label>
+
+                    <label className="p-2.5 rounded-xl bg-white/70 dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="font-medium flex items-center gap-1.5">
+                        <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                        Moderator Badge
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={form.moderatorBadge}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, moderatorBadge: e.target.checked }))
+                        }
+                        className="rounded accent-indigo-500"
+                      />
+                    </label>
+
+                    <label
+                      className={`p-2.5 rounded-xl bg-white/70 dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 ${
+                        isOwnerUser ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+                      }`}
+                      title={
+                        isOwnerUser
+                          ? 'Toggle Owner Badge'
+                          : 'Reserved for Studio Owner accounts'
+                      }
+                    >
+                      <span className="font-medium flex items-center gap-1.5">
+                        <Crown className="w-3.5 h-3.5 text-amber-400" />
+                        Owner Badge
+                      </span>
+                      <input
+                        type="checkbox"
+                        disabled={!isOwnerUser}
+                        checked={form.ownerBadge}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, ownerBadge: e.target.checked }))
+                        }
+                        className="rounded accent-amber-500"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Staff Banner & Accent Color */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Staff Banner Override
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 px-3 py-2 rounded-xl border border-dashed border-indigo-400/40 text-xs cursor-pointer flex items-center justify-center gap-1.5 hover:border-indigo-400">
+                          <ImagePlus className="w-3.5 h-3.5 text-indigo-400" />
+                          <span>{form.customAdminBanner ? 'Replace Staff Banner' : 'Upload Staff Banner'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => openFileInCropper(e, 'banner', 'staffBanner')}
+                          />
+                        </label>
+                        {form.customAdminBanner && (
+                          <button
+                            type="button"
+                            onClick={() => setForm((p) => ({ ...p, customAdminBanner: '' }))}
+                            className="p-2 rounded-xl border border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
+                            title="Remove staff banner"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                        Staff Accent Color
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={form.staffAccentColor}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, staffAccentColor: e.target.value }))
+                          }
+                          className="w-10 h-9 rounded-xl bg-transparent cursor-pointer"
+                        />
+                        <input
+                          value={form.staffAccentColor}
+                          onChange={(e) =>
+                            setForm((p) => ({ ...p, staffAccentColor: e.target.value }))
+                          }
+                          maxLength={32}
+                          className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs font-mono outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                      Staff Description
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={form.staffDescription}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, staffDescription: e.target.value }))
+                      }
+                      maxLength={400}
+                      placeholder="Official staff duties, moderation scope, or community contact hours..."
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-indigo-400"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                      Staff Signature
+                    </label>
+                    <input
+                      value={form.staffSignature}
+                      onChange={(e) => setForm((p) => ({ ...p, staffSignature: e.target.value }))}
+                      maxLength={160}
+                      placeholder="— AUVERSE Trust & Safety Team"
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Persistent Save / Reset / Cancel Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-white/10">
                 <button
                   type="button"
-                  onClick={() => setEditing(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold"
+                  disabled={!isDirty || saving}
+                  onClick={handleResetUnsaved}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 flex items-center gap-1.5"
                 >
-                  Cancel
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset Unsaved Changes
                 </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {saving ? 'Saving...' : 'Save Profile'}
-                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving || usernameStatus.state === 'unavailable'}
+                    className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {saving ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
               </div>
             </form>
           ) : isPrivateLocked ? (
@@ -731,72 +2043,190 @@ export function ProfileModal({
               <Lock className="w-8 h-8 text-slate-400 mx-auto" />
               <div className="text-sm font-semibold">This profile is set to Private</div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {profile?.displayName} has restricted public profile visibility.
+                {displayedProfile?.displayName} has restricted public profile visibility.
               </p>
             </div>
           ) : (
             <div className="mt-4 space-y-5">
-              {/* Bio & Meta */}
+              {/* Staff Profile Card (when present) */}
+              {hasStaffCardData && displayedProfile && (
+                <div
+                  className="p-3.5 rounded-2xl border bg-slate-50/80 dark:bg-white/[0.03] space-y-1.5 text-xs"
+                  style={{
+                    borderColor: `${displayedProfile.staffAccentColor || '#38BDF8'}55`,
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div
+                      className="font-bold flex items-center gap-1.5"
+                      style={{ color: displayedProfile.staffAccentColor || '#38BDF8' }}
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>
+                        {displayedProfile.staffRoleTitle || 'AUVERSE Staff'}
+                        {displayedProfile.staffDepartment
+                          ? ` · ${displayedProfile.staffDepartment}`
+                          : ''}
+                      </span>
+                    </div>
+                  </div>
+                  {displayedProfile.staffDescription && (
+                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {displayedProfile.staffDescription}
+                    </p>
+                  )}
+                  {displayedProfile.staffSignature && (
+                    <div className="text-[11px] italic text-slate-500 dark:text-slate-400">
+                      {displayedProfile.staffSignature}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Bio, Status, Quote */}
               <div className="space-y-2.5">
-                {profile?.statusMessage && (
-                  <div className="text-xs text-sky-400 font-medium flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {profile.statusMessage}
+                {displayedProfile?.statusMessage && (
+                  <div className="text-xs text-sky-500 dark:text-sky-400 font-medium flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>{displayedProfile.statusMessage}</span>
                   </div>
                 )}
-                {profile?.bio && (
+                {displayedProfile?.bio && (
                   <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                    {profile.bio}
+                    {displayedProfile.bio}
                   </p>
                 )}
-                {profile?.favoriteQuote && (
-                  <blockquote className="pl-3 border-l-2 border-sky-500/50 text-xs italic text-slate-500 dark:text-slate-400 flex items-start gap-1.5">
+                {displayedProfile?.favoriteQuote && (
+                  <blockquote className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] text-xs italic text-slate-600 dark:text-slate-300 flex items-start gap-2">
                     <Quote className="w-3.5 h-3.5 shrink-0 mt-0.5 text-sky-400" />
-                    <span>{profile.favoriteQuote}</span>
+                    <span>{displayedProfile.favoriteQuote}</span>
                   </blockquote>
                 )}
+              </div>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-mono-nums">
-                    <strong className="text-slate-900 dark:text-white">{userAus.length}</strong> Published AUs
-                  </span>
-                  <span className="font-mono-nums">
-                    <strong className="text-slate-900 dark:text-white">{followers.length}</strong> Followers
-                  </span>
-                  <span className="font-mono-nums">
-                    <strong className="text-slate-900 dark:text-white">{following.length}</strong> Following
-                  </span>
+              {/* Creator Stats Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">Followers · Following</div>
+                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                    {followers.length} · {following.length}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">Published · Views</div>
+                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                    {userAus.length} AUs · {metrics.totalViews.toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                    <Heart className="w-3 h-3 text-rose-400" /> Likes · <Star className="w-3 h-3 text-amber-400" /> Favs
+                  </div>
+                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                    {metrics.totalLikes} · {metrics.totalFavorites}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                    <Calendar className="w-3 h-3 text-sky-400" /> Joined · Level
+                  </div>
+                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                    {joinDateLabel} · Lv.{metrics.level}
+                  </div>
+                </div>
+              </div>
+
+              {/* Social Links & Website */}
+              {(safeWebsite ||
+                (displayedProfile?.socialLinks &&
+                  Object.values(displayedProfile.socialLinks).some((v) => Boolean(v?.trim())))) && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   {safeWebsite && (
                     <a
                       href={safeWebsite}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-sky-400 hover:underline inline-flex items-center gap-1"
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 hover:border-sky-400 text-sky-500 dark:text-sky-400 inline-flex items-center gap-1 font-medium"
                     >
                       <Globe className="w-3 h-3" />
                       Website
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   )}
-                  {profile?.socialLinks &&
-                    Object.entries(profile.socialLinks)
-                      .filter(([, val]) => Boolean(val && val.trim()))
-                      .map(([key, val]) => (
-                        <span key={key} className="text-slate-400">
-                          {key}: <strong className="text-slate-200">{val}</strong>
+                  {displayedProfile?.socialLinks &&
+                    SOCIAL_NETWORK_LABELS.map(({ key, label }) => {
+                      const raw = displayedProfile.socialLinks?.[key];
+                      if (!raw || !raw.trim()) return null;
+                      const href = buildSocialUrl(key, raw);
+                      if (href) {
+                        return (
+                          <a
+                            key={key}
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 hover:border-sky-400 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                          >
+                            <span className="text-slate-400">{label}:</span>
+                            <span className="font-medium">{raw.trim()}</span>
+                            <ExternalLink className="w-2.5 h-2.5 text-slate-400" />
+                          </a>
+                        );
+                      }
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(raw.trim()).catch(() => undefined);
+                            pushToast({ type: 'info', title: `${label} handle copied` });
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 hover:border-sky-400 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                        >
+                          <span className="text-slate-400">{label}:</span>
+                          <span className="font-medium">{raw.trim()}</span>
+                          <Copy className="w-2.5 h-2.5 text-slate-400" />
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
+
+              {/* Genres & Earned Achievements */}
+              {((displayedProfile?.favoriteGenres && displayedProfile.favoriteGenres.length > 0) ||
+                earnedAchievements.length > 0) && (
+                <div className="space-y-2 text-xs">
+                  {displayedProfile?.favoriteGenres &&
+                    displayedProfile.favoriteGenres.length > 0 && (
+                      <div className="text-slate-500 dark:text-slate-400">
+                        Favorite genres:{' '}
+                        <span className="text-slate-800 dark:text-slate-200 font-medium">
+                          {displayedProfile.favoriteGenres.join(' · ')}
+                        </span>
+                      </div>
+                    )}
+                  {earnedAchievements.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <span className="text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1">
+                        <Award className="w-3.5 h-3.5 text-amber-400" />
+                        Achievements:
+                      </span>
+                      {earnedAchievements.map((ach) => (
+                        <span
+                          key={ach.id}
+                          title={ach.detail}
+                          className="px-2 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-semibold"
+                        >
+                          {ach.label}
                         </span>
                       ))}
+                    </div>
+                  )}
                 </div>
-
-                {profile?.favoriteGenres && profile.favoriteGenres.length > 0 && (
-                  <div className="text-xs text-slate-500 dark:text-slate-400">
-                    Favorite genres: <span className="text-slate-200">{profile.favoriteGenres.join(' · ')}</span>
-                  </div>
-                )}
-              </div>
+              )}
 
               {/* Profile Sub-Tabs */}
-              <div className="flex items-center gap-4 border-b border-slate-200 dark:border-white/10 text-xs font-semibold">
+              <div className="flex items-center gap-4 border-b border-slate-200 dark:border-white/10 text-xs font-semibold overflow-x-auto">
                 {(
                   [
                     ['aus', `Published AUs (${userAus.length})`],
@@ -807,6 +2237,7 @@ export function ProfileModal({
                 ).map(([k, label]) => (
                   <button
                     key={k}
+                    type="button"
                     onClick={() => setTab(k)}
                     className={`pb-2.5 border-b-2 transition-colors whitespace-nowrap ${
                       tab === k
@@ -827,7 +2258,7 @@ export function ProfileModal({
                     </div>
                   ) : (
                     userAus.map((au) => {
-                      const isPinned = profile?.pinnedAuId === au.id;
+                      const isPinned = displayedProfile?.pinnedAuId === au.id;
                       return (
                         <div
                           key={au.id}
@@ -835,16 +2266,19 @@ export function ProfileModal({
                         >
                           <div>
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-sky-400 font-semibold">
+                              <span className="text-[11px] text-sky-500 dark:text-sky-400 font-semibold">
                                 {au.category}
                                 {isPinned ? ' · ★ Pinned' : ''}
                                 {au.isDraft ? ' · Draft' : ''}
                               </span>
-                              {isOwnProfile && (
+                              {isOwnProfile && !editing && (
                                 <button
+                                  type="button"
                                   onClick={() => handlePinAu(au.id)}
                                   className={`p-1 rounded-lg ${
-                                    isPinned ? 'text-amber-400' : 'text-slate-400 hover:text-sky-400'
+                                    isPinned
+                                      ? 'text-amber-400'
+                                      : 'text-slate-400 hover:text-sky-400'
                                   }`}
                                   title={isPinned ? 'Unpin AU' : 'Pin AU to top'}
                                 >
@@ -853,6 +2287,7 @@ export function ProfileModal({
                               )}
                             </div>
                             <button
+                              type="button"
                               onClick={() => {
                                 setProfileModalOpen(false);
                                 onReadPublishedAu(au);
@@ -867,14 +2302,15 @@ export function ProfileModal({
                           </div>
                           <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono-nums">
                             <span>
-                              {au.viewsCount} views · {au.likesCount} likes · {au.commentsCount} comments
+                              {au.viewsCount} views · {au.likesCount} likes · {au.favoritesCount} favs
                             </span>
                             <button
+                              type="button"
                               onClick={() => {
                                 setProfileModalOpen(false);
                                 onReadPublishedAu(au);
                               }}
-                              className="text-sky-400 font-sans font-semibold inline-flex items-center gap-1 hover:underline"
+                              className="text-sky-500 dark:text-sky-400 font-sans font-semibold inline-flex items-center gap-1 hover:underline"
                             >
                               <BookOpen className="w-3 h-3" />
                               Read
@@ -921,6 +2357,7 @@ export function ProfileModal({
                             </div>
                             {matched && (
                               <button
+                                type="button"
                                 onClick={() => {
                                   setProfileModalOpen(false);
                                   onReadPublishedAu(matched);
@@ -958,6 +2395,7 @@ export function ProfileModal({
                       return (
                         <button
                           key={edge.uid}
+                          type="button"
                           onClick={() => setViewingProfileUid(edge.uid)}
                           className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 hover:border-sky-500/50 flex items-center gap-3 text-left transition-colors"
                         >
@@ -977,12 +2415,20 @@ export function ProfileModal({
                             <div className="text-xs font-bold truncate flex items-center gap-1">
                               <span>{name}</span>
                               {live?.verifiedCreator && (
-                                <Check className="w-3 h-3 text-sky-400" />
+                                <CheckCircle2 className="w-3 h-3 text-sky-400" />
                               )}
                             </div>
                             <div className="text-[11px] text-slate-500 truncate">@{uname}</div>
                           </div>
-                          {live && <RoleTag role={live.role} compact />}
+                          {live && (
+                            <RoleTag
+                              role={live.role}
+                              verifiedAdminBadge={live.verifiedAdminBadge}
+                              ownerBadge={live.ownerBadge}
+                              moderatorBadge={live.moderatorBadge}
+                              compact
+                            />
+                          )}
                         </button>
                       );
                     })
@@ -993,6 +2439,15 @@ export function ProfileModal({
           )}
         </div>
       </div>
+
+      {/* Interactive Image Cropper Modal */}
+      <ImageCropperModal
+        open={cropperState.open}
+        imageSrc={cropperState.src}
+        mode={cropperState.mode}
+        onCancel={() => setCropperState((s) => ({ ...s, open: false }))}
+        onApply={handleApplyCrop}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Save, ShieldCheck, X } from 'lucide-react';
-import { updateMyProfile } from '../../lib/moderationSync';
+import { getFriendlyProfileErrorMessage, updateMyProfile } from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
   DEFAULT_PRIVACY_SETTINGS,
@@ -17,7 +17,7 @@ export function PrivacySettingsModal({
   authUserUid: string;
   myProfile: PublicProfileRecord | null;
   twoFactorEnabledInitial?: boolean;
-  onSaved: () => void;
+  onSaved: (updatedProfile?: PublicProfileRecord | null) => void;
 }) {
   const { isPrivacyModalOpen, setPrivacyModalOpen, pushToast } = useStudioStore();
   const [privacy, setPrivacy] = useState<UserPrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
@@ -40,18 +40,18 @@ export function PrivacySettingsModal({
     e.preventDefault();
     setSaving(true);
     try {
-      await updateMyProfile(authUserUid, {
+      const updated = await updateMyProfile(authUserUid, {
         privacy,
         twoFactorEnabled,
       });
-      onSaved();
+      onSaved(updated);
       setPrivacyModalOpen(false);
       pushToast({ type: 'success', title: 'Privacy & notification settings saved' });
     } catch (err) {
       pushToast({
         type: 'error',
         title: 'Failed to save privacy settings',
-        message: err instanceof Error ? err.message : undefined,
+        message: getFriendlyProfileErrorMessage(err),
       });
     } finally {
       setSaving(false);

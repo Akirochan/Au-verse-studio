@@ -148,7 +148,28 @@ export interface SocialLinks {
   discord?: string;
   tumblr?: string;
   carrd?: string;
+  pinterest?: string;
+  youtube?: string;
 }
+
+export type WritingStatus =
+  | 'Writing'
+  | 'On Hiatus'
+  | 'Completed'
+  | 'Planning'
+  | 'Rewriting'
+  | 'Open to Collab';
+
+export const WRITING_STATUS_OPTIONS: WritingStatus[] = [
+  'Writing',
+  'On Hiatus',
+  'Completed',
+  'Planning',
+  'Rewriting',
+  'Open to Collab',
+];
+
+export type ThemePreference = 'dark' | 'light' | 'system';
 
 export interface UserPrivacySettings {
   profileVisibility: 'public' | 'private';
@@ -193,23 +214,38 @@ export interface LoginHistoryEntry {
   userAgent: string;
 }
 
-export interface PublicProfileRecord {
+export interface StaffProfileFields {
+  staffStatus?: string;
+  customAdminBanner?: string;
+  verifiedAdminBadge?: boolean;
+  roleBadge?: string;
+  ownerBadge?: boolean;
+  moderatorBadge?: boolean;
+  staffAccentColor?: string;
+  staffDepartment?: string;
+  staffDescription?: string;
+  staffRoleTitle?: string;
+  staffSignature?: string;
+}
+
+export interface PublicProfileRecord extends StaffProfileFields {
   uid: string;
   displayName: string;
   username: string;
   photoURL?: string;
   bannerUrl?: string;
+  bannerPosition?: string;
   bio: string;
   pronouns?: string;
   website?: string;
   socialLinks?: SocialLinks;
   favoriteQuote?: string;
   statusMessage?: string;
+  writingStatus?: WritingStatus;
   accentColor?: string;
+  themePreference?: ThemePreference;
   role: UserRole;
   verifiedCreator: boolean;
-  staffStatus?: string;
-  customAdminBanner?: string;
   pinnedAuId?: string;
   favoriteGenres?: string[];
   privacy: UserPrivacySettings;
@@ -223,25 +259,28 @@ export interface PublicProfileRecord {
 
 export type AccountStatus = 'active' | 'disabled' | 'suspended' | 'banned' | 'deleted';
 
-export interface AdminUserRecord {
+export interface AdminUserRecord extends StaffProfileFields {
   uid: string;
   displayName: string;
   username: string;
   email: string;
   photoURL?: string;
   bannerUrl?: string;
+  bannerPosition?: string;
   bio?: string;
   pronouns?: string;
   website?: string;
   socialLinks?: SocialLinks;
   favoriteQuote?: string;
   statusMessage?: string;
+  writingStatus?: WritingStatus;
   accentColor?: string;
+  themePreference?: ThemePreference;
+  favoriteGenres?: string[];
+  privacy?: UserPrivacySettings;
   role: UserRole;
   verifiedCreator: boolean;
   status: AccountStatus;
-  staffStatus?: string;
-  customAdminBanner?: string;
   customPermissions?: Partial<Record<PermissionKey, boolean>>;
   twoFactorEnabled?: boolean;
   lastLoginAt?: string;

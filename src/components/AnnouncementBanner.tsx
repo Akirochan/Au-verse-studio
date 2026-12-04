@@ -188,6 +188,10 @@ export function AnnouncementBanner({
                     <RoleTag
                       role={authorRole}
                       verifiedCreator={authorProfile?.verifiedCreator}
+                      verifiedAdminBadge={authorProfile?.verifiedAdminBadge}
+                      ownerBadge={authorProfile?.ownerBadge}
+                      moderatorBadge={authorProfile?.moderatorBadge}
+                      roleBadge={authorProfile?.roleBadge}
                       compact
                     />
                   </button>

@@ -32,6 +32,7 @@ import {
 } from '../../lib/firestoreSync';
 import {
   DEFAULT_WEBSITE_SETTINGS,
+  getFriendlyProfileErrorMessage,
   getWebsiteSettings,
   listAdminNotifications,
   listAppealsAdmin,
@@ -48,6 +49,7 @@ import {
   AppealRecord,
   AuditLogRecord,
   hasPermission,
+  isFullAdminRole,
   isStaffRole,
   ModerationReportRecord,
   PermissionKey,
@@ -129,15 +131,17 @@ export function AdminConsoleView({
   const [confirmReason, setConfirmReason] = useState('');
   const [confirmBusy, setConfirmBusy] = useState(false);
 
+  const isFullAdmin = isFullAdminRole(userRole);
+
   const refreshAll = useCallback(async () => {
     if (!isStaff) return;
     setLoading(true);
     try {
       const results = await Promise.allSettled([
         listAllUsersAdmin(),
-        listAdminInvites(),
-        listPublishedAus(),
-        listAllProjectsAdmin(),
+        isFullAdmin ? listAdminInvites() : Promise.resolve([] as AdminInviteRecord[]),
+        listPublishedAus({ uid: authUser.uid, isStaff }),
+        isFullAdmin ? listAllProjectsAdmin() : Promise.resolve([] as AdminProjectSummary[]),
         listAllSupportTickets(),
         listReportsAdmin(),
         listWarningsAdmin(),
@@ -171,7 +175,7 @@ export function AdminConsoleView({
     } finally {
       setLoading(false);
     }
-  }, [isStaff]);
+  }, [authUser.uid, isFullAdmin, isStaff]);
 
   useEffect(() => {
     refreshAll();
@@ -496,10 +500,11 @@ export function AdminConsoleView({
                     await confirmReq.onConfirm(confirmReason.trim() || 'Confirmed by staff');
                     setConfirmReq(null);
                   } catch (err) {
+                    console.error('Admin confirmation action failed:', err);
                     pushToast({
                       type: 'error',
                       title: 'Action failed',
-                      message: err instanceof Error ? err.message : undefined,
+                      message: getFriendlyProfileErrorMessage(err),
                     });
                   } finally {
                     setConfirmBusy(false);

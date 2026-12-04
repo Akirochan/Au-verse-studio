@@ -530,7 +530,11 @@ export async function loadCloudProjects(uid: string): Promise<Project[]> {
     const panelsPath = `projects/${projectId}/panels`;
     try {
       const pSnap = await getDocs(
-        query(collection(db, panelsPath), where('ownerId', '==', uid))
+        query(
+          collection(db, panelsPath),
+          where('ownerId', '==', uid),
+          where('projectId', '==', projectId)
+        )
       );
       panels = pSnap.docs
         .map((d) => {
@@ -552,7 +556,11 @@ export async function loadCloudProjects(uid: string): Promise<Project[]> {
     const charsPath = `projects/${projectId}/characters`;
     try {
       const cSnap = await getDocs(
-        query(collection(db, charsPath), where('ownerId', '==', uid))
+        query(
+          collection(db, charsPath),
+          where('ownerId', '==', uid),
+          where('projectId', '==', projectId)
+        )
       );
       characters = cSnap.docs
         .map((d) => {
@@ -617,6 +625,20 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
     const existingProjectSnap = await getDoc(projectRef);
     projectExists = existingProjectSnap.exists();
   } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      code.includes('permission-denied') ||
+      msg.toLowerCase().includes('missing or insufficient permissions')
+    ) {
+      console.warn(
+        `Skipping cloud overwrite for "${projectId}": owned by another account.`
+      );
+      return;
+    }
     handleFirestoreError(error, OperationType.GET, projectPath);
   }
 
@@ -639,7 +661,11 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
   const existingPanelIds = new Set<string>();
   try {
     const pSnap = await getDocs(
-      query(collection(db, panelsPath), where('ownerId', '==', uid))
+      query(
+        collection(db, panelsPath),
+        where('ownerId', '==', uid),
+        where('projectId', '==', projectId)
+      )
     );
     for (const d of pSnap.docs) {
       existingPanelIds.add(d.id);
@@ -703,7 +729,11 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
   const existingCharIds = new Set<string>();
   try {
     const cSnap = await getDocs(
-      query(collection(db, charsPath), where('ownerId', '==', uid))
+      query(
+        collection(db, charsPath),
+        where('ownerId', '==', uid),
+        where('projectId', '==', projectId)
+      )
     );
     for (const d of cSnap.docs) {
       existingCharIds.add(d.id);
@@ -994,6 +1024,7 @@ function mapAdminUser(id: string, data: Record<string, unknown>): AdminUserRecor
     email,
     photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
     bannerUrl: typeof data.bannerUrl === 'string' ? data.bannerUrl : undefined,
+    bannerPosition: typeof data.bannerPosition === 'string' ? data.bannerPosition : undefined,
     bio: typeof data.bio === 'string' ? data.bio : undefined,
     pronouns: typeof data.pronouns === 'string' ? data.pronouns : undefined,
     website: typeof data.website === 'string' ? data.website : undefined,
@@ -1005,14 +1036,45 @@ function mapAdminUser(id: string, data: Record<string, unknown>): AdminUserRecor
       typeof data.favoriteQuote === 'string' ? data.favoriteQuote : undefined,
     statusMessage:
       typeof data.statusMessage === 'string' ? data.statusMessage : undefined,
+    writingStatus:
+      typeof data.writingStatus === 'string'
+        ? (data.writingStatus as AdminUserRecord['writingStatus'])
+        : undefined,
     accentColor:
       typeof data.accentColor === 'string' ? data.accentColor : undefined,
+    themePreference:
+      data.themePreference === 'dark' ||
+      data.themePreference === 'light' ||
+      data.themePreference === 'system'
+        ? data.themePreference
+        : undefined,
+    favoriteGenres: Array.isArray(data.favoriteGenres)
+      ? data.favoriteGenres.map(String)
+      : undefined,
+    privacy:
+      data.privacy && typeof data.privacy === 'object'
+        ? { ...DEFAULT_PRIVACY_SETTINGS, ...(data.privacy as Record<string, unknown>) }
+        : undefined,
     role,
     verifiedCreator: role === 'owner' || role === 'verified_creator' || Boolean(data.verifiedCreator),
     status,
     staffStatus: typeof data.staffStatus === 'string' ? data.staffStatus : undefined,
     customAdminBanner:
       typeof data.customAdminBanner === 'string' ? data.customAdminBanner : undefined,
+    verifiedAdminBadge: Boolean(data.verifiedAdminBadge),
+    roleBadge: typeof data.roleBadge === 'string' ? data.roleBadge : undefined,
+    ownerBadge: Boolean(data.ownerBadge),
+    moderatorBadge: Boolean(data.moderatorBadge),
+    staffAccentColor:
+      typeof data.staffAccentColor === 'string' ? data.staffAccentColor : undefined,
+    staffDepartment:
+      typeof data.staffDepartment === 'string' ? data.staffDepartment : undefined,
+    staffDescription:
+      typeof data.staffDescription === 'string' ? data.staffDescription : undefined,
+    staffRoleTitle:
+      typeof data.staffRoleTitle === 'string' ? data.staffRoleTitle : undefined,
+    staffSignature:
+      typeof data.staffSignature === 'string' ? data.staffSignature : undefined,
     customPermissions:
       data.customPermissions && typeof data.customPermissions === 'object'
         ? (data.customPermissions as Partial<Record<PermissionKey, boolean>>)
@@ -1570,12 +1632,31 @@ export async function publishProjectOnline(input: {
   }
 }
 
-export async function listPublishedAus(): Promise<PublishedAuRecord[]> {
+export async function listPublishedAus(opts?: {
+  uid?: string;
+  isStaff?: boolean;
+}): Promise<PublishedAuRecord[]> {
   const path = 'published_aus';
   try {
-    const snap = await getDocs(collection(db, path));
-    return snap.docs
-      .map((d) => mapPublishedAu(d.id, d.data() as Record<string, unknown>))
+    let docsToMap: Array<{ id: string; data: Record<string, unknown> }> = [];
+    if (opts?.isStaff || !opts?.uid) {
+      const snap = await getDocs(collection(db, path));
+      docsToMap = snap.docs.map((d) => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      }));
+    } else {
+      const [pubSnap, mineSnap] = await Promise.all([
+        getDocs(query(collection(db, path), where('visibility', '==', 'public'))),
+        getDocs(query(collection(db, path), where('authorId', '==', opts.uid))),
+      ]);
+      const seen = new Map<string, Record<string, unknown>>();
+      for (const d of pubSnap.docs) seen.set(d.id, d.data() as Record<string, unknown>);
+      for (const d of mineSnap.docs) seen.set(d.id, d.data() as Record<string, unknown>);
+      docsToMap = Array.from(seen.entries()).map(([id, data]) => ({ id, data }));
+    }
+    return docsToMap
+      .map((d) => mapPublishedAu(d.id, d.data))
       .sort((a, b) => {
         if (a.featured !== b.featured) return a.featured ? -1 : 1;
         return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();

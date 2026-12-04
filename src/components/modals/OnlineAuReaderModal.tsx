@@ -485,7 +485,15 @@ export function OnlineAuReaderModal({
                 </span>
               )}
               <span className="text-[11px] font-bold text-white truncate">{cName}</span>
-              <RoleTag role={cRole} verifiedCreator={cVerified} compact />
+              <RoleTag
+                role={cRole}
+                verifiedCreator={cVerified}
+                verifiedAdminBadge={cProfile?.verifiedAdminBadge}
+                ownerBadge={cProfile?.ownerBadge}
+                moderatorBadge={cProfile?.moderatorBadge}
+                roleBadge={cProfile?.roleBadge}
+                compact
+              />
               {c.pinned && <Pin className="w-3 h-3 text-amber-300 shrink-0" />}
             </button>
 
@@ -655,6 +663,10 @@ export function OnlineAuReaderModal({
             <RoleTag
               role={displayAuthorRole}
               verifiedCreator={displayAuthorVerified}
+              verifiedAdminBadge={authorProfile?.verifiedAdminBadge}
+              ownerBadge={authorProfile?.ownerBadge}
+              moderatorBadge={authorProfile?.moderatorBadge}
+              roleBadge={authorProfile?.roleBadge}
               compact
             />
             {au.authorId !== authUser.uid && (

@@ -16,16 +16,26 @@ export function RoleTag({
   verifiedCreator = false,
   compact = false,
   showStandardRoles = false,
+  verifiedAdminBadge = false,
+  ownerBadge = false,
+  moderatorBadge = false,
+  roleBadge,
 }: {
   role: UserRole;
   verifiedCreator?: boolean;
   compact?: boolean;
   showStandardRoles?: boolean;
+  verifiedAdminBadge?: boolean;
+  ownerBadge?: boolean;
+  moderatorBadge?: boolean;
+  roleBadge?: string;
 }) {
   const sizeCls = compact
     ? 'px-1.5 py-0.5 text-[9.5px] gap-1'
     : 'px-2 py-0.5 text-[10px] gap-1';
   const iconCls = compact ? 'w-2.5 h-2.5' : 'w-3 h-3';
+
+  const customLabel = roleBadge?.trim();
 
   const badge = (() => {
     switch (role) {
@@ -36,7 +46,7 @@ export function RoleTag({
             title="AUVERSE Studio Owner"
           >
             <Crown className={iconCls} />
-            Owner
+            {customLabel || 'Owner'}
           </span>
         );
       case 'super_admin':
@@ -46,7 +56,7 @@ export function RoleTag({
             title="AUVERSE Super Admin"
           >
             <ShieldAlert className={iconCls} />
-            Super Admin
+            {customLabel || 'Super Admin'}
           </span>
         );
       case 'admin':
@@ -56,7 +66,7 @@ export function RoleTag({
             title="AUVERSE Studio Admin"
           >
             <ShieldCheck className={iconCls} />
-            Admin
+            {customLabel || 'Admin'}
           </span>
         );
       case 'moderator':
@@ -66,7 +76,7 @@ export function RoleTag({
             title="Community Moderator"
           >
             <Shield className={iconCls} />
-            Mod
+            {customLabel || 'Mod'}
           </span>
         );
       case 'content_moderator':
@@ -76,7 +86,7 @@ export function RoleTag({
             title="Content Moderator"
           >
             <Eye className={iconCls} />
-            Content Mod
+            {customLabel || 'Content Mod'}
           </span>
         );
       case 'community_manager':
@@ -86,7 +96,7 @@ export function RoleTag({
             title="Community Manager"
           >
             <Megaphone className={iconCls} />
-            Community
+            {customLabel || 'Community'}
           </span>
         );
       case 'verified_creator':
@@ -96,24 +106,24 @@ export function RoleTag({
             title="Verified AU Creator"
           >
             <Sparkles className={iconCls} />
-            Verified
+            {customLabel || 'Verified'}
           </span>
         );
       case 'creator':
       case 'user':
-        return showStandardRoles ? (
+        return showStandardRoles || customLabel ? (
           <span
             className={`inline-flex items-center rounded-md border border-slate-300/60 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 font-semibold uppercase tracking-wider shrink-0 ${sizeCls}`}
           >
-            Creator
+            {customLabel || 'Creator'}
           </span>
         ) : null;
       case 'reader':
-        return showStandardRoles ? (
+        return showStandardRoles || customLabel ? (
           <span
             className={`inline-flex items-center rounded-md border border-slate-300/60 dark:border-white/15 bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider shrink-0 ${sizeCls}`}
           >
-            Reader
+            {customLabel || 'Reader'}
           </span>
         ) : null;
       default:
@@ -121,11 +131,40 @@ export function RoleTag({
     }
   })();
 
-  if (!badge && !verifiedCreator) return null;
+  if (!badge && !verifiedCreator && !verifiedAdminBadge && !ownerBadge && !moderatorBadge) {
+    return null;
+  }
 
   return (
     <span className="inline-flex items-center gap-1 shrink-0">
       {badge}
+      {ownerBadge && role !== 'owner' && (
+        <span
+          className={`inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/15 text-amber-500 dark:text-amber-300 font-bold uppercase tracking-wider shrink-0 ${sizeCls}`}
+          title="Studio Owner Badge"
+        >
+          <Crown className={iconCls} />
+          Owner
+        </span>
+      )}
+      {moderatorBadge && role !== 'moderator' && role !== 'content_moderator' && (
+        <span
+          className={`inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 font-bold uppercase tracking-wider shrink-0 ${sizeCls}`}
+          title="Moderator Badge"
+        >
+          <Shield className={iconCls} />
+          Mod
+        </span>
+      )}
+      {verifiedAdminBadge && (
+        <span
+          className={`inline-flex items-center rounded-md border border-sky-400/45 bg-sky-500/15 text-sky-600 dark:text-sky-300 font-bold uppercase tracking-wider shrink-0 ${sizeCls}`}
+          title="Verified Staff Administrator"
+        >
+          <ShieldCheck className={iconCls} />
+          {compact ? 'Staff' : 'Verified Admin'}
+        </span>
+      )}
       {verifiedCreator && role !== 'verified_creator' && (
         <BadgeCheck
           className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} text-sky-400 shrink-0`}

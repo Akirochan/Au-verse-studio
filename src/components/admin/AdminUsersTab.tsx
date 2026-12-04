@@ -27,6 +27,7 @@ import {
 import {
   adminUpdateUser,
   forceLogoutUser,
+  getFriendlyProfileErrorMessage,
   issueBan,
   issueWarning,
   writeAuditLog,
@@ -35,6 +36,7 @@ import { useStudioStore } from '../../store/useStudioStore';
 import {
   AccountStatus,
   CONFIGURABLE_ROLES,
+  isFullAdminRole,
   UserRole,
 } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
@@ -55,6 +57,10 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     'profile'
   );
 
+  const isFullAdmin = isFullAdminRole(ctx.userRole);
+  const isActorOwner =
+    isOwnerEmail(ctx.authUser.email) || ctx.userRole === 'owner';
+
   // Editable detail fields
   const [editName, setEditName] = useState('');
   const [editUsername, setEditUsername] = useState('');
@@ -62,6 +68,17 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const [editPhoto, setEditPhoto] = useState('');
   const [editStaffStatus, setEditStaffStatus] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('creator');
+  // Admin-only Staff Settings fields
+  const [editVerifiedAdminBadge, setEditVerifiedAdminBadge] = useState(false);
+  const [editOwnerBadge, setEditOwnerBadge] = useState(false);
+  const [editModeratorBadge, setEditModeratorBadge] = useState(false);
+  const [editRoleBadge, setEditRoleBadge] = useState('');
+  const [editStaffAccentColor, setEditStaffAccentColor] = useState('#0EA5E9');
+  const [editStaffDepartment, setEditStaffDepartment] = useState('');
+  const [editStaffRoleTitle, setEditStaffRoleTitle] = useState('');
+  const [editStaffDescription, setEditStaffDescription] = useState('');
+  const [editStaffSignature, setEditStaffSignature] = useState('');
+  const [editCustomAdminBanner, setEditCustomAdminBanner] = useState('');
   const [savingDetail, setSavingDetail] = useState(false);
 
   const openDetail = (u: AdminUserRecord) => {
@@ -73,6 +90,16 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     setEditPhoto(u.photoURL || '');
     setEditStaffStatus(u.staffStatus || '');
     setEditRole(u.role);
+    setEditVerifiedAdminBadge(Boolean(u.verifiedAdminBadge));
+    setEditOwnerBadge(Boolean(u.ownerBadge));
+    setEditModeratorBadge(Boolean(u.moderatorBadge));
+    setEditRoleBadge(u.roleBadge || '');
+    setEditStaffAccentColor(u.staffAccentColor || '#0EA5E9');
+    setEditStaffDepartment(u.staffDepartment || '');
+    setEditStaffRoleTitle(u.staffRoleTitle || '');
+    setEditStaffDescription(u.staffDescription || '');
+    setEditStaffSignature(u.staffSignature || '');
+    setEditCustomAdminBanner(u.customAdminBanner || '');
   };
 
   const filteredUsers = useMemo(() => {
@@ -123,10 +150,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       setInviteEmail('');
       await ctx.refreshAll();
     } catch (err) {
+      console.error('Admin invite error:', err);
       pushToast({
         type: 'error',
         title: 'Invite failed',
-        message: err instanceof Error ? err.message : undefined,
+        message: getFriendlyProfileErrorMessage(err),
       });
     } finally {
       setAddingInvite(false);
@@ -139,13 +167,31 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     const isTargetOwner = isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner';
     setSavingDetail(true);
     try {
+      const staffPatch = isFullAdmin
+        ? {
+            staffStatus: editStaffStatus.trim().slice(0, 80),
+            verifiedAdminBadge: editVerifiedAdminBadge,
+            moderatorBadge: editModeratorBadge,
+            roleBadge: editRoleBadge.trim().slice(0, 40),
+            staffAccentColor: /^#[0-9A-Fa-f]{6}$/.test(editStaffAccentColor.trim())
+              ? editStaffAccentColor.trim()
+              : undefined,
+            staffDepartment: editStaffDepartment.trim().slice(0, 80),
+            staffRoleTitle: editStaffRoleTitle.trim().slice(0, 80),
+            staffDescription: editStaffDescription.trim().slice(0, 400),
+            staffSignature: editStaffSignature.trim().slice(0, 160),
+            customAdminBanner: editCustomAdminBanner.trim().slice(0, 240000),
+            ...(isActorOwner ? { ownerBadge: editOwnerBadge } : {}),
+          }
+        : {};
+
       await adminUpdateUser(selectedUser.uid, {
         displayName: editName.trim().slice(0, 100) || selectedUser.displayName,
         username: editUsername.trim().toLowerCase().slice(0, 64) || selectedUser.username,
         bio: editBio.slice(0, 600),
         ...(editPhoto.trim() ? { photoURL: editPhoto.trim().slice(0, 240000) } : {}),
-        staffStatus: editStaffStatus.slice(0, 80),
         ...(!isTargetOwner ? { role: editRole } : {}),
+        ...staffPatch,
       });
       if (!isTargetOwner && editRole !== selectedUser.role) {
         await updateUserRoleAdmin(selectedUser.uid, editRole);
@@ -170,16 +216,31 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               username: editUsername.trim() || prev.username,
               bio: editBio,
               photoURL: editPhoto.trim() || prev.photoURL,
-              staffStatus: editStaffStatus,
               role: isTargetOwner ? prev.role : editRole,
+              ...(isFullAdmin
+                ? {
+                    staffStatus: editStaffStatus.trim(),
+                    verifiedAdminBadge: editVerifiedAdminBadge,
+                    moderatorBadge: editModeratorBadge,
+                    roleBadge: editRoleBadge.trim(),
+                    staffAccentColor: editStaffAccentColor.trim(),
+                    staffDepartment: editStaffDepartment.trim(),
+                    staffRoleTitle: editStaffRoleTitle.trim(),
+                    staffDescription: editStaffDescription.trim(),
+                    staffSignature: editStaffSignature.trim(),
+                    customAdminBanner: editCustomAdminBanner.trim(),
+                    ...(isActorOwner ? { ownerBadge: editOwnerBadge } : {}),
+                  }
+                : {}),
             }
           : null
       );
     } catch (err) {
+      console.error('Admin user detail save failed:', err);
       pushToast({
         type: 'error',
         title: 'Could not save user changes',
-        message: err instanceof Error ? err.message : undefined,
+        message: getFriendlyProfileErrorMessage(err),
       });
     } finally {
       setSavingDetail(false);
@@ -491,7 +552,15 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                   <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
                     <span className="truncate">{u.displayName}</span>
                     <span className="text-[11px] font-normal text-slate-400">@{u.username}</span>
-                    <RoleTag role={u.role} verifiedCreator={u.verifiedCreator} compact />
+                    <RoleTag
+                      role={u.role}
+                      verifiedCreator={u.verifiedCreator}
+                      verifiedAdminBadge={u.verifiedAdminBadge}
+                      ownerBadge={u.ownerBadge}
+                      moderatorBadge={u.moderatorBadge}
+                      roleBadge={u.roleBadge}
+                      compact
+                    />
                     {isOwnerAcc && (
                       <span className="text-[10px] text-amber-300 font-medium">
                         {isPrimary ? 'Main Owner' : 'Owner'}
@@ -561,6 +630,10 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                     <RoleTag
                       role={selectedUser.role}
                       verifiedCreator={selectedUser.verifiedCreator}
+                      verifiedAdminBadge={selectedUser.verifiedAdminBadge}
+                      ownerBadge={selectedUser.ownerBadge}
+                      moderatorBadge={selectedUser.moderatorBadge}
+                      roleBadge={selectedUser.roleBadge}
                       compact
                     />
                   </div>
@@ -674,18 +747,156 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         ))}
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                        Staff Title / Status
-                      </label>
-                      <input
-                        value={editStaffStatus}
-                        onChange={(e) => setEditStaffStatus(e.target.value)}
-                        placeholder="e.g. Lead Story Moderator"
-                        className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
-                      />
-                    </div>
+                    {isFullAdmin && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                          Staff Status Badge
+                        </label>
+                        <input
+                          value={editStaffStatus}
+                          onChange={(e) => setEditStaffStatus(e.target.value)}
+                          placeholder="e.g. Lead Story Moderator"
+                          maxLength={80}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+                        />
+                      </div>
+                    )}
                   </div>
+
+                  {isFullAdmin && (
+                    <div className="p-3.5 rounded-2xl bg-sky-500/5 border border-sky-500/20 space-y-3">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                        Admin Staff Settings
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editVerifiedAdminBadge}
+                            onChange={(e) => setEditVerifiedAdminBadge(e.target.checked)}
+                            className="rounded border-white/20"
+                          />
+                          Verified Admin
+                        </label>
+                        <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editModeratorBadge}
+                            onChange={(e) => setEditModeratorBadge(e.target.checked)}
+                            className="rounded border-white/20"
+                          />
+                          Moderator Badge
+                        </label>
+                        {isActorOwner && (
+                          <label className="flex items-center gap-2 text-xs text-amber-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editOwnerBadge}
+                              onChange={(e) => setEditOwnerBadge(e.target.checked)}
+                              className="rounded border-amber-400/30"
+                            />
+                            Owner Badge
+                          </label>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                            Role Badge Label
+                          </label>
+                          <input
+                            value={editRoleBadge}
+                            onChange={(e) => setEditRoleBadge(e.target.value)}
+                            placeholder="e.g. Lead Admin"
+                            maxLength={40}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                            Staff Role Title
+                          </label>
+                          <input
+                            value={editStaffRoleTitle}
+                            onChange={(e) => setEditStaffRoleTitle(e.target.value)}
+                            placeholder="e.g. Trust & Safety Lead"
+                            maxLength={80}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                            Department
+                          </label>
+                          <input
+                            value={editStaffDepartment}
+                            onChange={(e) => setEditStaffDepartment(e.target.value)}
+                            placeholder="e.g. Moderation & Community"
+                            maxLength={80}
+                            className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                            Staff Accent Color
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="color"
+                              value={editStaffAccentColor}
+                              onChange={(e) => setEditStaffAccentColor(e.target.value)}
+                              className="w-9 h-8 rounded-lg bg-transparent border border-white/15 cursor-pointer"
+                            />
+                            <input
+                              value={editStaffAccentColor}
+                              onChange={(e) => setEditStaffAccentColor(e.target.value)}
+                              maxLength={7}
+                              className="flex-1 px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400 font-mono"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                          Staff Banner URL
+                        </label>
+                        <input
+                          value={editCustomAdminBanner}
+                          onChange={(e) => setEditCustomAdminBanner(e.target.value)}
+                          placeholder="https://..."
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                          Staff Description
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={editStaffDescription}
+                          onChange={(e) => setEditStaffDescription(e.target.value)}
+                          maxLength={400}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400 resize-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                          Staff Signature
+                        </label>
+                        <input
+                          value={editStaffSignature}
+                          onChange={(e) => setEditStaffSignature(e.target.value)}
+                          placeholder="— AUVERSE Moderation Team"
+                          maxLength={160}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-between pt-2">
                     <button
