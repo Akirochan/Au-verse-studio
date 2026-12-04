@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -145,6 +145,16 @@ export function DashboardView({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mainScrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const onScrollTop = () => {
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    window.addEventListener('auverse:scroll-home-top', onScrollTop);
+    return () => window.removeEventListener('auverse:scroll-home-top', onScrollTop);
+  }, []);
 
   const isStaff = isAdmin || isStaffRole(userRole);
 
@@ -232,9 +242,9 @@ export function DashboardView({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100 flex flex-col">
+    <div className="min-h-[100dvh] bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100 flex flex-col overflow-x-clip">
       {/* Strict 3-Zone Top Bar */}
-      <header className="h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-white/10 bg-white/80 dark:bg-[#0A101F]/80 backdrop-blur-xl flex items-center justify-between gap-4 sm:gap-6 sticky top-0 z-30">
+      <header className="h-16 px-4 sm:px-6 border-b border-slate-200/80 dark:border-white/12 au-glass-bar flex items-center justify-between gap-4 sm:gap-6 sticky top-0 z-30">
         <BrandLogo size={30} className="shrink-0" />
 
         <nav className="hidden lg:flex items-center gap-5 text-sm font-medium overflow-x-auto [scrollbar-width:none]">
@@ -320,6 +330,15 @@ export function DashboardView({
           )}
 
           <button
+            onClick={() => setUiTheme(uiTheme === 'dark' ? 'light' : 'dark')}
+            className="lg:hidden p-2 rounded-xl border border-slate-200 dark:border-white/10 hover:border-sky-400 shrink-0 transition-colors active:scale-95"
+            title={uiTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={uiTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {uiTheme === 'dark' ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4 text-slate-600" />}
+          </button>
+
+          <button
             onClick={onSignOut}
             className="lg:hidden px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
             title="Sign out"
@@ -329,10 +348,11 @@ export function DashboardView({
 
           <button
             onClick={() => createProject()}
-            className="px-3.5 sm:px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="px-3 sm:px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-all active:scale-95 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
-            New Project
+            <span className="sm:hidden">New</span>
+            <span className="hidden sm:inline">New Project</span>
           </button>
         </div>
       </header>
@@ -559,7 +579,10 @@ export function DashboardView({
         </aside>
 
         {/* Main Workspace Viewport */}
-        <main className="flex-1 p-6 lg:p-8 overflow-y-auto space-y-8">
+        <main
+          ref={mainScrollRef}
+          className="flex-1 p-4 sm:p-6 lg:p-8 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8 overflow-y-auto space-y-8"
+        >
           {latestAnnouncement && (
             <div className="p-4 rounded-2xl bg-sky-500/10 border border-sky-500/25 flex items-start gap-3">
               <Megaphone className="w-4 h-4 text-sky-400 mt-0.5 shrink-0" />
@@ -580,33 +603,73 @@ export function DashboardView({
             </div>
           )}
 
-          {/* Mobile Tab Bar */}
-          <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1">
-            {(
-              [
-                ['all', 'Projects'],
-                ['explore', `Explore AUs (${publicFeedAus.length})`],
-                ['analytics', 'Analytics'],
-                ['favorites', 'Favorites'],
-                ['archived', 'Archived'],
-              ] as [DashboardFilter, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => {
-                  setFilter(key);
-                  setSelectedFolderId('');
-                  if (key === 'explore' || key === 'analytics') onRefreshPublished();
-                }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap ${
-                  filter === key
-                    ? 'bg-sky-500 text-slate-950'
-                    : 'bg-white dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-300'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          {/* Mobile Navigation & Folder Strip */}
+          <div className="lg:hidden space-y-2">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {(
+                [
+                  ['all', 'Projects'],
+                  ['explore', `Explore AUs (${publicFeedAus.length})`],
+                  ['analytics', 'Analytics'],
+                  ['favorites', 'Favorites'],
+                  ['archived', 'Archived'],
+                ] as [DashboardFilter, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => {
+                    setFilter(key);
+                    setSelectedFolderId('');
+                    if (key === 'explore' || key === 'analytics') onRefreshPublished();
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all active:scale-95 shrink-0 ${
+                    filter === key && !selectedFolderId
+                      ? 'bg-sky-500 text-slate-950 shadow-sm'
+                      : 'bg-white/80 dark:bg-[#0D1424]/80 backdrop-blur-md border border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {folders.length > 0 && filter !== 'explore' && filter !== 'analytics' && (
+              <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <button
+                  onClick={() => setSelectedFolderId('')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    !selectedFolderId
+                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  All folders
+                </button>
+                {folders
+                  .slice()
+                  .sort((a, b) => Number(b.pinned) - Number(a.pinned))
+                  .map((folder) => (
+                    <button
+                      key={folder.id}
+                      onClick={() => {
+                        setSelectedFolderId(folder.id);
+                        setFilter('all');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                        selectedFolderId === folder.id
+                          ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30'
+                          : 'bg-white/60 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-sm shrink-0"
+                        style={{ backgroundColor: folder.color }}
+                      />
+                      <span>{folder.name}</span>
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
 
           {filter === 'analytics' ? (
@@ -735,6 +798,16 @@ export function DashboardView({
 
               {(() => {
                 const q = searchQuery.trim().toLowerCase();
+                const matchingCreators = q
+                  ? Object.values(publicProfiles)
+                      .filter(
+                        (p) =>
+                          p.displayName.toLowerCase().includes(q) ||
+                          p.username.toLowerCase().includes(q)
+                      )
+                      .slice(0, 12)
+                  : [];
+
                 const visibleOnline = publicFeedAus
                   .filter((au) => exploreCategory === 'all' || au.category === exploreCategory)
                   .filter(
@@ -748,28 +821,82 @@ export function DashboardView({
                       au.tags.some((t) => t.toLowerCase().includes(q))
                   );
 
-                if (visibleOnline.length === 0) {
-                  return (
-                    <div className="rounded-3xl border border-dashed border-slate-300 dark:border-white/15 p-12 text-center space-y-3">
-                      <p className="text-sm text-slate-500 dark:text-slate-400">
-                        {publicFeedAus.length === 0
-                          ? 'No AUs have been published online yet. Open any project and click Publish AU to be the first!'
-                          : 'No published AUs match your current filters.'}
-                      </p>
-                      {projects[0] && (
-                        <button
-                          onClick={() => onPublishProject(projects[0].id)}
-                          className="px-4 py-2 rounded-xl bg-sky-500 text-slate-950 font-semibold text-xs hover:bg-sky-400"
-                        >
-                          Publish Your AU Online
-                        </button>
-                      )}
-                    </div>
-                  );
-                }
-
                 return (
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                  <div className="space-y-6">
+                    {matchingCreators.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                          People ({matchingCreators.length})
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {matchingCreators.map((creator) => {
+                            const isPrivateAccount =
+                              creator.privacy?.profileVisibility === 'private';
+                            return (
+                              <button
+                                key={creator.uid}
+                                onClick={() => onOpenProfile(creator.uid)}
+                                className="p-3 rounded-2xl bg-white dark:bg-[#0D1424]/85 border border-slate-200 dark:border-white/10 hover:border-sky-500/50 flex items-center gap-3 text-left transition-colors"
+                              >
+                                <div className="w-10 h-10 rounded-full bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-bold text-white shrink-0">
+                                  {creator.photoURL ? (
+                                    <img
+                                      src={creator.photoURL}
+                                      alt={creator.displayName}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    creator.displayName[0]?.toUpperCase() || 'A'
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
+                                    <span className="truncate">{creator.displayName}</span>
+                                    <RoleTag
+                                      role={creator.role}
+                                      verifiedCreator={creator.verifiedCreator}
+                                      verifiedAdminBadge={creator.verifiedAdminBadge}
+                                      ownerBadge={creator.ownerBadge}
+                                      moderatorBadge={creator.moderatorBadge}
+                                      roleBadge={creator.roleBadge}
+                                      compact
+                                    />
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate mt-0.5">
+                                    <span>@{creator.username}</span>
+                                    {isPrivateAccount && (
+                                      <span className="inline-flex items-center gap-0.5 text-slate-400">
+                                        · <Lock className="w-2.5 h-2.5" /> Private
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {visibleOnline.length === 0 ? (
+                      <div className="rounded-3xl border border-dashed border-slate-300 dark:border-white/15 p-12 text-center space-y-3">
+                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                          {publicFeedAus.length === 0
+                            ? 'No AUs have been published online yet. Open any project and click Publish AU to be the first!'
+                            : 'No published AUs match your current filters.'}
+                        </p>
+                        {projects[0] && (
+                          <button
+                            onClick={() => onPublishProject(projects[0].id)}
+                            className="px-4 py-2 rounded-xl bg-sky-500 text-slate-950 font-semibold text-xs hover:bg-sky-400"
+                          >
+                            Publish Your AU Online
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                     {visibleOnline.map((au) => {
                       const liveAuthor = publicProfiles[au.authorId];
                       const displayAuthor = liveAuthor?.displayName || au.authorName;
@@ -778,7 +905,7 @@ export function DashboardView({
                       return (
                         <div
                           key={au.id}
-                          className="rounded-3xl bg-white dark:bg-[#0D1424]/85 border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col hover:border-sky-500/50 transition-all group"
+                          className="rounded-3xl bg-white/85 dark:bg-[#0D1424]/75 backdrop-blur-xl border border-slate-200/80 dark:border-white/12 overflow-hidden flex flex-col hover:border-sky-500/50 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-sky-500/10 transition-all duration-200 group"
                         >
                           <button
                             onClick={() => onReadPublishedAu(au)}
@@ -798,8 +925,9 @@ export function DashboardView({
                                 {au.category}
                               </span>
                               {au.featured && (
-                                <span className="text-xs font-semibold text-amber-300">
-                                  ★ Featured
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300">
+                                  <Star className="w-3.5 h-3.5 fill-current shrink-0" strokeWidth={1.85} />
+                                  <span>Featured</span>
                                 </span>
                               )}
                             </div>
@@ -917,6 +1045,8 @@ export function DashboardView({
                         </div>
                       );
                     })}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -955,7 +1085,7 @@ export function DashboardView({
                           templateSkin: qt.skin,
                         })
                       }
-                      className="text-left p-4 rounded-2xl bg-white dark:bg-[#0D1424]/80 border border-slate-200 dark:border-white/10 hover:border-sky-500/60 transition-all group"
+                      className="text-left p-4 rounded-2xl bg-white/85 dark:bg-[#0D1424]/75 backdrop-blur-xl border border-slate-200/80 dark:border-white/12 hover:border-sky-500/60 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-sky-500/10 active:scale-[0.985] transition-all duration-200 group"
                     >
                       <div className="text-sm font-semibold group-hover:text-sky-500 transition-colors">
                         {qt.name}
@@ -1025,7 +1155,7 @@ export function DashboardView({
                       return (
                         <div
                           key={project.id}
-                          className="rounded-3xl bg-white dark:bg-[#0D1424]/85 border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col hover:border-sky-500/50 transition-all group"
+                          className="rounded-3xl bg-white/85 dark:bg-[#0D1424]/75 backdrop-blur-xl border border-slate-200/80 dark:border-white/12 overflow-hidden flex flex-col hover:border-sky-500/50 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-sky-500/10 transition-all duration-200 group"
                         >
                           {/* Cover Thumbnail */}
                           <button

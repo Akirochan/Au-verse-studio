@@ -5,16 +5,25 @@ import {
   CheckCheck,
   ChevronLeft,
   ChevronRight,
+  Hash,
+  Heart,
+  Image as ImageIcon,
   Mic,
   Phone,
+  PhoneMissed,
+  PhoneOff,
+  Play,
   Plus,
   Send,
   Smile,
+  ThumbsUp,
   Video,
+  VideoOff,
 } from 'lucide-react';
 import { Character, ChatMessage, Panel } from '../../types/studio';
 import {
   AvatarCircle,
+  DiscordGamepadSvg,
   getCharacterHandle,
   getContrastText,
   getTextSizeClass,
@@ -47,6 +56,158 @@ const CHAT_SKIN_THEMES: Record<
   'creative-collage': { sentBg: '#2563EB', recvBgLight: '#F1F5F9', recvBgDark: '#1E293B', accent: '#38BDF8', appLabel: 'Story Reply' },
 };
 
+const BASE_WAVEFORM_HEIGHTS = [
+  4, 8, 12, 6, 10, 14, 9, 5, 11, 7, 13, 6, 9, 14, 8, 5, 12, 10, 6, 13, 8, 5, 11, 7, 13, 9, 6, 10,
+];
+
+function parseVoiceDurationSeconds(duration?: string): number {
+  if (!duration) return 12;
+  const match = duration.trim().match(/^(\d{1,2}):(\d{1,2})$/);
+  if (!match) return 12;
+  const mins = parseInt(match[1], 10);
+  const secs = parseInt(match[2], 10);
+  const total = mins * 60 + secs;
+  if (!Number.isFinite(total)) return 12;
+  return Math.max(1, Math.min(600, total));
+}
+
+function formatVoiceSeconds(totalSeconds: number): string {
+  const clamped = Math.max(1, Math.min(600, Math.round(totalSeconds)));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function VoiceMessageContent({
+  msgId,
+  duration,
+  isLightText,
+}: {
+  msgId: string;
+  duration?: string;
+  isLightText: boolean;
+}) {
+  const totalSeconds = parseVoiceDurationSeconds(duration);
+  const formatted = formatVoiceSeconds(totalSeconds);
+  const progress = Math.log10(totalSeconds) / Math.log10(600);
+  const barCount = Math.max(7, Math.min(28, Math.round(7 + progress * 21)));
+  const seedOffset = msgId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+
+  return (
+    <div className="flex items-center gap-2 max-w-full overflow-hidden">
+      <div
+        className="w-6 h-6 rounded-full shrink-0 flex items-center justify-center"
+        style={{
+          backgroundColor: isLightText ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.1)',
+        }}
+      >
+        <Play className="w-3 h-3 fill-current translate-x-[0.5px]" strokeWidth={1.85} />
+      </div>
+      <div className="flex items-center gap-[2px] h-4 min-w-0 overflow-hidden">
+        {Array.from({ length: barCount }, (_, i) => {
+          const h = BASE_WAVEFORM_HEIGHTS[(i + seedOffset) % BASE_WAVEFORM_HEIGHTS.length];
+          return (
+            <span
+              key={i}
+              style={{ height: `${h}px` }}
+              className="w-[2px] shrink-0 rounded-full bg-current opacity-80"
+            />
+          );
+        })}
+      </div>
+      <span className="text-[11px] opacity-85 tabular-nums shrink-0 pl-0.5">
+        {formatted}
+      </span>
+    </div>
+  );
+}
+
+function getDefaultCallLabel(
+  kind: 'audio-call' | 'video-call',
+  status: NonNullable<ChatMessage['callStatus']> = 'ended'
+): string {
+  const isVideo = kind === 'video-call';
+  switch (status) {
+    case 'missed':
+      return isVideo ? 'Missed Video Call' : 'Missed Audio Call';
+    case 'declined':
+      return isVideo ? 'Declined Video Call' : 'Declined Audio Call';
+    case 'calling':
+      return isVideo ? 'Video Calling...' : 'Calling...';
+    case 'ended':
+    default:
+      return isVideo ? 'Video Call' : 'Audio Call';
+  }
+}
+
+function getCallIcon(
+  kind: 'audio-call' | 'video-call',
+  status: NonNullable<ChatMessage['callStatus']> = 'ended',
+  className = 'w-4 h-4'
+) {
+  if (kind === 'video-call') {
+    if (status === 'missed' || status === 'declined') {
+      return <VideoOff className={className} strokeWidth={1.85} />;
+    }
+    return <Video className={className} strokeWidth={1.85} />;
+  }
+  if (status === 'missed') {
+    return <PhoneMissed className={className} strokeWidth={1.85} />;
+  }
+  if (status === 'declined') {
+    return <PhoneOff className={className} strokeWidth={1.85} />;
+  }
+  return <Phone className={className} strokeWidth={1.85} />;
+}
+
+function CallEventBubble({
+  msg,
+  isLightText,
+}: {
+  msg: ChatMessage;
+  isLightText: boolean;
+}) {
+  const kind: 'audio-call' | 'video-call' =
+    msg.eventKind === 'video-call' ? 'video-call' : 'audio-call';
+  const status: NonNullable<ChatMessage['callStatus']> = msg.callStatus || 'ended';
+  const isNegative = status === 'missed' || status === 'declined';
+  const title = msg.text.trim() || getDefaultCallLabel(kind, status);
+  const durationText = msg.callDuration?.trim();
+  const subtitle = durationText
+    ? durationText
+    : status === 'missed'
+      ? 'No answer'
+      : status === 'declined'
+        ? 'Declined'
+        : status === 'calling'
+          ? 'Ringing...'
+          : '';
+
+  const iconBgClass = isLightText
+    ? isNegative
+      ? 'bg-rose-500/30 text-white'
+      : 'bg-white/20 text-white'
+    : isNegative
+      ? 'bg-rose-500/15 text-rose-500'
+      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400';
+
+  return (
+    <div className="flex items-center gap-2.5 min-w-[144px]">
+      <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${iconBgClass}`}>
+        {getCallIcon(kind, status, 'w-4 h-4 shrink-0')}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold text-[13.5px] leading-tight truncate">{title}</div>
+        {subtitle && (
+          <div className="text-[11.5px] opacity-80 leading-tight mt-0.5 tabular-nums truncate">
+            {subtitle}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ChatRenderer({
   panel,
   characters,
@@ -62,10 +223,33 @@ export function ChatRenderer({
   const textSizeClass = getTextSizeClass(style.textSize);
 
   const povId = payload.povCharacterId || characters[0]?.id;
+  const explicitHeader = characters.find((c) => c.id === payload.headerCharacterId);
+  const convoOtherChar = payload.messages
+    .map((m) => characters.find((c) => c.id === m.senderId))
+    .find((c): c is Character => Boolean(c && c.id !== povId));
+  const hasExplicitHeaderInMessages = Boolean(
+    explicitHeader && payload.messages.some((m) => m.senderId === explicitHeader.id)
+  );
   const headerChar =
-    characters.find((c) => c.id === payload.headerCharacterId) ||
-    characters.find((c) => c.id !== povId) ||
-    characters[0];
+    explicitHeader &&
+    explicitHeader.id !== povId &&
+    (payload.threadType === 'group' || !convoOtherChar || hasExplicitHeaderInMessages)
+      ? explicitHeader
+      : convoOtherChar ||
+        (explicitHeader && explicitHeader.id !== povId ? explicitHeader : undefined) ||
+        characters.find((c) => c.id !== povId) ||
+        characters[0];
+
+  const showDirectDmAvatars =
+    skin === 'messenger' ||
+    skin === 'instagram-dm' ||
+    skin === 'tiktok-dm' ||
+    skin === 'viber' ||
+    skin === 'line' ||
+    skin === 'kakaotalk' ||
+    skin === 'wechat' ||
+    skin === 'creative-collage';
+  const isWeChat = skin === 'wechat';
 
   const headerTitle =
     payload.threadType === 'group'
@@ -96,77 +280,211 @@ export function ChatRenderer({
       <div className={`w-full ${bgClass} flex flex-col`}>
         {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
         <div
-          className={`px-4 py-3 border-b flex items-center justify-between ${
-            isDark ? 'border-white/10 bg-[#2B2D31]' : 'border-slate-200 bg-slate-50'
+          className={`px-4 py-3 border-b flex items-center justify-between gap-3 ${
+            isDark ? 'border-white/[0.08] bg-[#2B2D31]' : 'border-slate-200/80 bg-slate-50/90'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-slate-400 font-bold text-lg">#</span>
-            <span className="font-semibold text-[15px] truncate">{headerTitle}</span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Hash
+              className={`w-4 h-4 shrink-0 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+              strokeWidth={1.85}
+            />
+            <span className="font-semibold text-[15px] leading-tight truncate">{headerTitle}</span>
+            {style.backBadge && (
+              <span className="ml-1 px-1.5 py-[1px] rounded-full bg-[#5865F2] text-white text-[10.5px] font-semibold tabular-nums shrink-0">
+                {style.backBadge}
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-3 text-slate-400">
-            <Phone className="w-4 h-4" />
-            <Video className="w-4 h-4" />
+          <div
+            className={`flex items-center gap-3 shrink-0 ${
+              isDark ? 'text-slate-300' : 'text-slate-600'
+            }`}
+          >
+            <Phone className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+            <Video className="w-4 h-4 shrink-0" strokeWidth={1.85} />
           </div>
         </div>
         <div
-          className={`px-4 py-3 space-y-3 ${
+          className={`px-4 py-3.5 space-y-3 ${
             style.conversationFrame === 'scrollable' ? 'max-h-[420px] overflow-y-auto' : ''
           }`}
         >
           {payload.messages.map((msg, idx) => {
             if (msg.type === 'event') {
+              if (msg.eventKind === 'audio-call' || msg.eventKind === 'video-call') {
+                const caller = characters.find((c) => c.id === msg.senderId);
+                const status = msg.callStatus || 'ended';
+                const isNegative = status === 'missed' || status === 'declined';
+                const label = msg.text.trim() || getDefaultCallLabel(msg.eventKind, status);
+                const duration = msg.callDuration?.trim();
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl border ${
+                      isDark
+                        ? 'bg-[#2B2D31]/80 border-white/[0.06]'
+                        : 'bg-slate-100/90 border-slate-200/80'
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                        isNegative
+                          ? 'bg-rose-500/15 text-rose-400'
+                          : 'bg-emerald-500/15 text-emerald-500'
+                      }`}
+                    >
+                      {getCallIcon(msg.eventKind, status, 'w-3.5 h-3.5 shrink-0')}
+                    </div>
+                    <div className="min-w-0 flex-1 text-[13px] leading-snug">
+                      <span className="font-semibold">
+                        {caller?.platformUsernames?.discord?.trim() || caller?.name || 'User'}
+                      </span>{' '}
+                      <span className={isDark ? 'text-slate-300' : 'text-slate-600'}>
+                        — {label}
+                        {duration ? ` (${duration})` : ''}
+                      </span>
+                      {msg.timestamp && (
+                        <span
+                          className={`ml-2 text-[11px] tabular-nums ${
+                            isDark ? 'text-slate-400' : 'text-slate-500'
+                          }`}
+                        >
+                          {msg.timestamp}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
               return (
-                <div key={msg.id} className="flex items-center gap-2 my-2">
-                  <div className="h-px flex-1 bg-white/10" />
-                  <span className="text-[11px] font-medium text-slate-400">{msg.text}</span>
-                  <div className="h-px flex-1 bg-white/10" />
+                <div key={msg.id} className="flex items-center gap-2.5 my-2">
+                  <div
+                    className={`h-px flex-1 ${isDark ? 'bg-white/[0.08]' : 'bg-slate-200/90'}`}
+                  />
+                  <span
+                    className={`text-[11.5px] font-medium tabular-nums ${
+                      isDark ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
+                    {msg.text}
+                  </span>
+                  <div
+                    className={`h-px flex-1 ${isDark ? 'bg-white/[0.08]' : 'bg-slate-200/90'}`}
+                  />
                 </div>
               );
             }
             const sender = characters.find((c) => c.id === msg.senderId);
-            const prevSame = idx > 0 && payload.messages[idx - 1].senderId === msg.senderId && payload.messages[idx - 1].type !== 'event';
-            const customBg = style.sentBubbleColor && msg.senderId === povId ? style.sentBubbleColor : undefined;
+            const prevSame =
+              idx > 0 &&
+              payload.messages[idx - 1].senderId === msg.senderId &&
+              payload.messages[idx - 1].type !== 'event';
+            const customBg =
+              style.sentBubbleColor && msg.senderId === povId ? style.sentBubbleColor : undefined;
+            const isPhotoMessage = Boolean(msg.mediaUrl && msg.type !== 'voice');
+            const captionText = msg.text.trim();
 
             return (
               <div
                 key={msg.id}
-                className={`flex items-start gap-3 ${prevSame ? '-mt-2' : ''} ${
-                  customBg ? 'px-2.5 py-1.5 rounded-lg' : ''
+                className={`flex items-start gap-3 ${prevSame ? '-mt-1.5' : ''} ${
+                  customBg && !isPhotoMessage ? 'px-2.5 py-1.5 rounded-lg' : ''
                 }`}
-                style={customBg ? { backgroundColor: `${customBg}33` } : undefined}
+                style={
+                  customBg && !isPhotoMessage ? { backgroundColor: `${customBg}2E` } : undefined
+                }
               >
                 {!prevSame ? (
                   <AvatarCircle character={sender} size={36} className="mt-0.5" />
                 ) : (
                   <div className="w-9 shrink-0" />
                 )}
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 flex flex-col items-start">
                   {!prevSame && (
-                    <div className="flex items-baseline gap-2">
+                    <div className="flex items-baseline gap-2 mb-0.5 flex-wrap">
                       <span
-                        className="text-[14px] font-semibold"
-                        style={{ color: sender?.colorTheme || (isDark ? '#F8FAFC' : '#0F172A') }}
+                        className="text-[14.5px] font-semibold leading-tight"
+                        style={{
+                          color: sender?.colorTheme || (isDark ? '#F8FAFC' : '#0F172A'),
+                        }}
                       >
                         {sender?.platformUsernames?.discord?.trim() || sender?.name || 'User'}
                       </span>
-                      <span className="text-[11px] text-slate-400">
+                      <span
+                        className={`text-[11px] tabular-nums ${
+                          isDark ? 'text-slate-400' : 'text-slate-500'
+                        }`}
+                      >
                         {msg.timestamp || 'Today at 12:22 PM'}
                       </span>
                     </div>
                   )}
-                  <p className={`${textSizeClass} whitespace-pre-wrap break-words`}>{msg.text}</p>
-                  {msg.mediaUrl && (
-                    <img
-                      src={msg.mediaUrl}
-                      alt="attachment"
-                      referrerPolicy="no-referrer"
-                      className="mt-1.5 rounded-lg max-h-52 object-cover"
-                    />
+                  {msg.replyPreviewText && (
+                    <div
+                      className={`mt-0.5 mb-1 px-2.5 py-1 rounded-lg text-[12px] leading-snug max-w-full border ${
+                        isDark
+                          ? 'bg-white/[0.05] border-white/[0.08] text-slate-300'
+                          : 'bg-slate-100 border-slate-200/80 text-slate-600'
+                      }`}
+                    >
+                      {msg.replyPreviewText}
+                    </div>
+                  )}
+                  {isPhotoMessage ? (
+                    <>
+                      <img
+                        src={msg.mediaUrl}
+                        alt="attachment"
+                        referrerPolicy="no-referrer"
+                        className="mt-1 block max-w-[240px] w-auto h-auto max-h-72 rounded-2xl border-0 outline-none shadow-none bg-transparent p-0"
+                      />
+                      {captionText && (
+                        <p
+                          className={`mt-1.5 ${textSizeClass} whitespace-pre-wrap break-words ${
+                            customBg ? 'px-2.5 py-1.5 rounded-lg inline-block' : ''
+                          }`}
+                          style={customBg ? { backgroundColor: `${customBg}2E` } : undefined}
+                        >
+                          {msg.text}
+                        </p>
+                      )}
+                    </>
+                  ) : msg.type === 'voice' ? (
+                    <div
+                      className={`mt-1 max-w-full px-3 py-2 rounded-xl border ${
+                        isDark
+                          ? 'bg-[#2B2D31] border-white/[0.08] text-[#DBDEE1]'
+                          : 'bg-slate-100 border-slate-200/80 text-slate-900'
+                      }`}
+                    >
+                      <VoiceMessageContent
+                        msgId={msg.id}
+                        duration={msg.voiceDuration}
+                        isLightText={isDark}
+                      />
+                    </div>
+                  ) : (
+                    <p className={`${textSizeClass} whitespace-pre-wrap break-words max-w-full`}>
+                      {msg.text}
+                    </p>
                   )}
                   {msg.reaction && (
-                    <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-[#2B2D31] border border-[#5865F2]/50 text-[12px]">
-                      {msg.reaction} <span className="text-[11px] text-slate-300">1</span>
+                    <span
+                      className={`inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md border text-[12px] tabular-nums ${
+                        isDark
+                          ? 'bg-[#2B2D31] border-white/15 text-slate-100'
+                          : 'bg-slate-100 border-slate-200/90 text-slate-800'
+                      }`}
+                    >
+                      <span>{msg.reaction}</span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          isDark ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        1
+                      </span>
                     </span>
                   )}
                 </div>
@@ -174,7 +492,7 @@ export function ChatRenderer({
             );
           })}
           {style.typingCharacterId && (
-            <p className="text-[12px] text-slate-400 pl-12">
+            <p className={`text-[12px] pl-12 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
               <span className="font-semibold">
                 {characters.find((c) => c.id === style.typingCharacterId)?.name || 'Someone'}
               </span>{' '}
@@ -183,14 +501,34 @@ export function ChatRenderer({
           )}
         </div>
         {style.showBottomPanel && (
-          <div className="px-3 pb-3 pt-1">
-            <div
-              className={`rounded-lg px-3 py-2 text-[13.5px] flex items-center justify-between ${
-                isDark ? 'bg-[#383A40] text-slate-300' : 'bg-slate-100 text-slate-500'
-              }`}
-            >
-              <span className="truncate">{style.unsentDraft || `Message #${headerTitle}`}</span>
-              <Smile className="w-4 h-4 shrink-0 opacity-70" />
+          <div
+            className={`px-3.5 py-3 border-t ${
+              isDark ? 'border-white/[0.08] bg-[#2B2D31]' : 'border-slate-200/80 bg-slate-50/80'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <div
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                  isDark ? 'bg-[#383A40] text-slate-300' : 'bg-slate-200/80 text-slate-600'
+                }`}
+              >
+                <Plus className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+              </div>
+              <div
+                className={`flex-1 min-w-0 rounded-full px-3.5 py-2 text-[13.5px] flex items-center justify-between gap-2 border ${
+                  isDark
+                    ? 'bg-[#383A40] border-white/[0.06] text-slate-200'
+                    : 'bg-white border-slate-200/90 text-slate-700'
+                }`}
+              >
+                <span className={`truncate min-w-0 ${style.unsentDraft ? '' : 'opacity-60'}`}>
+                  {style.unsentDraft || `Message #${headerTitle}`}
+                </span>
+                <div className={`flex items-center gap-2 shrink-0 ${isDark ? 'text-slate-300' : 'text-slate-500'}`}>
+                  <DiscordGamepadSvg className="w-4 h-4 shrink-0 opacity-75" />
+                  <Smile className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -212,22 +550,34 @@ export function ChatRenderer({
           ? isDark
             ? 'bg-[#1B222C]'
             : 'bg-[#BACEE0]'
-          : isDark
-            ? 'bg-[#000000]'
-            : 'bg-white';
+          : skin === 'wechat'
+            ? isDark
+              ? 'bg-[#111111]'
+              : 'bg-[#EDEDED]'
+            : isDark
+              ? 'bg-[#000000]'
+              : 'bg-white';
 
   const headerBg =
     skin === 'whatsapp'
       ? isDark
-        ? 'bg-[#202C33] border-white/10'
-        : 'bg-[#F6F6F6] border-slate-200'
-      : isDark
-        ? 'bg-[#121214]/90 border-white/10'
-        : 'bg-[#F8F8FA]/95 border-slate-200/80';
+        ? 'bg-[#1F2C34] border-white/[0.08]'
+        : 'bg-[#F7F7F7] border-slate-200/80'
+      : skin === 'wechat'
+        ? isDark
+          ? 'bg-[#181818] border-white/[0.08]'
+          : 'bg-[#EDEDED] border-slate-300/60'
+        : isDark
+          ? 'bg-[#121214]/95 border-white/[0.08]'
+          : 'bg-[#FAFAFB]/95 border-slate-200/75';
 
   const typingChar = style.typingCharacterId
     ? characters.find((c) => c.id === style.typingCharacterId)
     : null;
+
+  const whatsappDoodleSvg = isDark
+    ? "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.055' stroke-width='1.4' stroke-linecap='round'%3E%3Ccircle cx='20' cy='22' r='6'/%3E%3Cpath d='M58 18l8-4v10l-8-4z'/%3E%3Cpath d='M16 66c4-6 12-6 16 0'/%3E%3Crect x='58' y='56' width='14' height='10' rx='3'/%3E%3Cpath d='M78 24l4 8m-6-2l8-4'/%3E%3Cpath d='M36 42l4-4 4 4-4 4z'/%3E%3C/g%3E%3C/svg%3E\")"
+    : "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%2364748b' stroke-opacity='0.09' stroke-width='1.4' stroke-linecap='round'%3E%3Ccircle cx='20' cy='22' r='6'/%3E%3Cpath d='M58 18l8-4v10l-8-4z'/%3E%3Cpath d='M16 66c4-6 12-6 16 0'/%3E%3Crect x='58' y='56' width='14' height='10' rx='3'/%3E%3Cpath d='M78 24l4 8m-6-2l8-4'/%3E%3Cpath d='M36 42l4-4 4 4-4 4z'/%3E%3C/g%3E%3C/svg%3E\")";
 
   const wallpaperStyle: React.CSSProperties = style.wallpaperUrl
     ? {
@@ -237,13 +587,38 @@ export function ChatRenderer({
       }
     : style.wallpaperColor
       ? { backgroundColor: style.wallpaperColor }
-      : {};
+      : skin === 'whatsapp'
+        ? { backgroundImage: whatsappDoodleSvg, backgroundRepeat: 'repeat' }
+        : isGlass
+          ? {
+              backgroundImage: isDark
+                ? 'radial-gradient(circle at 20% 20%, rgba(56,189,248,0.18), transparent 55%), radial-gradient(circle at 80% 80%, rgba(99,102,241,0.18), transparent 55%)'
+                : 'radial-gradient(circle at 20% 20%, rgba(56,189,248,0.14), transparent 55%), radial-gradient(circle at 80% 80%, rgba(167,139,250,0.14), transparent 55%)',
+            }
+          : skin === 'creative-collage'
+            ? {
+                backgroundImage: isDark
+                  ? 'linear-gradient(155deg, #090D16 0%, #111827 55%, #1E1B4B 100%)'
+                  : 'linear-gradient(155deg, #F8FAFC 0%, #EFF6FF 55%, #F5F3FF 100%)',
+              }
+            : {};
 
   // Find last sent message index for Read receipt
   let lastSentIdx = -1;
   payload.messages.forEach((m, i) => {
     if (m.senderId === povId && m.type !== 'event') lastSentIdx = i;
   });
+
+  const headerIconColor =
+    skin === 'kakaotalk' && !isDark
+      ? '#3B2E00'
+      : skin === 'whatsapp' && !isDark
+        ? '#075E54'
+        : skin === 'wechat'
+          ? isDark
+            ? '#E2E8F0'
+            : '#1E293B'
+          : theme.accent;
 
   return (
     <div
@@ -257,52 +632,81 @@ export function ChatRenderer({
         {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} />}
 
         {skin === 'imessage' || skin === 'imessage-glass' ? (
-          <div className="px-3.5 py-2.5 flex items-center justify-between">
-            <div className="flex items-center gap-0.5 text-[#007AFF] min-w-[52px]">
-              <ChevronLeft className="w-6 h-6 -ml-1" strokeWidth={2.2} />
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 text-[#007AFF] flex-1 min-w-0">
+              <ChevronLeft className="w-5 h-5 -ml-1 shrink-0" strokeWidth={1.85} />
               {style.backBadge && (
-                <span className="text-[12px] font-medium bg-[#007AFF] text-white px-1.5 py-0.2 rounded-full">
+                <span className="text-[11px] font-semibold bg-[#007AFF] text-white px-1.5 py-[1px] min-w-[18px] text-center rounded-full leading-tight tabular-nums shrink-0">
                   {style.backBadge}
                 </span>
               )}
             </div>
-            <div className="flex flex-col items-center justify-center min-w-0">
+            <div className="flex flex-col items-center justify-center min-w-0 max-w-[60%]">
               {payload.threadType === 'group' && payload.groupAvatarUrl ? (
-                <AvatarCircle src={payload.groupAvatarUrl} name={headerTitle} size={38} />
+                <AvatarCircle src={payload.groupAvatarUrl} name={headerTitle} size={36} />
               ) : (
-                <AvatarCircle character={headerChar} size={38} />
+                <AvatarCircle character={headerChar} size={36} />
               )}
-              <div className="flex items-center gap-0.5 mt-0.5">
-                <span className="text-[12.5px] font-semibold tracking-tight truncate max-w-[180px]">
+              <div className="flex items-center gap-0.5 mt-1 max-w-full">
+                <span className="text-[13px] font-semibold tracking-tight leading-tight truncate">
                   {headerTitle}
                 </span>
-                <ChevronRight className="w-3 h-3 opacity-45" />
+                <ChevronRight
+                  className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-white/55' : 'text-slate-500'}`}
+                  strokeWidth={1.85}
+                />
               </div>
             </div>
-            <div className="min-w-[52px] flex justify-end">
-              <Video className="w-[22px] h-[22px] text-[#007AFF]" strokeWidth={1.7} />
+            <div className="flex-1 flex justify-end shrink-0">
+              <Video className="w-5 h-5 text-[#007AFF] shrink-0" strokeWidth={1.85} />
             </div>
           </div>
         ) : (
-          <div className="px-3.5 py-2.5 flex items-center justify-between">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <ChevronLeft className="w-5 h-5 opacity-80 shrink-0" />
-              <AvatarCircle character={headerChar} size={34} />
-              <div className="min-w-0">
-                <div className="text-[14px] font-semibold leading-tight truncate">
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-0.5 shrink-0">
+                <ChevronLeft
+                  className={`w-5 h-5 -ml-1 shrink-0 ${
+                    isDark ? 'text-slate-200' : 'text-slate-700'
+                  }`}
+                  strokeWidth={1.85}
+                />
+                {style.backBadge && (
+                  <span
+                    className={`text-[10.5px] font-semibold px-1.5 py-[1px] rounded-full tabular-nums ${
+                      isDark ? 'bg-white/15 text-white' : 'bg-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {style.backBadge}
+                  </span>
+                )}
+              </div>
+              {payload.threadType === 'group' && payload.groupAvatarUrl ? (
+                <AvatarCircle src={payload.groupAvatarUrl} name={headerTitle} size={34} />
+              ) : (
+                <AvatarCircle character={headerChar} size={34} />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-[14.5px] font-semibold leading-snug truncate">
                   {headerTitle}
                 </div>
-                <div className="text-[11px] opacity-60 leading-tight truncate">
+                <div
+                  className={`text-[11.5px] leading-tight truncate ${
+                    isDark ? 'text-slate-300/80' : 'text-slate-600'
+                  }`}
+                >
                   {payload.threadType === 'direct' &&
                   (skin === 'instagram-dm' || skin === 'tiktok-dm' || skin === 'telegram')
-                    ? `@${getCharacterHandle(headerChar, skin)}${headerChar?.status ? ` · ${headerChar.status}` : ''}`
+                    ? `@${getCharacterHandle(headerChar, skin)}${
+                        headerChar?.status ? ` · ${headerChar.status}` : ''
+                      }`
                     : headerChar?.status || 'Active now'}
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-3 opacity-85" style={{ color: theme.accent }}>
-              <Phone className="w-[18px] h-[18px]" />
-              <Video className="w-[20px] h-[20px]" />
+            <div className="flex items-center gap-3 shrink-0" style={{ color: headerIconColor }}>
+              <Phone className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
+              <Video className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
             </div>
           </div>
         )}
@@ -310,18 +714,39 @@ export function ChatRenderer({
 
       {/* Messages Thread */}
       <div
-        className={`px-3.5 py-3.5 space-y-1.5 ${
+        className={`px-3.5 py-4 space-y-1.5 ${
           style.conversationFrame === 'scrollable' ? 'max-h-[430px] overflow-y-auto' : ''
         }`}
       >
         {payload.messages.map((msg: ChatMessage, idx: number) => {
-          if (msg.type === 'event') {
+          const isCallEvent =
+            msg.type === 'event' &&
+            (msg.eventKind === 'audio-call' || msg.eventKind === 'video-call');
+          if (msg.type === 'event' && !isCallEvent) {
+            const isPillSkin =
+              skin === 'whatsapp' ||
+              skin === 'telegram' ||
+              skin === 'line' ||
+              skin === 'kakaotalk' ||
+              isGlass;
             return (
               <div key={msg.id} className="py-2 text-center">
                 <span
-                  className={`text-[11.5px] font-medium ${
-                    isDark ? 'text-slate-400' : 'text-slate-500'
-                  }`}
+                  className={
+                    isPillSkin
+                      ? `inline-block px-3 py-1 rounded-full text-[11px] font-medium tabular-nums ${
+                          skin === 'line' || skin === 'kakaotalk'
+                            ? isDark
+                              ? 'bg-white/10 text-slate-200'
+                              : 'bg-black/15 text-white'
+                            : isDark
+                              ? 'bg-white/10 text-slate-200'
+                              : 'bg-white/80 text-slate-600 shadow-xs'
+                        }`
+                      : `text-[11.5px] font-medium tabular-nums ${
+                          isDark ? 'text-slate-300/75' : 'text-slate-500'
+                        }`
+                  }
                 >
                   {msg.text}
                 </span>
@@ -339,142 +764,293 @@ export function ChatRenderer({
             !nextMsg || nextMsg.type === 'event' || nextMsg.senderId !== msg.senderId;
 
           const showGroupHeader = payload.threadType === 'group' && !isSent && isFirstOfGroup;
-          const showGroupAvatar = payload.threadType === 'group' && !isSent && isLastOfGroup;
+          const showReceiverAvatarSlot =
+            !isSent && (payload.threadType === 'group' || showDirectDmAvatars);
+          const showReceiverAvatar =
+            showReceiverAvatarSlot && (isWeChat ? isFirstOfGroup : isLastOfGroup);
+          const showSentAvatar = isSent && isWeChat && isFirstOfGroup;
 
           const bubbleBg = isSent ? sentBg : recvBg;
           const bubbleFg = isSent ? sentTextColor : recvTextColor;
 
+          const useIgGradient =
+            skin === 'instagram-dm' &&
+            isSent &&
+            (!style.sentBubbleColor || style.sentBubbleColor === '#007AFF');
+
           const glassStyle: React.CSSProperties = isGlass
             ? {
-                backgroundColor: isSent
-                  ? 'rgba(14, 165, 233, 0.78)'
+                backgroundImage: isSent
+                  ? 'linear-gradient(155deg, rgba(56,189,248,0.88), rgba(14,165,233,0.72))'
                   : isDark
-                    ? 'rgba(255,255,255,0.16)'
-                    : 'rgba(255,255,255,0.72)',
-                backdropFilter: 'blur(14px)',
-                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 4px 12px rgba(0,0,0,0.08)',
+                    ? 'linear-gradient(155deg, rgba(255,255,255,0.2), rgba(255,255,255,0.1))'
+                    : 'linear-gradient(155deg, rgba(255,255,255,0.86), rgba(241,245,249,0.72))',
+                backdropFilter: 'blur(16px)',
+                boxShadow:
+                  'inset 0 1px 0 rgba(255,255,255,0.42), inset 0 -1px 0 rgba(255,255,255,0.12)',
               }
-            : { backgroundColor: bubbleBg };
+            : useIgGradient
+              ? {
+                  backgroundImage: 'linear-gradient(135deg, #7C3AED 0%, #C026D3 55%, #E1306C 100%)',
+                }
+              : { backgroundColor: bubbleBg };
 
           const radiusClass = isDiscontinued
             ? 'rounded-[14px]'
             : isSent
-              ? `rounded-[18px] ${isLastOfGroup ? 'rounded-br-[4px]' : ''}`
-              : `rounded-[18px] ${isLastOfGroup ? 'rounded-bl-[4px]' : ''}`;
+              ? `rounded-[18px] ${isLastOfGroup ? 'rounded-br-[5px]' : ''}`
+              : `rounded-[18px] ${isLastOfGroup ? 'rounded-bl-[5px]' : ''}`;
+
+          const showSideTimestamp =
+            (skin === 'line' || skin === 'kakaotalk') && Boolean(msg.timestamp?.trim());
+
+          const tapbackClass =
+            skin === 'imessage' || skin === 'imessage-glass'
+              ? `bg-[#007AFF] text-white ${isDark ? 'border-black' : 'border-white'}`
+              : isDark
+                ? 'bg-zinc-800 text-white border-white/15'
+                : 'bg-white text-slate-900 border-slate-200';
 
           return (
-            <div key={msg.id} className={`${isFirstOfGroup && idx > 0 ? 'mt-2.5' : ''}`}>
+            <div key={msg.id} className={`${isFirstOfGroup && idx > 0 ? 'mt-3' : ''}`}>
               {showGroupHeader && (
-                <div className="text-[11px] font-medium opacity-60 ml-9 mb-0.5">
+                <div
+                  className={`text-[11.5px] font-medium ml-9 mb-1 ${
+                    isDark ? 'text-slate-300/80' : 'text-slate-600'
+                  }`}
+                >
                   {sender?.name || 'Member'}
                 </div>
               )}
 
               <div
-                className={`flex items-end gap-2 ${isSent ? 'justify-end' : 'justify-start'}`}
+                className={`flex ${isWeChat ? 'items-start' : 'items-end'} gap-1.5 ${
+                  isSent ? 'justify-end' : 'justify-start'
+                }`}
               >
-                {payload.threadType === 'group' && !isSent && (
+                {showReceiverAvatarSlot && (
                   <div className="w-7 shrink-0">
-                    {showGroupAvatar && <AvatarCircle character={sender} size={26} />}
+                    {showReceiverAvatar && <AvatarCircle character={sender} size={26} />}
                   </div>
                 )}
 
-                <div
-                  className={`relative max-w-[76%] px-3.5 py-2 ${radiusClass} ${textSizeClass}`}
-                  style={{ ...glassStyle, color: bubbleFg }}
-                >
-                  {msg.replyPreviewText && (
-                    <div className="mb-1 px-2 py-1 rounded bg-black/10 text-[11.5px] opacity-85 border-l-2 border-white/60">
-                      {msg.replyPreviewText}
-                    </div>
-                  )}
+                {isSent && showSideTimestamp && (
+                  <span
+                    className={`text-[10px] tabular-nums shrink-0 pb-0.5 ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
+                    {msg.timestamp}
+                  </span>
+                )}
 
-                  {msg.type === 'voice' ? (
-                    <div className="flex items-center gap-2 min-w-[140px]">
-                      <div className="w-6 h-6 rounded-full bg-white/25 flex items-center justify-center text-[10px]">
-                        ▶
-                      </div>
-                      <div className="flex-1 flex items-center gap-0.5 h-4">
-                        {[3, 6, 9, 5, 8, 11, 7, 4, 9, 6, 4].map((h, i) => (
-                          <span
-                            key={i}
-                            style={{ height: h * 1.4 }}
-                            className="w-[2.5px] rounded-full bg-current opacity-80"
+                {(() => {
+                  const isPhotoMessage = Boolean(msg.mediaUrl && msg.type !== 'voice');
+                  const captionText = msg.text.trim();
+
+                  if (isPhotoMessage) {
+                    return (
+                      <div
+                        className={`relative max-w-[78%] flex flex-col ${
+                          isSent ? 'items-end' : 'items-start'
+                        }`}
+                      >
+                        {msg.replyPreviewText && (
+                          <div
+                            className={`mb-1 px-2.5 py-1 rounded-xl text-[12px] leading-snug max-w-full ${
+                              isDark
+                                ? 'bg-white/12 text-slate-200'
+                                : 'bg-slate-200/80 text-slate-700'
+                            }`}
+                          >
+                            {msg.replyPreviewText}
+                          </div>
+                        )}
+
+                        <div
+                          className={`relative inline-block max-w-full ${
+                            msg.reaction ? 'mt-2' : ''
+                          }`}
+                        >
+                          <img
+                            src={msg.mediaUrl}
+                            alt="Media"
+                            referrerPolicy="no-referrer"
+                            className="block max-w-full w-auto h-auto max-h-72 rounded-[16px] border-0 outline-none shadow-none bg-transparent p-0"
                           />
-                        ))}
+                          {msg.reaction && (
+                            <div
+                              className={`absolute -top-2.5 ${
+                                isSent ? '-left-2' : '-right-2'
+                              } min-w-[24px] h-6 px-1.5 rounded-full border flex items-center justify-center text-[12px] shadow-sm ${tapbackClass}`}
+                            >
+                              {msg.reaction}
+                            </div>
+                          )}
+                        </div>
+
+                        {captionText ? (
+                          <div
+                            className={`relative mt-1 max-w-full px-3.5 py-2 ${radiusClass} ${textSizeClass}`}
+                            style={{ ...glassStyle, color: bubbleFg }}
+                          >
+                            <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                            {(skin === 'whatsapp' || skin === 'telegram') && isSent && (
+                              <span className="inline-flex items-center gap-0.5 ml-2 text-[10.5px] opacity-75 align-bottom tabular-nums">
+                                <span>{msg.timestamp || '12:22'}</span>
+                                {msg.status === 'read' || msg.status === 'seen' ? (
+                                  <CheckCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" strokeWidth={1.85} />
+                                ) : (
+                                  <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          (skin === 'whatsapp' || skin === 'telegram') &&
+                          isSent && (
+                            <span
+                              className={`mt-1 inline-flex items-center gap-0.5 text-[10.5px] tabular-nums ${
+                                isDark ? 'text-slate-300' : 'text-slate-600'
+                              }`}
+                            >
+                              <span>{msg.timestamp || '12:22'}</span>
+                              {msg.status === 'read' || msg.status === 'seen' ? (
+                                <CheckCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" strokeWidth={1.85} />
+                              ) : (
+                                <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                              )}
+                            </span>
+                          )
+                        )}
                       </div>
-                      <span className="text-[11px] opacity-80 tabular-nums">
-                        {msg.voiceDuration || '0:14'}
-                      </span>
-                    </div>
-                  ) : msg.type === 'image' && msg.mediaUrl ? (
-                    <div className="-mx-1.5 -my-0.5">
-                      <img
-                        src={msg.mediaUrl}
-                        alt="Media"
-                        referrerPolicy="no-referrer"
-                        className="rounded-xl max-h-56 w-full object-cover"
-                      />
-                      {msg.text && <p className="mt-1.5 px-1">{msg.text}</p>}
-                    </div>
-                  ) : (
-                    <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                  )}
+                    );
+                  }
 
-                  {/* Read status ticks for WhatsApp/Telegram */}
-                  {(skin === 'whatsapp' || skin === 'telegram') && isSent && (
-                    <span className="inline-flex items-center gap-0.5 ml-2 text-[10px] opacity-70 align-bottom">
-                      <span>{msg.timestamp || '12:22'}</span>
-                      {msg.status === 'read' || msg.status === 'seen' ? (
-                        <CheckCheck className="w-3 h-3 text-sky-500" />
-                      ) : (
-                        <Check className="w-3 h-3" />
-                      )}
-                    </span>
-                  )}
-
-                  {/* Tapback Reaction */}
-                  {msg.reaction && (
+                  return (
                     <div
-                      className={`absolute -top-2.5 ${
-                        isSent ? '-left-2.5' : '-right-2.5'
-                      } w-7 h-7 rounded-full bg-[#007AFF] text-white flex items-center justify-center text-[13px] shadow-md ring-2 ${
-                        isDark ? 'ring-black' : 'ring-white'
+                      className={`relative max-w-[78%] px-3.5 py-2 ${radiusClass} ${textSizeClass} ${
+                        msg.reaction ? 'mt-1.5' : ''
                       }`}
+                      style={{ ...glassStyle, color: bubbleFg }}
                     >
-                      {msg.reaction}
+                      {msg.replyPreviewText && (
+                        <div
+                          className={`mb-1.5 px-2.5 py-1 rounded-lg text-[12px] leading-snug ${
+                            bubbleFg === '#FFFFFF'
+                              ? 'bg-black/15 text-white/90'
+                              : 'bg-slate-900/[0.06] text-slate-700'
+                          }`}
+                        >
+                          {msg.replyPreviewText}
+                        </div>
+                      )}
+
+                      {isCallEvent ? (
+                        <CallEventBubble
+                          msg={msg}
+                          isLightText={bubbleFg === '#FFFFFF'}
+                        />
+                      ) : msg.type === 'voice' ? (
+                        <VoiceMessageContent
+                          msgId={msg.id}
+                          duration={msg.voiceDuration}
+                          isLightText={bubbleFg === '#FFFFFF'}
+                        />
+                      ) : (
+                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                      )}
+
+                      {/* Read status ticks for WhatsApp/Telegram */}
+                      {(skin === 'whatsapp' || skin === 'telegram') && isSent && (
+                        <span
+                          className={`tabular-nums ${
+                            msg.type === 'voice' || isCallEvent
+                              ? 'flex justify-end items-center gap-0.5 mt-1 text-[10.5px] opacity-75'
+                              : 'inline-flex items-center gap-0.5 ml-2 text-[10.5px] opacity-75 align-bottom'
+                          }`}
+                        >
+                          <span>{msg.timestamp || '12:22'}</span>
+                          {msg.status === 'read' || msg.status === 'seen' ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" strokeWidth={1.85} />
+                          ) : (
+                            <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                          )}
+                        </span>
+                      )}
+
+                      {/* Tapback Reaction */}
+                      {msg.reaction && (
+                        <div
+                          className={`absolute -top-2.5 ${
+                            isSent ? '-left-2' : '-right-2'
+                          } min-w-[24px] h-6 px-1.5 rounded-full border flex items-center justify-center text-[12px] shadow-sm ${tapbackClass}`}
+                        >
+                          {msg.reaction}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  );
+                })()}
+
+                {!isSent && showSideTimestamp && (
+                  <span
+                    className={`text-[10px] tabular-nums shrink-0 pb-0.5 ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
+                    {msg.timestamp}
+                  </span>
+                )}
+
+                {isSent && isWeChat && (
+                  <div className="w-7 shrink-0">
+                    {showSentAvatar && <AvatarCircle character={sender} size={26} />}
+                  </div>
+                )}
               </div>
 
               {/* Read / Delivered receipt under last sent bubble */}
-              {isSent && idx === lastSentIdx && msg.status && skin !== 'whatsapp' && skin !== 'telegram' && (
-                <div
-                  className={`text-right text-[11px] font-medium mt-1 pr-1 ${
-                    isDark ? 'text-slate-400' : 'text-slate-500'
-                  }`}
-                >
-                  {msg.status === 'read' ? 'Read' : msg.status === 'seen' ? 'Seen' : 'Delivered'}
-                </div>
-              )}
+              {isSent &&
+                idx === lastSentIdx &&
+                msg.status &&
+                skin !== 'whatsapp' &&
+                skin !== 'telegram' && (
+                  skin === 'messenger' && msg.status === 'seen' && headerChar ? (
+                    <div className="flex justify-end mt-1 pr-0.5">
+                      <AvatarCircle character={headerChar} size={14} />
+                    </div>
+                  ) : (
+                    <div
+                      className={`text-right text-[11px] font-medium mt-1 pr-1 ${
+                        isDark ? 'text-slate-400' : 'text-slate-500'
+                      }`}
+                    >
+                      {msg.status === 'read'
+                        ? 'Read'
+                        : msg.status === 'seen'
+                          ? 'Seen'
+                          : 'Delivered'}
+                    </div>
+                  )
+                )}
             </div>
           );
         })}
 
         {/* Typing indicator */}
         {typingChar && !style.userBlocked && (
-          <div className="flex items-end gap-2 pt-1.5">
-            {payload.threadType === 'group' && (
+          <div className="flex items-end gap-2 pt-2">
+            {(payload.threadType === 'group' || showDirectDmAvatars) && (
               <AvatarCircle character={typingChar} size={26} />
             )}
             <div
-              className="px-3.5 py-2.5 rounded-[18px] rounded-bl-[4px] flex items-center gap-1"
+              className="px-3.5 py-2.5 rounded-[18px] rounded-bl-[5px] flex items-center gap-1.5"
               style={{ backgroundColor: recvBg }}
             >
-              <span className="w-2 h-2 rounded-full bg-slate-400/80" />
-              <span className="w-2 h-2 rounded-full bg-slate-400/60" />
-              <span className="w-2 h-2 rounded-full bg-slate-400/40" />
+              <span className="w-1.5 h-1.5 rounded-full bg-slate-400/85" />
+              <span className="w-1.5 h-1.5 rounded-full bg-slate-400/60" />
+              <span className="w-1.5 h-1.5 rounded-full bg-slate-400/40" />
             </div>
           </div>
         )}
@@ -483,43 +1059,68 @@ export function ChatRenderer({
       {/* Bottom Panel */}
       {style.showBottomPanel && (
         <div
-          className={`px-3.5 pt-2 pb-3 ${
-            isDark ? 'bg-black/40' : 'bg-white/90'
+          className={`px-3.5 pt-2.5 pb-3 border-t backdrop-blur-md ${
+            isDark
+              ? 'border-white/[0.08] bg-[#121214]/95'
+              : 'border-slate-200/75 bg-white/95'
           }`}
         >
           {style.userBlocked ? (
-            <div className="text-center py-2 text-[12px] text-rose-500 font-medium">
+            <div className="text-center py-2 text-[12.5px] text-rose-500 font-medium">
               You blocked this contact. Unblock to send a message.
             </div>
           ) : (
             <div className="flex items-center gap-2">
               <div
                 className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
-                  isDark ? 'bg-zinc-800 text-zinc-300' : 'bg-slate-200/80 text-slate-600'
+                  skin === 'instagram-dm'
+                    ? 'bg-[#3797F0] text-white'
+                    : skin === 'whatsapp'
+                      ? 'bg-transparent text-slate-500 dark:text-slate-300'
+                      : isDark
+                        ? 'bg-zinc-800 text-zinc-200'
+                        : 'bg-slate-100 text-slate-700'
                 }`}
               >
                 {skin === 'instagram-dm' ? (
-                  <Camera className="w-4 h-4" />
+                  <Camera className="w-4 h-4 shrink-0" strokeWidth={1.85} />
                 ) : (
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 shrink-0" strokeWidth={1.85} />
                 )}
               </div>
               <div
-                className={`flex-1 rounded-full border px-3.5 py-1.5 flex items-center justify-between text-[14px] ${
+                className={`flex-1 min-w-0 rounded-full border px-3.5 py-1.5 flex items-center justify-between gap-2 text-[14px] ${
                   isDark
-                    ? 'border-zinc-700 bg-zinc-900 text-zinc-200'
-                    : 'border-slate-300 bg-white text-slate-800'
+                    ? 'border-white/12 bg-zinc-900 text-zinc-100'
+                    : 'border-slate-200/90 bg-white text-slate-800'
                 }`}
               >
-                <span className={style.unsentDraft ? '' : 'opacity-45'}>
+                <span className={`truncate min-w-0 ${style.unsentDraft ? '' : 'opacity-50'}`}>
                   {style.unsentDraft || theme.appLabel}
                 </span>
                 {style.unsentDraft ? (
-                  <span className="w-6 h-6 rounded-full bg-[#007AFF] text-white flex items-center justify-center">
-                    <Send className="w-3 h-3" />
+                  <span
+                    className="w-6 h-6 rounded-full text-white flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: theme.accent }}
+                  >
+                    <Send className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
                   </span>
+                ) : skin === 'instagram-dm' ? (
+                  <div className={`flex items-center gap-2 shrink-0 ${isDark ? 'text-zinc-300' : 'text-slate-600'}`}>
+                    <Mic className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+                    <ImageIcon className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+                    <Heart className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+                  </div>
+                ) : skin === 'messenger' ? (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Smile className={`w-4 h-4 shrink-0 ${isDark ? 'text-zinc-400' : 'text-slate-500'}`} strokeWidth={1.85} />
+                    <ThumbsUp className="w-4 h-4 text-[#0084FF] shrink-0 fill-current" strokeWidth={1.85} />
+                  </div>
                 ) : (
-                  <Mic className="w-4 h-4 opacity-50" />
+                  <Mic
+                    className={`w-4 h-4 shrink-0 ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}
+                    strokeWidth={1.85}
+                  />
                 )}
               </div>
             </div>
@@ -527,7 +1128,7 @@ export function ChatRenderer({
           <div className="mt-2.5 flex justify-center">
             <div
               className={`w-28 h-1 rounded-full ${
-                isDark ? 'bg-white/80' : 'bg-slate-900'
+                isDark ? 'bg-white/60' : 'bg-slate-900/65'
               }`}
             />
           </div>

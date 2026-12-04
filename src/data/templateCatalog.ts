@@ -270,9 +270,9 @@ export function createDefaultPayload(
         time: '14m ago',
       },
     ],
-    noteTitle: 'Things I Never Sent',
+    noteTitle: 'Untitled Note',
     noteBody:
-      'Every time he says "im fine" with a period at the end, I know he stayed up overthinking again. Next time I will not just walk away.',
+      "some stories aren't meant to be finished. they're only meant to be remembered.",
     noteDate: 'August 21, 2026 at 1:05 AM',
     noteAuthor: 'Ariana',
     noteChecklist: [
@@ -283,7 +283,7 @@ export function createDefaultPayload(
     emailTo: 'ariana.reyes@university.edu',
     emailSubject: 'Final Exam Schedule & Room Assignment',
     emailBody:
-      'Dear Ariana,\n\nYour room assignment for Quantitative Methods has been updated to Hall 3B at 8:00 AM.\n\nBest regards,\nOffice of the Registrar',
+      "some stories aren't meant to be finished. they're only meant to be remembered.",
     emailTimestamp: '10:15 AM',
     emailLabel: 'Important',
     inboxItems: [

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -65,6 +65,8 @@ export function LeftDock({
     updateProjectMeta,
     isLeftDockOpen,
     setLeftDockOpen,
+    editingCharacterId: editingCharId,
+    setEditingCharacterId: setEditingCharId,
     panX,
     panY,
     zoom,
@@ -73,7 +75,6 @@ export function LeftDock({
     pushToast,
   } = useStudioStore();
 
-  const [editingCharId, setEditingCharId] = useState<string | null>(null);
   const [showAssetPickerForChar, setShowAssetPickerForChar] = useState<string | null>(null);
   const [templateFilter, setTemplateFilter] = useState<PanelCategory | 'all'>('all');
   const [templateSearch, setTemplateSearch] = useState('');
@@ -81,6 +82,20 @@ export function LeftDock({
   const assetUploadRef = useRef<HTMLInputElement>(null);
   const charAvatarRef = useRef<HTMLInputElement>(null);
   const charCoverRef = useRef<HTMLInputElement>(null);
+  const pendingAvatarCharIdRef = useRef<string | null>(null);
+  const pendingCoverCharIdRef = useRef<string | null>(null);
+  const charCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    if (!isLeftDockOpen || leftTab !== 'cast' || !editingCharId) return;
+    const raf = window.requestAnimationFrame(() => {
+      charCardRefs.current[editingCharId]?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isLeftDockOpen, leftTab, editingCharId, project.characters.length]);
 
   const selectedPanel = project.panels.find((p) => p.id === selectedPanelIds[0]);
 
@@ -136,9 +151,9 @@ export function LeftDock({
     <>
       <div
         onClick={() => setLeftDockOpen(false)}
-        className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] z-30 lg:hidden"
+        className="fixed inset-x-0 top-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] bg-slate-950/45 backdrop-blur-sm z-[35] lg:hidden au-fade-in"
       />
-      <aside className="fixed inset-y-14 left-0 w-[86vw] max-w-xs z-40 shadow-2xl lg:static lg:inset-auto lg:w-72 xl:w-80 lg:z-auto lg:shadow-none border-r border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0A101F]/95 lg:bg-white/85 lg:dark:bg-[#0A101F]/90 backdrop-blur-xl flex flex-col shrink-0 min-h-0">
+      <aside className="fixed top-14 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] left-0 w-[86vw] max-w-xs z-40 lg:static lg:inset-auto lg:w-72 xl:w-80 lg:z-auto lg:shadow-none border-r border-slate-200/80 dark:border-white/12 au-glass-surface au-drawer-left lg:animate-none flex flex-col shrink-0 min-h-0">
         {/* Compact Project Name Field & Mobile Close */}
         <div className="px-3 py-2 border-b border-slate-200 dark:border-white/10 flex items-center gap-1.5">
           <input
@@ -304,10 +319,12 @@ export function LeftDock({
               className="hidden"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
-                if (!file || !editingCharId) return;
+                const targetId = pendingAvatarCharIdRef.current || editingCharId;
+                if (!file || !targetId) return;
                 const dataUrl = await readAndCompressImage(file, { maxDimension: 360, quality: 0.85 });
-                updateCharacter(editingCharId, { avatarUrl: dataUrl });
+                updateCharacter(targetId, { avatarUrl: dataUrl });
                 pushToast({ type: 'success', title: 'Updated character PFP' });
+                pendingAvatarCharIdRef.current = null;
                 e.target.value = '';
               }}
             />
@@ -319,10 +336,12 @@ export function LeftDock({
               className="hidden"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
-                if (!file || !editingCharId) return;
+                const targetId = pendingCoverCharIdRef.current || editingCharId;
+                if (!file || !targetId) return;
                 const dataUrl = await readAndCompressImage(file, { maxDimension: 960, quality: 0.82 });
-                updateCharacter(editingCharId, { coverUrl: dataUrl });
+                updateCharacter(targetId, { coverUrl: dataUrl });
                 pushToast({ type: 'success', title: 'Updated profile cover photo' });
+                pendingCoverCharIdRef.current = null;
                 e.target.value = '';
               }}
             />
@@ -333,12 +352,16 @@ export function LeftDock({
                 return (
                   <div
                     key={char.id}
-                    className="rounded-2xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 p-3 space-y-2.5"
+                    ref={(el) => {
+                      charCardRefs.current[char.id] = el;
+                    }}
+                    className="rounded-2xl bg-white/60 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 hover:border-sky-400/40 transition-colors duration-150 p-3 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <button
                           onClick={() => {
+                            pendingAvatarCharIdRef.current = char.id;
                             setEditingCharId(char.id);
                             charAvatarRef.current?.click();
                           }}
@@ -379,7 +402,7 @@ export function LeftDock({
                     </div>
 
                     {isEditing && (
-                      <div className="pt-2.5 border-t border-slate-200 dark:border-white/10 space-y-2.5 text-xs">
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-white/10 space-y-2.5 text-xs au-fade-in">
                         {/* PFP & Cover Controls */}
                         <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-2">
                           <div className="flex items-center justify-between">
@@ -398,6 +421,7 @@ export function LeftDock({
                           <div className="flex gap-1.5">
                             <button
                               onClick={() => {
+                                pendingAvatarCharIdRef.current = char.id;
                                 setEditingCharId(char.id);
                                 charAvatarRef.current?.click();
                               }}
@@ -449,6 +473,7 @@ export function LeftDock({
                           <div className="flex items-center justify-between pt-1 border-t border-slate-200 dark:border-white/10">
                             <button
                               onClick={() => {
+                                pendingCoverCharIdRef.current = char.id;
                                 setEditingCharId(char.id);
                                 charCoverRef.current?.click();
                               }}

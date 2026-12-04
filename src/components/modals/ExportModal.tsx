@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { toJpeg, toPng } from 'html-to-image';
+import { toPng } from 'html-to-image';
 import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import { Download, Loader2, X } from 'lucide-react';
@@ -31,30 +31,59 @@ export function ExportModal({ project }: { project: Project }) {
   ): Promise<string> => {
     const el = document.getElementById(`export-panel-${panelId}`);
     if (!el) throw new Error('Panel element not visible on canvas. Switch out of hidden state to export.');
-    const bg = transparentBg && kind !== 'jpg' ? undefined : '#FFFFFF';
-    if (kind === 'jpg') {
-      return toJpeg(el, { pixelRatio: scale, backgroundColor: '#FFFFFF', quality: 0.95 });
-    }
-    const pngData = await toPng(el, {
+    const panelObj = project.panels.find((p) => p.id === panelId);
+    const isDarkPanel = panelObj?.appearance === 'dark';
+    const useTransparent = transparentBg && kind !== 'jpg';
+    const bg = useTransparent ? undefined : isDarkPanel ? '#090D16' : '#FFFFFF';
+
+    const rawPng = await toPng(el, {
       pixelRatio: scale,
       backgroundColor: bg,
     });
-    if (kind === 'png') return pngData;
 
-    // Convert PNG data URL to WEBP via canvas
     const img = new Image();
-    img.src = pngData;
+    img.src = rawPng;
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Failed to encode WEBP'));
+      img.onerror = () => reject(new Error('Failed to render exported image'));
     });
+
+    const footerHeight = Math.round(22 * scale);
     const canvas = document.createElement('canvas');
     canvas.width = img.width;
-    canvas.height = img.height;
+    canvas.height = img.height + footerHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas unavailable');
+
+    if (!useTransparent) {
+      ctx.fillStyle = isDarkPanel ? '#090D16' : '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
     ctx.drawImage(img, 0, 0);
-    return canvas.toDataURL('image/webp', 0.94);
+
+    const fontSize = Math.max(10, Math.round(10 * scale));
+    ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "DM Sans", sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = useTransparent
+      ? 'rgba(100, 116, 139, 0.85)'
+      : isDarkPanel
+        ? 'rgba(203, 213, 225, 0.65)'
+        : 'rgba(71, 85, 105, 0.72)';
+    ctx.fillText(
+      'Fictional AU',
+      canvas.width - Math.round(12 * scale),
+      img.height + footerHeight / 2
+    );
+
+    if (kind === 'jpg') {
+      return canvas.toDataURL('image/jpeg', 0.95);
+    }
+    if (kind === 'webp') {
+      return canvas.toDataURL('image/webp', 0.94);
+    }
+    return canvas.toDataURL('image/png');
   };
 
   const handleExport = async () => {

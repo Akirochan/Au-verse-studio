@@ -67,6 +67,7 @@ interface StudioState {
   isCanvaModalOpen: boolean;
   isLeftDockOpen: boolean;
   isRightInspectorOpen: boolean;
+  editingCharacterId: string | null;
   isAdminModalOpen: boolean;
   isSupportModalOpen: boolean;
   isPublishModalOpen: boolean;
@@ -103,6 +104,7 @@ interface StudioState {
   setCanvaModalOpen: (open: boolean) => void;
   setLeftDockOpen: (open: boolean) => void;
   setRightInspectorOpen: (open: boolean) => void;
+  setEditingCharacterId: (id: string | null) => void;
   setAdminModalOpen: (open: boolean) => void;
   setSupportModalOpen: (open: boolean) => void;
   setPublishModalOpen: (open: boolean) => void;
@@ -250,6 +252,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isCanvaModalOpen: false,
   isLeftDockOpen: isDesktopViewport(),
   isRightInspectorOpen: isDesktopViewport(),
+  editingCharacterId: null,
   isAdminModalOpen: false,
   isSupportModalOpen: false,
   isPublishModalOpen: false,
@@ -387,6 +390,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setCanvaModalOpen: (isCanvaModalOpen) => set({ isCanvaModalOpen }),
   setLeftDockOpen: (isLeftDockOpen) => set({ isLeftDockOpen }),
   setRightInspectorOpen: (isRightInspectorOpen) => set({ isRightInspectorOpen }),
+  setEditingCharacterId: (editingCharacterId) => set({ editingCharacterId }),
   setAdminModalOpen: (isAdminModalOpen) => set({ isAdminModalOpen }),
   setSupportModalOpen: (isSupportModalOpen) => set({ isSupportModalOpen }),
   setPublishModalOpen: (isPublishModalOpen) => set({ isPublishModalOpen }),
@@ -428,6 +432,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return {
         activeProjectId: projectId,
         selectedPanelIds: nextSelected,
+        editingCharacterId: null,
         past: [],
         future: [],
         viewMode: 'editor',
@@ -543,6 +548,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         projects,
         activeProjectId: id,
         selectedPanelIds: nextSelected,
+        editingCharacterId: null,
         past: [],
         future: [],
         viewMode: 'editor',

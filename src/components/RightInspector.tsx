@@ -3,14 +3,17 @@ import {
   ArrowDown,
   ArrowUp,
   BellPlus,
+  Clock,
   Image as ImageIcon,
   Mic,
   Paintbrush,
+  Phone,
   Plus,
   Send,
   Sparkles,
   Trash2,
   Upload,
+  Video,
   X,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
@@ -27,6 +30,52 @@ import { TEMPLATE_CATALOG } from '../data/templateCatalog';
 import { readAndCompressImage } from '../lib/imageUtils';
 
 const TAPBACK_OPTIONS = ['', '👍', '❤️', '😂', '😮', '😢', '‼️', '❓'];
+
+function clampVoiceSeconds(totalSeconds: number): number {
+  if (!Number.isFinite(totalSeconds)) return 12;
+  return Math.max(1, Math.min(600, Math.round(totalSeconds)));
+}
+
+function parseVoiceDurationToParts(duration?: string): { minutes: number; seconds: number } {
+  if (!duration) return { minutes: 0, seconds: 12 };
+  const match = duration.trim().match(/^(\d{1,2}):(\d{1,2})$/);
+  if (!match) return { minutes: 0, seconds: 12 };
+  const rawMins = parseInt(match[1], 10);
+  const rawSecs = parseInt(match[2], 10);
+  const total = clampVoiceSeconds(rawMins * 60 + rawSecs);
+  return {
+    minutes: Math.floor(total / 60),
+    seconds: total % 60,
+  };
+}
+
+function formatVoiceDuration(minutes: number, seconds: number): string {
+  const total = clampVoiceSeconds(minutes * 60 + seconds);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+const CALL_DURATION_PRESETS = ['0:35', '4:12', '18:30', '1:05:00'];
+const TIME_SEPARATOR_PRESETS = ['Today 9:41 PM', 'Yesterday', '2 hours later'];
+
+function getDefaultCallLabel(
+  kind: 'audio-call' | 'video-call',
+  status: NonNullable<ChatMessage['callStatus']> = 'ended'
+): string {
+  const isVideo = kind === 'video-call';
+  switch (status) {
+    case 'missed':
+      return isVideo ? 'Missed Video Call' : 'Missed Audio Call';
+    case 'declined':
+      return isVideo ? 'Declined Video Call' : 'Declined Audio Call';
+    case 'calling':
+      return isVideo ? 'Video Calling...' : 'Calling...';
+    case 'ended':
+    default:
+      return isVideo ? 'Video Call' : 'Audio Call';
+  }
+}
 
 function MediaPhotoPicker({
   label,
@@ -160,12 +209,24 @@ export function RightInspector({ project }: { project: Project }) {
   const [draftMsgPhoto, setDraftMsgPhoto] = useState('');
   const [showComposerAssets, setShowComposerAssets] = useState(false);
   const [draftSenderId, setDraftSenderId] = useState('');
+  const [draftVoiceMinutes, setDraftVoiceMinutes] = useState(0);
+  const [draftVoiceSeconds, setDraftVoiceSeconds] = useState(12);
+  const [composerActionPanel, setComposerActionPanel] = useState<'none' | 'event' | 'time'>('none');
+  const [draftEventChoice, setDraftEventChoice] = useState<'audio-call' | 'video-call' | 'voice'>(
+    'audio-call'
+  );
+  const [draftCallStatus, setDraftCallStatus] =
+    useState<NonNullable<ChatMessage['callStatus']>>('ended');
+  const [draftCallDuration, setDraftCallDuration] = useState('4:12');
+  const [draftCallLabel, setDraftCallLabel] = useState('');
+  const [draftTimeSeparatorText, setDraftTimeSeparatorText] = useState('Today 9:41 PM');
 
   if (!isRightInspectorOpen) return null;
 
   if (!panel) {
     return (
-      <aside className="fixed inset-x-0 bottom-10 h-[44vh] z-40 rounded-t-3xl border-t shadow-2xl lg:static lg:inset-auto lg:h-auto lg:w-80 xl:w-88 lg:rounded-none lg:border-t-0 lg:border-l lg:z-auto lg:shadow-none border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0A101F]/95 lg:bg-white/85 lg:dark:bg-[#0A101F]/90 backdrop-blur-xl p-6 flex flex-col shrink-0">
+      <aside className="fixed inset-x-0 bottom-[calc(6rem+env(safe-area-inset-bottom))] h-[38dvh] max-h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] z-40 rounded-t-3xl border-t lg:static lg:inset-auto lg:h-auto lg:max-h-none lg:w-80 xl:w-88 lg:rounded-none lg:border-t-0 lg:border-l lg:z-auto lg:shadow-none border-slate-200/80 dark:border-white/12 au-glass-surface au-sheet-up lg:animate-none p-6 pt-3 lg:pt-6 flex flex-col shrink-0">
+        <div className="lg:hidden w-10 h-1 rounded-full bg-slate-300/80 dark:bg-white/20 mx-auto mb-2 shrink-0" />
         <div className="flex justify-end">
           <button
             onClick={() => setRightInspectorOpen(false)}
@@ -196,6 +257,10 @@ export function RightInspector({ project }: { project: Project }) {
     const effectiveType: ChatMessage['type'] =
       attachedPhoto && type === 'text' ? 'image' : type;
     if (!text && !attachedPhoto && effectiveType === 'text') return;
+    const voiceDuration =
+      effectiveType === 'voice'
+        ? formatVoiceDuration(draftVoiceMinutes, draftVoiceSeconds)
+        : undefined;
     const msg: ChatMessage = {
       id: `m_${Date.now().toString(36)}`,
       senderId: activeSenderId,
@@ -206,13 +271,70 @@ export function RightInspector({ project }: { project: Project }) {
             ? text
             : text || '4:21 PM',
       type: effectiveType,
+      ...(effectiveType === 'event' ? { eventKind: 'time' as const } : {}),
       ...(attachedPhoto ? { mediaUrl: attachedPhoto } : {}),
-      ...(effectiveType === 'voice' ? { voiceDuration: '0:12' } : {}),
+      ...(voiceDuration ? { voiceDuration } : {}),
     };
-    updatePanelPayload(panel.id, { messages: [...payload.messages, msg] });
+    const shouldSyncHeader =
+      payload.threadType === 'direct' &&
+      activeSenderId &&
+      activeSenderId !== payload.povCharacterId &&
+      (!payload.headerCharacterId ||
+        payload.headerCharacterId === payload.povCharacterId ||
+        !payload.messages.some((m) => m.senderId === payload.headerCharacterId));
+    updatePanelPayload(panel.id, {
+      messages: [...payload.messages, msg],
+      ...(shouldSyncHeader ? { headerCharacterId: activeSenderId } : {}),
+    });
     setDraftMsgText('');
     setDraftMsgPhoto('');
     setShowComposerAssets(false);
+    if (effectiveType === 'voice') {
+      setComposerActionPanel('none');
+    }
+  };
+
+  const appendCallEvent = () => {
+    if (draftEventChoice === 'voice') {
+      appendMessage('voice');
+      return;
+    }
+    const cleanDuration = draftCallDuration.trim();
+    const msg: ChatMessage = {
+      id: `m_${Date.now().toString(36)}`,
+      senderId: activeSenderId,
+      type: 'event',
+      eventKind: draftEventChoice,
+      callStatus: draftCallStatus,
+      text: draftCallLabel.trim(),
+      ...(cleanDuration ? { callDuration: cleanDuration } : {}),
+    };
+    const shouldSyncHeader =
+      payload.threadType === 'direct' &&
+      activeSenderId &&
+      activeSenderId !== payload.povCharacterId &&
+      (!payload.headerCharacterId ||
+        payload.headerCharacterId === payload.povCharacterId ||
+        !payload.messages.some((m) => m.senderId === payload.headerCharacterId));
+    updatePanelPayload(panel.id, {
+      messages: [...payload.messages, msg],
+      ...(shouldSyncHeader ? { headerCharacterId: activeSenderId } : {}),
+    });
+    setDraftCallLabel('');
+    setComposerActionPanel('none');
+  };
+
+  const appendTimeSeparator = () => {
+    const cleanTime = draftTimeSeparatorText.trim() || 'Today 9:41 PM';
+    const msg: ChatMessage = {
+      id: `m_${Date.now().toString(36)}`,
+      senderId: activeSenderId,
+      type: 'event',
+      eventKind: 'time',
+      text: cleanTime,
+    };
+    updatePanelPayload(panel.id, { messages: [...payload.messages, msg] });
+    setComposerActionPanel('none');
   };
 
   const moveMessage = (idx: number, dir: -1 | 1) => {
@@ -225,7 +347,8 @@ export function RightInspector({ project }: { project: Project }) {
   };
 
   return (
-    <aside className="fixed inset-x-0 bottom-10 h-[54vh] z-40 rounded-t-3xl border-t shadow-2xl lg:static lg:inset-auto lg:h-auto lg:w-80 xl:w-88 lg:rounded-none lg:border-t-0 lg:border-l lg:z-auto lg:shadow-none border-slate-200 dark:border-white/10 bg-white/95 dark:bg-[#0A101F]/95 lg:bg-white/85 lg:dark:bg-[#0A101F]/90 backdrop-blur-xl flex flex-col shrink-0 min-h-0">
+    <aside className="fixed inset-x-0 bottom-[calc(6rem+env(safe-area-inset-bottom))] h-[50dvh] max-h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] z-40 rounded-t-3xl border-t lg:static lg:inset-auto lg:h-auto lg:max-h-none lg:w-80 xl:w-88 lg:rounded-none lg:border-t-0 lg:border-l lg:z-auto lg:shadow-none border-slate-200/80 dark:border-white/12 au-glass-surface au-sheet-up lg:animate-none flex flex-col shrink-0 min-h-0">
+      <div className="lg:hidden w-10 h-1 rounded-full bg-slate-300/80 dark:bg-white/20 mx-auto mt-2.5 shrink-0" />
       {/* Inspector Header & Tabs */}
       <div className="p-3 border-b border-slate-200 dark:border-white/10 space-y-2.5">
         <div className="flex items-center gap-1.5">
@@ -293,63 +416,13 @@ export function RightInspector({ project }: { project: Project }) {
                     </select>
                   </div>
 
-                  <div className="flex gap-1.5">
-                    <textarea
-                      value={draftMsgText}
-                      onChange={(e) => setDraftMsgText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          appendMessage('text');
-                        }
-                      }}
-                      placeholder="Write a message or chat event..."
-                      rows={2}
-                      className="flex-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none resize-none"
-                    />
-                    <button
-                      onClick={() => appendMessage('text')}
-                      className="px-3 rounded-xl bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400 flex items-center justify-center"
-                      title="Add message"
+                  <div className="flex items-stretch gap-1.5">
+                    <label
+                      className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-sky-400 flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0 text-slate-700 dark:text-slate-200"
+                      title="Attach photo from gallery"
                     >
-                      <Send className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {draftMsgPhoto && (
-                    <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 bg-slate-900">
-                      <img
-                        src={draftMsgPhoto}
-                        alt="Draft attachment"
-                        referrerPolicy="no-referrer"
-                        className="w-full max-h-28 object-cover"
-                      />
-                      <button
-                        onClick={() => setDraftMsgPhoto('')}
-                        className="absolute top-1.5 right-1.5 p-1 rounded-lg bg-black/70 text-white"
-                        title="Remove attached photo"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => appendMessage('event')}
-                      className="flex-1 py-1.5 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-medium hover:border-sky-400"
-                    >
-                      + Event
-                    </button>
-                    <button
-                      onClick={() => appendMessage('voice')}
-                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 flex items-center gap-1 hover:border-sky-400"
-                      title="Add voice note"
-                    >
-                      <Mic className="w-3.5 h-3.5" /> Voice
-                    </button>
-                    <label className="px-2 py-1.5 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 flex items-center gap-1 cursor-pointer hover:border-sky-400">
-                      <ImageIcon className="w-3.5 h-3.5" /> Photo
+                      <ImageIcon className="w-4 h-4 text-sky-500" />
+                      <span className="text-[10px] font-semibold leading-none">Photo</span>
                       <input
                         type="file"
                         accept="image/*"
@@ -363,14 +436,387 @@ export function RightInspector({ project }: { project: Project }) {
                         }}
                       />
                     </label>
+                    <textarea
+                      value={draftMsgText}
+                      onChange={(e) => setDraftMsgText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          appendMessage('text');
+                        }
+                      }}
+                      placeholder={
+                        draftMsgPhoto
+                          ? 'Optional caption (or send photo)...'
+                          : 'Write a message or chat event...'
+                      }
+                      rows={2}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none resize-none"
+                    />
                     <button
-                      onClick={() => setShowComposerAssets((v) => !v)}
-                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 hover:border-sky-400"
-                      title="Pick photo from Assets"
+                      type="button"
+                      disabled={!draftMsgText.trim() && !draftMsgPhoto}
+                      onClick={() => appendMessage('text')}
+                      className="px-3 rounded-xl bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center shrink-0"
+                      title={draftMsgPhoto && !draftMsgText.trim() ? 'Send photo' : 'Add message'}
                     >
-                      Assets
+                      <Send className="w-4 h-4" />
                     </button>
                   </div>
+
+                  {draftMsgPhoto && (
+                    <div className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={draftMsgPhoto}
+                          alt="Draft attachment"
+                          referrerPolicy="no-referrer"
+                          className="h-12 w-auto max-w-[72px] rounded-lg object-contain shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate">
+                            Photo attached
+                          </p>
+                          <p className="text-[10px] text-slate-400 truncate">
+                            Ready to send (text optional)
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDraftMsgPhoto('')}
+                        className="px-2 py-1 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 text-[11px] font-semibold flex items-center gap-1 shrink-0"
+                        title="Remove attached photo"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setComposerActionPanel((prev) => (prev === 'event' ? 'none' : 'event'))
+                      }
+                      aria-expanded={composerActionPanel === 'event'}
+                      className={`py-1.5 px-2 rounded-lg border font-medium flex items-center justify-center gap-1 transition-colors ${
+                        composerActionPanel === 'event'
+                          ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                          : 'bg-white dark:bg-white/5 border-slate-200 dark:border-white/10 hover:border-sky-400'
+                      }`}
+                      title="Add Audio Call, Video Call, or Voice Message"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                      <span>Event</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setComposerActionPanel((prev) => (prev === 'time' ? 'none' : 'time'))
+                      }
+                      aria-expanded={composerActionPanel === 'time'}
+                      className={`py-1.5 px-2 rounded-lg border font-medium flex items-center justify-center gap-1 transition-colors ${
+                        composerActionPanel === 'time'
+                          ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                          : 'bg-white dark:bg-white/5 border-slate-200 dark:border-white/10 hover:border-sky-400'
+                      }`}
+                      title="Add editable time separator"
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                      <span>Time Sep.</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowComposerAssets((v) => !v)}
+                      className={`py-1.5 px-2 rounded-lg border font-medium transition-colors ${
+                        showComposerAssets
+                          ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                          : 'bg-white dark:bg-white/5 border-slate-200 dark:border-white/10 hover:border-sky-400'
+                      }`}
+                      title="Pick photo from Assets"
+                    >
+                      Assets ({assets.length})
+                    </button>
+                  </div>
+
+                  {/* Add Event Chooser: Audio Call, Video Call, Voice Message */}
+                  {composerActionPanel === 'event' && (
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/10 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Choose Event Type
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setComposerActionPanel('none')}
+                          className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                          aria-label="Close event chooser"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-white/5">
+                        <button
+                          type="button"
+                          onClick={() => setDraftEventChoice('audio-call')}
+                          className={`py-1.5 px-1.5 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+                            draftEventChoice === 'audio-call'
+                              ? 'bg-white dark:bg-sky-500 text-slate-900 dark:text-slate-950 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Phone className="w-3 h-3 shrink-0" strokeWidth={1.85} />
+                          <span>Audio Call</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDraftEventChoice('video-call')}
+                          className={`py-1.5 px-1.5 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+                            draftEventChoice === 'video-call'
+                              ? 'bg-white dark:bg-sky-500 text-slate-900 dark:text-slate-950 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Video className="w-3 h-3 shrink-0" strokeWidth={1.85} />
+                          <span>Video Call</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDraftEventChoice('voice')}
+                          className={`py-1.5 px-1.5 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+                            draftEventChoice === 'voice'
+                              ? 'bg-white dark:bg-sky-500 text-slate-900 dark:text-slate-950 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Mic className="w-3 h-3 shrink-0" strokeWidth={1.85} />
+                          <span>Voice</span>
+                        </button>
+                      </div>
+
+                      {draftEventChoice === 'voice' ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <Mic className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                              Voice Length
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <select
+                                aria-label="Voice minutes"
+                                value={draftVoiceMinutes}
+                                onChange={(e) => {
+                                  const nextMins = Number(e.target.value);
+                                  setDraftVoiceMinutes(nextMins);
+                                  if (nextMins === 10) {
+                                    setDraftVoiceSeconds(0);
+                                  } else if (nextMins === 0 && draftVoiceSeconds === 0) {
+                                    setDraftVoiceSeconds(1);
+                                  }
+                                }}
+                                className="px-1.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-[11px] font-medium tabular-nums outline-none"
+                              >
+                                {Array.from({ length: 11 }, (_, m) => (
+                                  <option key={m} value={m}>
+                                    {m}m
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="text-slate-400 font-semibold">:</span>
+                              <select
+                                aria-label="Voice seconds"
+                                value={draftVoiceMinutes === 10 ? 0 : draftVoiceSeconds}
+                                disabled={draftVoiceMinutes === 10}
+                                onChange={(e) => {
+                                  const nextSecs = Number(e.target.value);
+                                  if (draftVoiceMinutes === 0 && nextSecs === 0) {
+                                    setDraftVoiceSeconds(1);
+                                  } else {
+                                    setDraftVoiceSeconds(nextSecs);
+                                  }
+                                }}
+                                className="px-1.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-[11px] font-medium tabular-nums outline-none disabled:opacity-50"
+                              >
+                                {Array.from({ length: 60 }, (_, s) => {
+                                  if (draftVoiceMinutes === 0 && s === 0) return null;
+                                  if (draftVoiceMinutes === 10 && s > 0) return null;
+                                  return (
+                                    <option key={s} value={s}>
+                                      {String(s).padStart(2, '0')}s
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={appendCallEvent}
+                            className="w-full py-1.5 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400 flex items-center justify-center gap-1.5 tabular-nums"
+                          >
+                            <Mic className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                            <span>
+                              Add Voice Message ({formatVoiceDuration(draftVoiceMinutes, draftVoiceSeconds)})
+                            </span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-4 gap-1">
+                            {(
+                              [
+                                ['ended', 'Ended'],
+                                ['missed', 'Missed'],
+                                ['declined', 'Declined'],
+                                ['calling', 'Calling'],
+                              ] as [NonNullable<ChatMessage['callStatus']>, string][]
+                            ).map(([statusKey, statusLabel]) => (
+                              <button
+                                key={statusKey}
+                                type="button"
+                                onClick={() => {
+                                  setDraftCallStatus(statusKey);
+                                  if (statusKey === 'ended' && !draftCallDuration.trim()) {
+                                    setDraftCallDuration('4:12');
+                                  } else if (statusKey !== 'ended' && draftCallDuration === '4:12') {
+                                    setDraftCallDuration('');
+                                  }
+                                }}
+                                className={`py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                                  draftCallStatus === statusKey
+                                    ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                                    : 'bg-slate-50 dark:bg-white/[0.04] border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {statusLabel}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                                <Clock className="w-3 h-3 text-sky-500" />
+                                Length
+                              </span>
+                              <input
+                                value={draftCallDuration}
+                                onChange={(e) => setDraftCallDuration(e.target.value)}
+                                placeholder={
+                                  draftCallStatus === 'ended'
+                                    ? 'e.g. 4:12 or 1h 20m'
+                                    : 'Optional (e.g. 0:25)'
+                                }
+                                aria-label="Call length"
+                                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-[11px] tabular-nums outline-none focus:border-sky-500"
+                              />
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {CALL_DURATION_PRESETS.map((preset) => (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() => setDraftCallDuration(preset)}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-medium tabular-nums border transition-colors ${
+                                    draftCallDuration === preset
+                                      ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                                      : 'bg-slate-50 dark:bg-white/[0.04] border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400 hover:border-sky-400'
+                                  }`}
+                                >
+                                  {preset}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <input
+                            value={draftCallLabel}
+                            onChange={(e) => setDraftCallLabel(e.target.value)}
+                            placeholder={`Custom label (auto: ${getDefaultCallLabel(
+                              draftEventChoice,
+                              draftCallStatus
+                            )})`}
+                            aria-label="Custom call label"
+                            className="w-full px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-[11px] outline-none focus:border-sky-500"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={appendCallEvent}
+                            className="w-full py-1.5 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400 flex items-center justify-center gap-1.5"
+                          >
+                            {draftEventChoice === 'video-call' ? (
+                              <Video className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                            ) : (
+                              <Phone className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                            )}
+                            <span>
+                              Add {draftEventChoice === 'video-call' ? 'Video Call' : 'Audio Call'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Add Editable Time Separator */}
+                  {composerActionPanel === 'time' && (
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/10 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Time Separator
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setComposerActionPanel('none')}
+                          className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                          aria-label="Close time separator editor"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <input
+                        value={draftTimeSeparatorText}
+                        onChange={(e) => setDraftTimeSeparatorText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            appendTimeSeparator();
+                          }
+                        }}
+                        placeholder="e.g., Today 9:41 PM, Yesterday, 2 hours later..."
+                        aria-label="Time separator text"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {TIME_SEPARATOR_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setDraftTimeSeparatorText(preset)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-medium border transition-colors ${
+                              draftTimeSeparatorText === preset
+                                ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                                : 'bg-slate-50 dark:bg-white/[0.04] border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400 hover:border-sky-400'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={appendTimeSeparator}
+                        className="w-full py-1.5 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400 flex items-center justify-center gap-1.5"
+                      >
+                        <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                        <span>Add Time Separator</span>
+                      </button>
+                    </div>
+                  )}
 
                   {showComposerAssets && assets.length > 0 && (
                     <div className="grid grid-cols-4 gap-1.5 max-h-24 overflow-y-auto pt-1">
@@ -400,166 +846,459 @@ export function RightInspector({ project }: { project: Project }) {
                   <span className="font-semibold text-slate-500 dark:text-slate-400">
                     Messages ({payload.messages.length})
                   </span>
-                  {payload.messages.map((msg, idx) => (
-                    <div
-                      key={msg.id}
-                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        {msg.type === 'event' ? (
-                          <span className="text-[11px] font-semibold text-sky-400">
-                            Chat Event / Timestamp
-                          </span>
-                        ) : (
-                          <select
-                            value={msg.senderId}
+                  {payload.messages.map((msg, idx) => {
+                    const isEvent = msg.type === 'event';
+                    const isCallEvent =
+                      isEvent &&
+                      (msg.eventKind === 'audio-call' || msg.eventKind === 'video-call');
+                    const isTimeEvent = isEvent && !isCallEvent;
+
+                    return (
+                      <div
+                        key={msg.id}
+                        className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          {isTimeEvent ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-500 dark:text-sky-400">
+                              <Clock className="w-3 h-3 shrink-0" />
+                              Time Separator
+                            </span>
+                          ) : (
+                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                              <select
+                                value={msg.senderId}
+                                onChange={(e) => {
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id ? { ...m, senderId: e.target.value } : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next });
+                                }}
+                                className="min-w-0 max-w-[140px] px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] font-medium truncate"
+                              >
+                                {project.characters.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                              {isCallEvent && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-500/10 text-sky-600 dark:text-sky-300 text-[10px] font-semibold shrink-0">
+                                  {msg.eventKind === 'video-call' ? (
+                                    <Video className="w-3 h-3" />
+                                  ) : (
+                                    <Phone className="w-3 h-3" />
+                                  )}
+                                  {msg.eventKind === 'video-call' ? 'Video' : 'Audio'}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              onClick={() => moveMessage(idx, -1)}
+                              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              onClick={() => moveMessage(idx, 1)}
+                              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                            <button
+                              onClick={() =>
+                                updatePanelPayload(panel.id, {
+                                  messages: payload.messages.filter((m) => m.id !== msg.id),
+                                })
+                              }
+                              className="p-1 text-slate-400 hover:text-rose-400"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isTimeEvent ? (
+                          <input
+                            value={msg.text}
                             onChange={(e) => {
                               const next = payload.messages.map((m) =>
-                                m.id === msg.id ? { ...m, senderId: e.target.value } : m
+                                m.id === msg.id ? { ...m, text: e.target.value } : m
                               );
-                              updatePanelPayload(panel.id, { messages: next });
+                              updatePanelPayload(panel.id, { messages: next }, false);
                             }}
-                            className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] font-medium"
-                          >
-                            {project.characters.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        <div className="flex items-center gap-0.5">
-                          <button
-                            onClick={() => moveMessage(idx, -1)}
-                            className="p-1 text-slate-400 hover:text-white"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            onClick={() => moveMessage(idx, 1)}
-                            className="p-1 text-slate-400 hover:text-white"
-                          >
-                            <ArrowDown className="w-3 h-3" />
-                          </button>
-                          <button
-                            onClick={() =>
-                              updatePanelPayload(panel.id, {
-                                messages: payload.messages.filter((m) => m.id !== msg.id),
-                              })
-                            }
-                            className="p-1 text-slate-400 hover:text-rose-400"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <textarea
-                        value={msg.text}
-                        onChange={(e) => {
-                          const next = payload.messages.map((m) =>
-                            m.id === msg.id ? { ...m, text: e.target.value } : m
-                          );
-                          updatePanelPayload(panel.id, { messages: next }, false);
-                        }}
-                        rows={2}
-                        className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none resize-none"
-                      />
-
-                      {msg.mediaUrl && (
-                        <div className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-white/10">
-                          <img
-                            src={msg.mediaUrl}
-                            alt="Message attachment"
-                            referrerPolicy="no-referrer"
-                            className="w-full max-h-24 object-cover"
+                            placeholder="Time separator (e.g., Today 9:41 PM)"
+                            aria-label="Edit time separator"
+                            className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[12px] outline-none focus:border-sky-500"
                           />
-                          <button
-                            onClick={() => {
-                              const next = payload.messages.map((m) =>
-                                m.id === msg.id
-                                  ? { ...m, mediaUrl: '', type: 'text' as const }
-                                  : m
-                              );
-                              updatePanelPayload(panel.id, { messages: next });
-                            }}
-                            className="absolute top-1 right-1 p-1 rounded bg-black/70 text-white"
-                            title="Remove photo"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
+                        ) : isCallEvent ? (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <select
+                                aria-label="Call type"
+                                value={msg.eventKind}
+                                onChange={(e) => {
+                                  const nextKind = e.target.value as 'audio-call' | 'video-call';
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id ? { ...m, eventKind: nextKind } : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] font-medium"
+                              >
+                                <option value="audio-call">Audio Call</option>
+                                <option value="video-call">Video Call</option>
+                              </select>
+                              <select
+                                aria-label="Call status"
+                                value={msg.callStatus || 'ended'}
+                                onChange={(e) => {
+                                  const nextStatus = e.target.value as NonNullable<
+                                    ChatMessage['callStatus']
+                                  >;
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id
+                                      ? {
+                                          ...m,
+                                          callStatus: nextStatus,
+                                          ...(nextStatus === 'ended' && !m.callDuration
+                                            ? { callDuration: '4:12' }
+                                            : {}),
+                                        }
+                                      : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] font-medium"
+                              >
+                                <option value="ended">Ended (Answered)</option>
+                                <option value="missed">Missed</option>
+                                <option value="declined">Declined</option>
+                                <option value="calling">Calling</option>
+                              </select>
+                            </div>
 
-                      {msg.type !== 'event' && (
-                        <div className="flex items-center justify-between gap-1.5">
-                          <label className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] flex items-center gap-1 cursor-pointer hover:border-sky-400">
-                            <ImageIcon className="w-3 h-3" />
-                            <span>{msg.mediaUrl ? 'Replace Photo' : '+ Photo'}</span>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 focus-within:border-sky-500">
+                                <Clock className="w-3 h-3 text-sky-500 shrink-0" />
+                                <input
+                                  value={msg.callDuration || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    const next = payload.messages.map((m) => {
+                                      if (m.id !== msg.id) return m;
+                                      const copy = { ...m };
+                                      if (val) copy.callDuration = val;
+                                      else delete copy.callDuration;
+                                      return copy;
+                                    });
+                                    updatePanelPayload(panel.id, { messages: next }, false);
+                                  }}
+                                  placeholder="Length (e.g. 4:12)"
+                                  aria-label="Edit call length"
+                                  className="w-full min-w-0 bg-transparent text-[11px] tabular-nums outline-none"
+                                />
+                              </div>
+                              <input
+                                value={msg.timestamp || ''}
+                                onChange={(e) => {
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id ? { ...m, timestamp: e.target.value } : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next }, false);
+                                }}
+                                placeholder="Time (e.g., 12:22)"
+                                aria-label="Call timestamp"
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] tabular-nums outline-none"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap gap-1">
+                              {CALL_DURATION_PRESETS.map((preset) => (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() => {
+                                    const next = payload.messages.map((m) =>
+                                      m.id === msg.id ? { ...m, callDuration: preset } : m
+                                    );
+                                    updatePanelPayload(panel.id, { messages: next });
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium tabular-nums border ${
+                                    msg.callDuration === preset
+                                      ? 'bg-sky-500/15 border-sky-500 text-sky-600 dark:text-sky-300'
+                                      : 'bg-white dark:bg-white/[0.04] border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400 hover:border-sky-400'
+                                  }`}
+                                >
+                                  {preset}
+                                </button>
+                              ))}
+                              {msg.callDuration && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = payload.messages.map((m) => {
+                                      if (m.id !== msg.id) return m;
+                                      const copy = { ...m };
+                                      delete copy.callDuration;
+                                      return copy;
+                                    });
+                                    updatePanelPayload(panel.id, { messages: next });
+                                  }}
+                                  className="px-1.5 py-0.5 rounded text-[10px] text-rose-400 hover:underline"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                            </div>
+
                             <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={async (e) => {
-                                const f = e.target.files?.[0];
-                                if (!f) return;
-                                const url = await readAndCompressImage(f, {
-                                  maxDimension: 960,
-                                  quality: 0.85,
-                                });
+                              value={msg.text}
+                              onChange={(e) => {
                                 const next = payload.messages.map((m) =>
-                                  m.id === msg.id
-                                    ? { ...m, mediaUrl: url, type: 'image' as const }
-                                    : m
+                                  m.id === msg.id ? { ...m, text: e.target.value } : m
+                                );
+                                updatePanelPayload(panel.id, { messages: next }, false);
+                              }}
+                              placeholder={`Label (auto: ${getDefaultCallLabel(
+                                msg.eventKind === 'video-call' ? 'video-call' : 'audio-call',
+                                msg.callStatus || 'ended'
+                              )})`}
+                              aria-label="Call event label"
+                              className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] outline-none focus:border-sky-500"
+                            />
+                          </div>
+                        ) : (
+                          <>
+                            <textarea
+                              value={msg.text}
+                              onChange={(e) => {
+                                const next = payload.messages.map((m) =>
+                                  m.id === msg.id ? { ...m, text: e.target.value } : m
+                                );
+                                updatePanelPayload(panel.id, { messages: next }, false);
+                              }}
+                              placeholder={
+                                msg.mediaUrl
+                                  ? 'Optional photo caption...'
+                                  : msg.type === 'voice'
+                                    ? 'Optional voice note label...'
+                                    : 'Message text...'
+                              }
+                              rows={2}
+                              className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none resize-none"
+                            />
+
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                value={msg.timestamp || ''}
+                                onChange={(e) => {
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id ? { ...m, timestamp: e.target.value } : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next }, false);
+                                }}
+                                placeholder="Time (e.g., 12:22)"
+                                aria-label="Message timestamp"
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] tabular-nums outline-none"
+                              />
+                              <input
+                                value={msg.replyPreviewText || ''}
+                                onChange={(e) => {
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id ? { ...m, replyPreviewText: e.target.value } : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next }, false);
+                                }}
+                                placeholder="Reply quote (optional)"
+                                aria-label="Reply quote preview"
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] outline-none"
+                              />
+                            </div>
+
+                            {msg.type === 'voice' && (() => {
+                              const { minutes, seconds } = parseVoiceDurationToParts(msg.voiceDuration);
+                              const updateDuration = (nextM: number, nextS: number) => {
+                                const formatted = formatVoiceDuration(nextM, nextS);
+                                const next = payload.messages.map((m) =>
+                                  m.id === msg.id ? { ...m, voiceDuration: formatted } : m
                                 );
                                 updatePanelPayload(panel.id, { messages: next });
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
-
-                          <select
-                            value={msg.reaction || ''}
-                            onChange={(e) => {
-                              const next = payload.messages.map((m) =>
-                                m.id === msg.id ? { ...m, reaction: e.target.value } : m
+                              };
+                              return (
+                                <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10">
+                                  <span className="flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                    <Mic className="w-3 h-3 text-sky-500" />
+                                    Voice length
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <select
+                                      aria-label="Message voice minutes"
+                                      value={minutes}
+                                      onChange={(e) => {
+                                        const m = Number(e.target.value);
+                                        const s = m === 10 ? 0 : m === 0 && seconds === 0 ? 1 : seconds;
+                                        updateDuration(m, s);
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[11px] font-medium tabular-nums outline-none"
+                                    >
+                                      {Array.from({ length: 11 }, (_, m) => (
+                                        <option key={m} value={m}>
+                                          {m}m
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <span className="text-slate-400 font-semibold">:</span>
+                                    <select
+                                      aria-label="Message voice seconds"
+                                      value={minutes === 10 ? 0 : seconds}
+                                      disabled={minutes === 10}
+                                      onChange={(e) => {
+                                        const s = Number(e.target.value);
+                                        updateDuration(minutes, minutes === 0 && s === 0 ? 1 : s);
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[11px] font-medium tabular-nums outline-none disabled:opacity-50"
+                                    >
+                                      {Array.from({ length: 60 }, (_, s) => {
+                                        if (minutes === 0 && s === 0) return null;
+                                        if (minutes === 10 && s > 0) return null;
+                                        return (
+                                          <option key={s} value={s}>
+                                            {String(s).padStart(2, '0')}s
+                                          </option>
+                                        );
+                                      })}
+                                    </select>
+                                  </div>
+                                </div>
                               );
-                              updatePanelPayload(panel.id, { messages: next });
-                            }}
-                            className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px]"
-                          >
-                            {TAPBACK_OPTIONS.map((rx) => (
-                              <option key={rx || 'none'} value={rx}>
-                                {rx ? `Tapback ${rx}` : 'No reaction'}
-                              </option>
-                            ))}
-                          </select>
+                            })()}
 
-                          <select
-                            value={msg.status || ''}
-                            onChange={(e) => {
-                              const next = payload.messages.map((m) =>
-                                m.id === msg.id
-                                  ? {
-                                      ...m,
-                                      status: (e.target.value || undefined) as ChatMessage['status'],
-                                    }
-                                  : m
-                              );
-                              updatePanelPayload(panel.id, { messages: next });
-                            }}
-                            className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px]"
-                          >
-                            <option value="">No receipt</option>
-                            <option value="delivered">Delivered</option>
-                            <option value="read">Read</option>
-                            <option value="seen">Seen</option>
-                          </select>
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                            {msg.mediaUrl && (
+                              <div className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10">
+                                <img
+                                  src={msg.mediaUrl}
+                                  alt="Message attachment"
+                                  referrerPolicy="no-referrer"
+                                  className="h-14 w-auto max-w-[96px] rounded-md object-contain shrink-0"
+                                />
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <label className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:border-sky-400">
+                                    <ImageIcon className="w-3 h-3 text-sky-500" />
+                                    <span>Replace</span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="hidden"
+                                      onChange={async (e) => {
+                                        const f = e.target.files?.[0];
+                                        if (!f) return;
+                                        const url = await readAndCompressImage(f, {
+                                          maxDimension: 960,
+                                          quality: 0.85,
+                                        });
+                                        const next = payload.messages.map((m) =>
+                                          m.id === msg.id
+                                            ? { ...m, mediaUrl: url, type: 'image' as const }
+                                            : m
+                                        );
+                                        updatePanelPayload(panel.id, { messages: next });
+                                        e.target.value = '';
+                                      }}
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = payload.messages.map((m) =>
+                                        m.id === msg.id
+                                          ? { ...m, mediaUrl: '', type: 'text' as const }
+                                          : m
+                                      );
+                                      updatePanelPayload(panel.id, { messages: next });
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 text-[11px] font-medium flex items-center gap-1"
+                                    title="Remove photo"
+                                  >
+                                    <X className="w-3 h-3" />
+                                    <span>Remove</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <label className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px] flex items-center gap-1 cursor-pointer hover:border-sky-400">
+                                <ImageIcon className="w-3 h-3 shrink-0" strokeWidth={1.85} />
+                                <span>{msg.mediaUrl ? 'Replace Photo' : 'Add Photo'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const f = e.target.files?.[0];
+                                    if (!f) return;
+                                    const url = await readAndCompressImage(f, {
+                                      maxDimension: 960,
+                                      quality: 0.85,
+                                    });
+                                    const next = payload.messages.map((m) =>
+                                      m.id === msg.id
+                                        ? { ...m, mediaUrl: url, type: 'image' as const }
+                                        : m
+                                    );
+                                    updatePanelPayload(panel.id, { messages: next });
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+
+                              <select
+                                value={msg.reaction || ''}
+                                onChange={(e) => {
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id ? { ...m, reaction: e.target.value } : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px]"
+                              >
+                                {TAPBACK_OPTIONS.map((rx) => (
+                                  <option key={rx || 'none'} value={rx}>
+                                    {rx ? `Tapback ${rx}` : 'No reaction'}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <select
+                                value={msg.status || ''}
+                                onChange={(e) => {
+                                  const next = payload.messages.map((m) =>
+                                    m.id === msg.id
+                                      ? {
+                                          ...m,
+                                          status: (e.target.value || undefined) as ChatMessage['status'],
+                                        }
+                                      : m
+                                  );
+                                  updatePanelPayload(panel.id, { messages: next });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-[11px]"
+                              >
+                                <option value="">No receipt</option>
+                                <option value="delivered">Delivered</option>
+                                <option value="read">Read</option>
+                                <option value="seen">Seen</option>
+                              </select>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -764,8 +1503,8 @@ export function RightInspector({ project }: { project: Project }) {
                       />
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-[11px] text-sky-400 hover:underline flex items-center gap-1 cursor-pointer">
-                          <ImageIcon className="w-3 h-3" />
-                          <span>{rep.mediaUrl ? 'Change Reply Photo' : '+ Add Reply Photo'}</span>
+                          <ImageIcon className="w-3 h-3 shrink-0" strokeWidth={1.85} />
+                          <span>{rep.mediaUrl ? 'Change Reply Photo' : 'Add Reply Photo'}</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -1137,10 +1876,10 @@ export function RightInspector({ project }: { project: Project }) {
                                       igInstantActiveThumbIndex: 0,
                                     });
                                   }}
-                                  className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-black text-white flex items-center justify-center text-[10px]"
+                                  className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-black text-white flex items-center justify-center"
                                   title="Remove thumbnail"
                                 >
-                                  ×
+                                  <X className="w-2.5 h-2.5 shrink-0" strokeWidth={1.85} />
                                 </button>
                               )}
                             </div>
@@ -1300,8 +2039,21 @@ export function RightInspector({ project }: { project: Project }) {
                     <option value="connected">Connected</option>
                     <option value="incoming">Incoming</option>
                     <option value="outgoing">Outgoing</option>
+                    <option value="group">Group Call</option>
                     <option value="missed">Missed</option>
                   </select>
+                  <select
+                    value={payload.callType}
+                    onChange={(e) =>
+                      updatePanelPayload(panel.id, { callType: e.target.value as 'audio' | 'video' })
+                    }
+                    className="px-2 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10"
+                  >
+                    <option value="audio">Audio</option>
+                    <option value="video">Video</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
                   <input
                     value={payload.callDuration}
                     onChange={(e) =>
@@ -1310,6 +2062,44 @@ export function RightInspector({ project }: { project: Project }) {
                     placeholder="04:19"
                     className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10"
                   />
+                  {payload.callState === 'group' && (
+                    <input
+                      value={payload.groupName}
+                      onChange={(e) =>
+                        updatePanelPayload(panel.id, { groupName: e.target.value }, false)
+                      }
+                      placeholder="Group call name"
+                      className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10"
+                    />
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePanelPayload(panel.id, { callMuted: !payload.callMuted })
+                    }
+                    className={`px-2.5 py-1.5 rounded-xl border text-[11.5px] font-medium ${
+                      payload.callMuted
+                        ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                        : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {payload.callMuted ? 'Mic Muted' : 'Mic Active'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePanelPayload(panel.id, { callSpeaker: !payload.callSpeaker })
+                    }
+                    className={`px-2.5 py-1.5 rounded-xl border text-[11.5px] font-medium ${
+                      payload.callSpeaker
+                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-400'
+                        : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {payload.callSpeaker ? 'Speaker On' : 'Speaker Off'}
+                  </button>
                 </div>
               </div>
             )}
@@ -1353,9 +2143,10 @@ export function RightInspector({ project }: { project: Project }) {
                           ],
                         })
                       }
-                      className="text-sky-400 font-semibold"
+                      className="text-sky-400 font-semibold flex items-center gap-1"
                     >
-                      + Add Alert
+                      <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                      <span>Add Alert</span>
                     </button>
                   </div>
                   {payload.notifications.map((n) => (
@@ -1579,10 +2370,10 @@ export function RightInspector({ project }: { project: Project }) {
                 }
                 className="w-full py-1.5 rounded-xl border border-slate-200 dark:border-white/15 font-semibold flex items-center justify-center gap-1.5 hover:border-sky-400"
               >
-                <BellPlus className="w-3.5 h-3.5 text-sky-400" />
+                <BellPlus className="w-3.5 h-3.5 text-sky-400 shrink-0" strokeWidth={1.85} />
                 {style.notificationBanner.enabled
                   ? 'Remove Notification Banner'
-                  : '+ Add Notification Banner'}
+                  : 'Add Notification Banner'}
               </button>
               {style.notificationBanner.enabled && (
                 <div className="space-y-2 pt-1">
@@ -1916,9 +2707,20 @@ export function RightInspector({ project }: { project: Project }) {
                     </span>
                     <select
                       value={payload.povCharacterId}
-                      onChange={(e) =>
-                        updatePanelPayload(panel.id, { povCharacterId: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const nextPov = e.target.value;
+                        const swapHeader =
+                          payload.threadType === 'direct' && payload.headerCharacterId === nextPov;
+                        const fallbackHeader =
+                          (payload.povCharacterId && payload.povCharacterId !== nextPov
+                            ? payload.povCharacterId
+                            : project.characters.find((c) => c.id !== nextPov)?.id) ||
+                          payload.headerCharacterId;
+                        updatePanelPayload(panel.id, {
+                          povCharacterId: nextPov,
+                          ...(swapHeader ? { headerCharacterId: fallbackHeader } : {}),
+                        });
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10"
                     >
                       {project.characters.map((c) => (
@@ -2054,6 +2856,35 @@ export function RightInspector({ project }: { project: Project }) {
               >
                 Blocked
               </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <span className="block text-[10.5px] font-semibold text-slate-500 mb-1">
+                  Status Bar Time
+                </span>
+                <input
+                  value={style.statusBarTime}
+                  onChange={(e) =>
+                    updatePanelStyle(panel.id, { statusBarTime: e.target.value }, false)
+                  }
+                  placeholder="12:22"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 tabular-nums outline-none"
+                />
+              </div>
+              <div>
+                <span className="block text-[10.5px] font-semibold text-slate-500 mb-1">
+                  Unread Count Badge
+                </span>
+                <input
+                  value={style.backBadge}
+                  onChange={(e) =>
+                    updatePanelStyle(panel.id, { backBadge: e.target.value }, false)
+                  }
+                  placeholder="e.g., 3"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 tabular-nums outline-none"
+                />
+              </div>
             </div>
           </div>
         )}

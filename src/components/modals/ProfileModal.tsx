@@ -44,14 +44,20 @@ import {
   BookmarkRecord,
   checkUsernameAvailability,
   FollowEdgeRecord,
+  getFollowState,
   getFriendlyProfileErrorMessage,
+  getPublicProfile,
   listBookmarks,
   listFollowers,
   listFollowing,
+  listFollowRequests,
   normalizeUsernameHandle,
+  removeFollowRequest,
+  requestFollow,
   submitVerificationRequest,
   toggleFollowUser,
   updateMyProfile,
+  acceptFollowRequest,
 } from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
@@ -190,6 +196,7 @@ export function ProfileModal({
   publishedAus,
   twoFactorEnabledInitial = false,
   onProfileSaved,
+  onFollowChanged,
   onReadPublishedAu,
   onOpenPrivacy,
   onOpenAppeals,
@@ -201,6 +208,7 @@ export function ProfileModal({
   publishedAus: PublishedAuRecord[];
   twoFactorEnabledInitial?: boolean;
   onProfileSaved: (updatedProfile?: PublicProfileRecord | null) => void;
+  onFollowChanged?: () => void;
   onReadPublishedAu: (au: PublishedAuRecord) => void;
   onOpenPrivacy: () => void;
   onOpenAppeals: () => void;
@@ -220,9 +228,16 @@ export function ProfileModal({
   const isFullAdmin = isFullAdminRole(userRole);
   const isOwnerUser = isOwnerEmail(authUser.email) || userRole === 'owner';
 
+  const [liveTargetProfile, setLiveTargetProfile] = useState<{
+    uid: string;
+    record: PublicProfileRecord | null;
+  }>({ uid: '', record: null });
+
   const profile = isOwnProfile
     ? myProfile || publicProfiles[authUser.uid]
-    : publicProfiles[targetUid];
+    : liveTargetProfile.uid === targetUid && liveTargetProfile.record
+      ? liveTargetProfile.record
+      : publicProfiles[targetUid];
 
   const [tab, setTab] = useState<ProfileTab>('aus');
   const [editing, setEditing] = useState(false);
@@ -232,8 +247,22 @@ export function ProfileModal({
   const [followers, setFollowers] = useState<FollowEdgeRecord[]>([]);
   const [following, setFollowing] = useState<FollowEdgeRecord[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
-  const [amIFollowing, setAmIFollowing] = useState(false);
+  const [followRequests, setFollowRequests] = useState<FollowEdgeRecord[]>([]);
+  const [followState, setFollowState] = useState<{
+    uid: string;
+    isFollowing: boolean;
+    isRequested: boolean;
+  }>({ uid: '', isFollowing: false, isRequested: false });
+  const [followBusy, setFollowBusy] = useState(false);
+  const [handlingRequestUid, setHandlingRequestUid] = useState<string | null>(null);
   const [loadingSocial, setLoadingSocial] = useState(false);
+  const activeTargetRef = useRef(targetUid);
+  activeTargetRef.current = targetUid;
+
+  const amIFollowing = !isOwnProfile && followState.uid === targetUid && followState.isFollowing;
+  const amIRequested = !isOwnProfile && followState.uid === targetUid && followState.isRequested;
+  const followResolvedForTarget =
+    isOwnProfile || (followState.uid === targetUid && liveTargetProfile.uid === targetUid);
 
   const buildFormFromProfile = useCallback(
     (src?: PublicProfileRecord | null): DraftProfileForm => ({
@@ -314,19 +343,59 @@ export function ProfileModal({
 
   const loadSocialData = useCallback(async () => {
     if (!isProfileModalOpen || !targetUid) return;
+    const requestedUid = targetUid;
     setLoadingSocial(true);
+    setFollowers([]);
+    setFollowing([]);
+    setBookmarks([]);
+    if (requestedUid !== authUser.uid) {
+      setFollowRequests([]);
+    }
+
     try {
-      const [flwrs, flwing, bkmks] = await Promise.all([
-        listFollowers(targetUid).catch(() => [] as FollowEdgeRecord[]),
-        listFollowing(targetUid).catch(() => [] as FollowEdgeRecord[]),
-        listBookmarks(targetUid).catch(() => [] as BookmarkRecord[]),
-      ]);
-      setFollowers(flwrs);
-      setFollowing(flwing);
-      setBookmarks(bkmks);
-      setAmIFollowing(flwrs.some((f) => f.uid === authUser.uid));
+      if (requestedUid !== authUser.uid) {
+        const [state, freshProfile] = await Promise.all([
+          getFollowState(requestedUid, authUser.uid).catch(() => ({
+            isFollowing: false,
+            isRequested: false,
+          })),
+          getPublicProfile(requestedUid).catch(() => null),
+        ]);
+        if (activeTargetRef.current !== requestedUid) return;
+        setLiveTargetProfile({ uid: requestedUid, record: freshProfile });
+        setFollowState({
+          uid: requestedUid,
+          isFollowing: state.isFollowing,
+          isRequested: state.isRequested,
+        });
+
+        const [flwrs, flwing, bkmks] = await Promise.all([
+          listFollowers(requestedUid).catch(() => [] as FollowEdgeRecord[]),
+          listFollowing(requestedUid).catch(() => [] as FollowEdgeRecord[]),
+          listBookmarks(requestedUid).catch(() => [] as BookmarkRecord[]),
+        ]);
+        if (activeTargetRef.current !== requestedUid) return;
+        setFollowers(flwrs);
+        setFollowing(flwing);
+        setBookmarks(bkmks);
+      } else {
+        setFollowState({ uid: requestedUid, isFollowing: false, isRequested: false });
+        const [flwrs, flwing, bkmks, reqs] = await Promise.all([
+          listFollowers(requestedUid).catch(() => [] as FollowEdgeRecord[]),
+          listFollowing(requestedUid).catch(() => [] as FollowEdgeRecord[]),
+          listBookmarks(requestedUid).catch(() => [] as BookmarkRecord[]),
+          listFollowRequests(requestedUid).catch(() => [] as FollowEdgeRecord[]),
+        ]);
+        if (activeTargetRef.current !== requestedUid) return;
+        setFollowers(flwrs);
+        setFollowing(flwing);
+        setBookmarks(bkmks);
+        setFollowRequests(reqs);
+      }
     } finally {
-      setLoadingSocial(false);
+      if (activeTargetRef.current === requestedUid) {
+        setLoadingSocial(false);
+      }
     }
   }, [authUser.uid, isProfileModalOpen, targetUid]);
 
@@ -521,10 +590,12 @@ export function ProfileModal({
 
   if (!isProfileModalOpen) return null;
 
+  const isTargetPrivate = displayedProfile?.privacy?.profileVisibility === 'private';
   const isPrivateLocked =
     !isOwnProfile &&
     !isStaffRole(userRole) &&
-    displayedProfile?.privacy?.profileVisibility === 'private';
+    isTargetPrivate &&
+    (!followResolvedForTarget || !amIFollowing);
 
   const canViewReadingLists =
     isOwnProfile ||
@@ -682,32 +753,145 @@ export function ProfileModal({
   };
 
   const handleToggleFollow = async () => {
+    if (isOwnProfile || followBusy || !followResolvedForTarget) return;
+
+    if (amIFollowing) {
+      setFollowBusy(true);
+      try {
+        await toggleFollowUser({
+          followerUid: authUser.uid,
+          followerName: myProfile?.displayName || authUser.displayName || 'Creator',
+          followerUsername: myProfile?.username,
+          followerPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+          targetUid,
+          targetName: profile?.displayName || 'Creator',
+          targetUsername: profile?.username,
+          targetPhotoUrl: profile?.photoURL,
+          currentlyFollowing: true,
+        });
+        setFollowState({ uid: targetUid, isFollowing: false, isRequested: false });
+        onFollowChanged?.();
+        await loadSocialData();
+        onProfileSaved();
+        pushToast({ type: 'info', title: 'Unfollowed creator' });
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Follow action failed',
+          message: getFriendlyProfileErrorMessage(err),
+        });
+      } finally {
+        setFollowBusy(false);
+      }
+      return;
+    }
+
+    if (amIRequested) {
+      setFollowBusy(true);
+      try {
+        await removeFollowRequest(targetUid, authUser.uid);
+        setFollowState({ uid: targetUid, isFollowing: false, isRequested: false });
+        pushToast({ type: 'info', title: 'Follow request canceled' });
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Could not cancel follow request',
+          message: getFriendlyProfileErrorMessage(err),
+        });
+      } finally {
+        setFollowBusy(false);
+      }
+      return;
+    }
+
     if (!canFollowTarget) {
       pushToast({ type: 'warning', title: 'This creator restricts follower requests' });
       return;
     }
+
+    setFollowBusy(true);
     try {
-      const next = await toggleFollowUser({
-        followerUid: authUser.uid,
-        followerName: myProfile?.displayName || authUser.displayName || 'Creator',
-        followerUsername: myProfile?.username,
-        followerPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
-        targetUid,
-        targetName: profile?.displayName || 'Creator',
-        targetUsername: profile?.username,
-        targetPhotoUrl: profile?.photoURL,
-        currentlyFollowing: amIFollowing,
-      });
-      setAmIFollowing(next);
-      await loadSocialData();
-      onProfileSaved();
-      pushToast({ type: 'info', title: next ? 'Following creator' : 'Unfollowed creator' });
+      if (isTargetPrivate) {
+        await requestFollow({
+          requesterUid: authUser.uid,
+          requesterName: myProfile?.displayName || authUser.displayName || 'Creator',
+          requesterUsername: myProfile?.username,
+          requesterPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+          targetUid,
+        });
+        setFollowState({ uid: targetUid, isFollowing: false, isRequested: true });
+        pushToast({ type: 'success', title: 'Follow request sent' });
+      } else {
+        const next = await toggleFollowUser({
+          followerUid: authUser.uid,
+          followerName: myProfile?.displayName || authUser.displayName || 'Creator',
+          followerUsername: myProfile?.username,
+          followerPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+          targetUid,
+          targetName: profile?.displayName || 'Creator',
+          targetUsername: profile?.username,
+          targetPhotoUrl: profile?.photoURL,
+          currentlyFollowing: false,
+        });
+        setFollowState({ uid: targetUid, isFollowing: next, isRequested: false });
+        onFollowChanged?.();
+        await loadSocialData();
+        onProfileSaved();
+        pushToast({ type: 'info', title: next ? 'Following creator' : 'Unfollowed creator' });
+      }
     } catch (err) {
       pushToast({
         type: 'error',
         title: 'Follow action failed',
         message: getFriendlyProfileErrorMessage(err),
       });
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const handleAcceptRequest = async (req: FollowEdgeRecord) => {
+    setHandlingRequestUid(req.uid);
+    try {
+      await acceptFollowRequest({
+        targetUid: authUser.uid,
+        targetName: myProfile?.displayName || authUser.displayName || 'Creator',
+        targetUsername: myProfile?.username,
+        targetPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+        requester: req,
+      });
+      setFollowRequests((prev) => prev.filter((r) => r.uid !== req.uid));
+      await loadSocialData();
+      onFollowChanged?.();
+      pushToast({
+        type: 'success',
+        title: `Accepted ${req.displayName || 'follow request'}`,
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not accept follow request',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setHandlingRequestUid(null);
+    }
+  };
+
+  const handleDeclineRequest = async (req: FollowEdgeRecord) => {
+    setHandlingRequestUid(req.uid);
+    try {
+      await removeFollowRequest(authUser.uid, req.uid);
+      setFollowRequests((prev) => prev.filter((r) => r.uid !== req.uid));
+      pushToast({ type: 'info', title: 'Follow request declined' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not decline follow request',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setHandlingRequestUid(null);
     }
   };
 
@@ -822,7 +1006,7 @@ export function ProfileModal({
                       ? 'Your Creator Profile'
                       : 'Creator Profile'}
                 </span>
-                {displayedProfile?.writingStatus && (
+                {!isPrivateLocked && displayedProfile?.writingStatus && (
                   <span className="px-2 py-0.5 rounded-md bg-black/45 border border-white/15 text-[10px] font-semibold text-sky-300">
                     {displayedProfile.writingStatus}
                   </span>
@@ -864,15 +1048,18 @@ export function ProfileModal({
                     <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white truncate">
                       {displayedProfile?.displayName || authUser.displayName || 'AU Creator'}
                     </h2>
-                    <RoleTag
-                      role={displayedProfile?.role || (isOwnProfile ? userRole : 'creator')}
-                      verifiedCreator={displayedProfile?.verifiedCreator}
-                      verifiedAdminBadge={displayedProfile?.verifiedAdminBadge}
-                      ownerBadge={displayedProfile?.ownerBadge}
-                      moderatorBadge={displayedProfile?.moderatorBadge}
-                      roleBadge={displayedProfile?.roleBadge}
-                    />
-                    {displayedProfile?.online &&
+                    {!isPrivateLocked && (
+                      <RoleTag
+                        role={displayedProfile?.role || (isOwnProfile ? userRole : 'creator')}
+                        verifiedCreator={displayedProfile?.verifiedCreator}
+                        verifiedAdminBadge={displayedProfile?.verifiedAdminBadge}
+                        ownerBadge={displayedProfile?.ownerBadge}
+                        moderatorBadge={displayedProfile?.moderatorBadge}
+                        roleBadge={displayedProfile?.roleBadge}
+                      />
+                    )}
+                    {!isPrivateLocked &&
+                      displayedProfile?.online &&
                       displayedProfile?.privacy?.showOnlineStatus !== false && (
                         <span className="text-[11px] text-emerald-500 dark:text-emerald-400 font-medium">
                           ● Online
@@ -883,23 +1070,25 @@ export function ProfileModal({
                     <span className="font-mono-nums">
                       @{displayedProfile?.username || 'creator'}
                     </span>
-                    {displayedProfile?.pronouns && (
+                    {!isPrivateLocked && displayedProfile?.pronouns && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span>{displayedProfile.pronouns}</span>
                       </>
                     )}
-                    {displayedProfile?.staffStatus && isStaffRole(displayedProfile.role) && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span
-                          className="font-semibold"
-                          style={{ color: displayedProfile.staffAccentColor || '#38BDF8' }}
-                        >
-                          {displayedProfile.staffStatus}
-                        </span>
-                      </>
-                    )}
+                    {!isPrivateLocked &&
+                      displayedProfile?.staffStatus &&
+                      isStaffRole(displayedProfile.role) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className="font-semibold"
+                            style={{ color: displayedProfile.staffAccentColor || '#38BDF8' }}
+                          >
+                            {displayedProfile.staffStatus}
+                          </span>
+                        </>
+                      )}
                   </div>
                 </div>
               </div>
@@ -977,17 +1166,30 @@ export function ProfileModal({
                   <button
                     type="button"
                     onClick={handleToggleFollow}
-                    disabled={!canFollowTarget && !amIFollowing}
+                    disabled={
+                      followBusy ||
+                      !followResolvedForTarget ||
+                      (!canFollowTarget && !amIFollowing && !amIRequested)
+                    }
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45 ${
                       amIFollowing
                         ? 'border border-sky-500/40 bg-sky-500/15 text-sky-500 dark:text-sky-400'
-                        : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                        : amIRequested
+                          ? 'border border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                          : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
                     }`}
                   >
-                    {amIFollowing ? (
+                    {!followResolvedForTarget ? (
+                      'Checking...'
+                    ) : amIFollowing ? (
                       <>
                         <UserCheck className="w-3.5 h-3.5" />
                         Following
+                      </>
+                    ) : amIRequested ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Requested
                       </>
                     ) : (
                       <>
@@ -1661,7 +1863,7 @@ export function ProfileModal({
                         className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
                       >
                         <option value="public">Public (Everyone)</option>
-                        <option value="private">Private (Hidden bio & lists)</option>
+                        <option value="private">Private (only approved followers see your works)</option>
                       </select>
                     </div>
                     <div>
@@ -2053,13 +2255,93 @@ export function ProfileModal({
           ) : isPrivateLocked ? (
             <div className="py-16 text-center space-y-2">
               <Lock className="w-8 h-8 text-slate-400 mx-auto" />
-              <div className="text-sm font-semibold">This profile is set to Private</div>
+              <div className="text-sm font-semibold">This account is private</div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {displayedProfile?.displayName} has restricted public profile visibility.
+                Follow this account to see their bio, reading lists, and published AUs.
               </p>
             </div>
           ) : (
             <div className="mt-4 space-y-5">
+              {/* Follow Requests (Owner Only) */}
+              {isOwnProfile &&
+                (followRequests.length > 0 ||
+                  displayedProfile?.privacy?.profileVisibility === 'private') && (
+                  <div className="p-4 rounded-2xl border border-sky-500/25 bg-sky-500/[0.05] space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <UserPlus className="w-4 h-4 text-sky-400" />
+                        <span>Follow requests ({followRequests.length})</span>
+                      </div>
+                    </div>
+                    {followRequests.length === 0 ? (
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        No pending follow requests.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {followRequests.map((req) => {
+                          const liveReq = publicProfiles[req.uid];
+                          const rName = liveReq?.displayName || req.displayName || 'Creator';
+                          const rUsername = liveReq?.username || req.username || req.uid.slice(0, 8);
+                          const rPhoto = liveReq?.photoURL || req.photoURL;
+                          const isHandling = handlingRequestUid === req.uid;
+                          return (
+                            <div
+                              key={req.uid}
+                              className="p-2.5 rounded-xl bg-white/80 dark:bg-[#0D162B]/80 border border-slate-200 dark:border-white/10 flex items-center justify-between gap-3"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setViewingProfileUid(req.uid)}
+                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left hover:opacity-85"
+                              >
+                                <div className="w-8 h-8 rounded-full bg-slate-800 overflow-hidden flex items-center justify-center text-xs font-bold text-white shrink-0">
+                                  {rPhoto ? (
+                                    <img
+                                      src={rPhoto}
+                                      alt={rName}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    rName[0]?.toUpperCase() || 'C'
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                    {rName}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 truncate">
+                                    @{rUsername}
+                                  </div>
+                                </div>
+                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={isHandling}
+                                  onClick={() => handleAcceptRequest(req)}
+                                  className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-[11px] font-semibold"
+                                >
+                                  Accept
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isHandling}
+                                  onClick={() => handleDeclineRequest(req)}
+                                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/15 hover:border-rose-400/50 text-slate-600 dark:text-slate-300 hover:text-rose-400 disabled:opacity-50 text-[11px] font-semibold"
+                                >
+                                  Decline
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {/* Staff Profile Card (when present) */}
               {hasStaffCardData && displayedProfile && (
                 <div

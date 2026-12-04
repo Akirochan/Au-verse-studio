@@ -73,6 +73,9 @@ export interface ChatMessage {
   text: string;
   timestamp?: string;
   type?: 'text' | 'image' | 'voice' | 'event' | 'sticker' | 'file';
+  eventKind?: 'time' | 'audio-call' | 'video-call' | 'system';
+  callStatus?: 'ended' | 'missed' | 'declined' | 'calling';
+  callDuration?: string;
   mediaUrl?: string;
   voiceDuration?: string;
   reaction?: string;
@@ -194,7 +197,7 @@ export interface PanelPayload {
   // Call payload
   callCharacterId: string;
   callType: 'audio' | 'video';
-  callState: 'incoming' | 'outgoing' | 'connected' | 'missed';
+  callState: 'incoming' | 'outgoing' | 'connected' | 'missed' | 'group';
   callDuration: string;
   callMuted: boolean;
   callSpeaker: boolean;

@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Copy,
   EyeOff,
   GripHorizontal,
+  Layers,
   LocateFixed,
   Lock,
   Moon,
   Paintbrush,
+  Plus,
   SlidersHorizontal,
   Sun,
   Trash2,
@@ -41,6 +45,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
   const containerRef = useRef<HTMLDivElement>(null);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [panelJumpOpen, setPanelJumpOpen] = useState(false);
   const [panning, setPanning] = useState<{
     pointerId: number;
     startX: number;
@@ -188,11 +193,29 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
     }
   };
 
+  const activeVisibleIndex = Math.max(
+    0,
+    visiblePanels.findIndex((p) => p.id === selectedPanelIds[0])
+  );
+  const activePanel = visiblePanels[activeVisibleIndex] || visiblePanels[0];
+
+  const focusPanel = (target: Panel, nextZoom?: number) => {
+    selectPanel(target.id);
+    const z = nextZoom ?? zoom;
+    const cw = containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 400);
+    const ch = containerRef.current?.clientHeight || 560;
+    const panelW = target.width || 340;
+    const targetPanX = Math.round(cw / 2 - (target.x + panelW / 2) * z);
+    const targetPanY = Math.round(Math.max(24, Math.min(80, ch * 0.1)) - target.y * z);
+    setPan(targetPanX, targetPanY);
+  };
+
   const handleResetView = () => {
-    const first = visiblePanels[0];
-    if (first) {
-      setZoom(typeof window !== 'undefined' && window.innerWidth < 640 ? 0.78 : 0.9);
-      setPan(24 - first.x * 0.78, 24 - first.y * 0.78);
+    const target = activePanel || visiblePanels[0];
+    if (target) {
+      const targetZoom = typeof window !== 'undefined' && window.innerWidth < 640 ? 0.78 : 0.9;
+      setZoom(targetZoom);
+      focusPanel(target, targetZoom);
     } else {
       setZoom(0.9);
       setPan(40, 30);
@@ -207,7 +230,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
         }`}
       >
         <div
-          className="max-w-5xl mx-auto flex flex-col items-center gap-8 sm:gap-10 pb-24"
+          className="max-w-5xl mx-auto flex flex-col items-center gap-8 sm:gap-10 pb-28 sm:pb-24"
           style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
         >
           {visiblePanels.map((panel) => {
@@ -270,12 +293,107 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
         isDragOver ? 'ring-2 ring-inset ring-sky-400/70' : ''
       }`}
     >
+      {/* Floating Quick Panel Navigator (Left) */}
+      {visiblePanels.length > 0 && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-3 left-3 z-20 max-w-[calc(100%-4.5rem)] sm:max-w-md flex items-center gap-1 p-1 rounded-2xl au-glass-bar border border-slate-200/80 dark:border-white/15 shadow-lg"
+        >
+          <button
+            type="button"
+            disabled={visiblePanels.length <= 1}
+            onClick={() => {
+              const prevIdx =
+                (activeVisibleIndex - 1 + visiblePanels.length) % visiblePanels.length;
+              focusPanel(visiblePanels[prevIdx]);
+            }}
+            className="p-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/10 disabled:opacity-35 transition-colors active:scale-90 shrink-0"
+            title="Previous panel"
+            aria-label="Previous panel"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="relative min-w-0">
+            <button
+              type="button"
+              onClick={() => setPanelJumpOpen((v) => !v)}
+              className="px-2 py-1 rounded-xl hover:bg-slate-900/5 dark:hover:bg-white/10 text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 min-w-0 max-w-[155px] sm:max-w-[210px] transition-colors"
+              title="Jump to any panel"
+            >
+              <Layers className="w-3 h-3 text-sky-500 dark:text-sky-400 shrink-0" />
+              <span className="font-mono-nums text-sky-600 dark:text-sky-400 shrink-0">
+                {activeVisibleIndex + 1}/{visiblePanels.length}
+              </span>
+              <span className="truncate">{activePanel?.title}</span>
+            </button>
+
+            {panelJumpOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-10"
+                  onClick={() => setPanelJumpOpen(false)}
+                />
+                <div className="absolute bottom-11 left-0 z-30 w-64 max-h-60 overflow-y-auto rounded-2xl au-glass-surface border border-slate-200/80 dark:border-white/15 p-1.5 space-y-1 au-sheet-up">
+                  {visiblePanels.map((p, idx) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setPanelJumpOpen(false);
+                        focusPanel(p);
+                      }}
+                      className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                        p.id === activePanel?.id
+                          ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 font-semibold'
+                          : 'hover:bg-slate-900/5 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {idx + 1}. {p.title}
+                      </span>
+                      <span className="text-[10px] text-slate-400 shrink-0">
+                        {p.skin}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={visiblePanels.length <= 1}
+            onClick={() => {
+              const nextIdx = (activeVisibleIndex + 1) % visiblePanels.length;
+              focusPanel(visiblePanels[nextIdx]);
+            }}
+            className="p-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/10 disabled:opacity-35 transition-colors active:scale-90 shrink-0"
+            title="Next panel"
+            aria-label="Next panel"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStyleModalOpen(true)}
+            className="p-1.5 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-300 hover:bg-sky-500/25 transition-colors active:scale-90 shrink-0"
+            title="Add new panel"
+            aria-label="Add new panel"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Floating Reset View Button */}
       <button
         type="button"
         onClick={handleResetView}
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-3 right-3 z-20 px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-[#0D1424]/90 border border-slate-200 dark:border-white/15 text-[11px] font-semibold text-slate-700 dark:text-slate-200 shadow-lg flex items-center gap-1.5 hover:border-sky-400"
+        className="absolute bottom-3 right-3 z-20 px-2.5 py-2 sm:py-1.5 rounded-xl bg-white/80 dark:bg-[#0D1424]/75 backdrop-blur-xl border border-slate-200/80 dark:border-white/15 text-[11px] font-semibold text-slate-700 dark:text-slate-200 shadow-lg flex items-center gap-1.5 hover:border-sky-400 active:scale-95 transition-all duration-150"
         title="Center view on panels"
       >
         <LocateFixed className="w-3.5 h-3.5 text-sky-400" />

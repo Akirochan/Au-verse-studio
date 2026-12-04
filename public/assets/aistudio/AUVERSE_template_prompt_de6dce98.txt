@@ -1,0 +1,53 @@
+Improve the chat editor and templates in my AUVERSE Studio app (React + TypeScript), used for fictional AU stories.
+
+Your last change mostly changed colors. Recoloring does not count as done.
+
+Do ONE step at a time. After each step, run npm run lint, list the files you changed, and wait for me to check it.
+
+
+STEP 1: PHOTOS IN CHAT
+File: src/components/templates/ChatRenderer.tsx
+- A photo message shows only the photo.
+- No chat bubble or colored background behind it, no outline, border, padding or shadow. Rounded corners only.
+- Keep the photo's own shape (portrait, landscape or square). Do not stretch it or crop it heavily.
+- Place it on the sender's side.
+- If there is a caption, show it in a separate normal bubble under the photo.
+- Reactions and replies still work on photo messages.
+- Apply this to every chat style and to exported images.
+
+
+STEP 2: VOICE MESSAGES
+Files: src/components/RightInspector.tsx and src/components/templates/ChatRenderer.tsx
+- New voice messages are currently fixed at 0:12. Let me choose minutes and seconds before adding one.
+- Let me change the length later on any voice message.
+- Allow 0:01 to 10:00. Save it in the existing voiceDuration field as m:ss.
+- Longer messages get a longer waveform, without going past the screen.
+- Voice messages must display properly in every chat style.
+
+
+STEP 3: ADD PHOTO
+- A clear photo button beside the message box that opens my phone gallery.
+- Show a small preview with a remove button before sending.
+- Allow sending a photo with no text.
+- Let me replace or remove the photo afterwards.
+
+
+STEP 4: SYMBOLS
+- Use one consistent icon set (lucide-react) with matching size and line thickness.
+- Replace text characters used as icons, such as the play triangle, with real icons.
+- Icons must be aligned and easy to see in light and dark mode.
+
+
+STEP 5: CLEANER TEMPLATES
+One template category at a time, starting with chat.
+- Keep it simple: plain background, thin dividers, comfortable spacing, no heavy outlines.
+- Improve alignment, text sizes and readability, not only colors.
+- Keep names, times, counts and text editable.
+
+
+RULES FOR EVERY STEP
+- Use our own original design. No real company's logo, branding or copied screen design.
+- Keep existing skin IDs and saved projects working.
+- It must work on a phone screen.
+- Keep the small "Fictional AU" label on exported images.
+- Do not edit firestore.rules, sign-in, profile saving or admin code.

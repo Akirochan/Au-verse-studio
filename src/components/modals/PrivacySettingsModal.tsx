@@ -101,7 +101,7 @@ export function PrivacySettingsModal({
                   className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-white/10 outline-none"
                 >
                   <option value="public">Public (Everyone)</option>
-                  <option value="private">Private (Hidden bio & followers)</option>
+                  <option value="private">Private (only approved followers see your works)</option>
                 </select>
               </div>
 

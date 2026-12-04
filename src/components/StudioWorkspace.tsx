@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bell,
   Check,
+  ChevronDown,
   Cloud,
   Download,
   Eye,
@@ -71,6 +72,7 @@ export function StudioWorkspace({
     setEditorLayout,
     projects,
     activeProjectId,
+    openProject,
     updateProjectMeta,
     zoom,
     setZoom,
@@ -94,6 +96,7 @@ export function StudioWorkspace({
   } = useStudioStore();
 
   const [editingTitle, setEditingTitle] = React.useState(false);
+  const [storyMenuOpen, setStoryMenuOpen] = React.useState(false);
   const project = projects.find((p) => p.id === activeProjectId) || projects[0];
 
   useEffect(() => {
@@ -115,18 +118,18 @@ export function StudioWorkspace({
   if (!project) return null;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100">
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0">
       {/* Top Studio Bar */}
-      <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#0A101F]/90 backdrop-blur-xl flex items-center justify-between gap-2 shrink-0 z-30">
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+      <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200/80 dark:border-white/12 au-glass-bar flex items-center justify-between gap-2 shrink-0 z-30">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0 relative">
           <button
             onClick={() => setViewMode('dashboard')}
-            className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 transition-colors"
-            title="Back to Projects"
+            className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 transition-colors active:scale-95 shrink-0"
+            title="Back to Home"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <BrandLogo size={24} showWordmark={false} className="hidden sm:inline-flex" />
+          <BrandLogo size={24} showWordmark={false} className="hidden sm:inline-flex shrink-0" />
           {editingTitle ? (
             <input
               autoFocus
@@ -138,18 +141,69 @@ export function StudioWorkspace({
                   setEditingTitle(false);
                 }
               }}
-              className="hidden lg:block text-sm font-bold font-display bg-slate-100 dark:bg-slate-900 outline-none border border-sky-500 rounded-lg px-2 py-1 w-[170px]"
+              className="text-sm font-bold font-display bg-slate-100 dark:bg-slate-900 outline-none border border-sky-500 rounded-lg px-2 py-1 w-[135px] sm:w-[170px]"
             />
           ) : (
-            <button
-              type="button"
-              onClick={() => setEditingTitle(true)}
-              className="hidden lg:inline-flex items-center text-sm font-bold font-display hover:text-sky-400 rounded-lg px-2 py-1 max-w-[175px] truncate transition-colors"
-              title="Click to rename project"
-            >
-              <span className="truncate">{project.name}</span>
-            </button>
+            <div className="flex items-center gap-0.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setEditingTitle(true)}
+                className="inline-flex items-center text-xs sm:text-sm font-bold font-display hover:text-sky-400 rounded-lg px-1.5 sm:px-2 py-1 max-w-[110px] sm:max-w-[170px] truncate transition-colors"
+                title="Click to rename story"
+              >
+                <span className="truncate">{project.name}</span>
+              </button>
+              {projects.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setStoryMenuOpen((v) => !v)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors shrink-0"
+                  title="Switch story"
+                  aria-label="Switch story"
+                >
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${storyMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+              )}
+            </div>
           )}
+
+          {storyMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setStoryMenuOpen(false)}
+              />
+              <div className="absolute left-0 top-12 z-50 w-64 max-h-72 overflow-y-auto rounded-2xl au-glass-surface border border-slate-200/80 dark:border-white/15 p-1.5 space-y-1 au-fade-in">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Switch Story ({projects.length})
+                </div>
+                {projects.map((p) => {
+                  const isCurrent = p.id === project.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setStoryMenuOpen(false);
+                        if (!isCurrent) openProject(p.id);
+                      }}
+                      className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                        isCurrent
+                          ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 font-semibold'
+                          : 'hover:bg-slate-900/5 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      <span className="truncate">{p.name}</span>
+                      <span className="text-[10px] text-slate-400 shrink-0 font-mono-nums">
+                        {p.panels.length}p
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
           <span className="text-xs text-slate-400 hidden xl:inline-flex items-center gap-1 whitespace-nowrap">
             {saveStatus === 'saved' && <Check className="w-3.5 h-3.5 text-emerald-400" />}
             {saveStatus === 'saving'
@@ -318,7 +372,7 @@ export function StudioWorkspace({
       </div>
 
       {/* Bottom Studio Control Bar */}
-      <footer className="h-10 px-2.5 sm:px-4 border-t border-slate-200 dark:border-white/10 bg-white/90 dark:bg-[#0A101F]/90 backdrop-blur-xl flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400 shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <footer className="h-10 px-2.5 sm:px-4 border-t border-slate-200/80 dark:border-white/12 au-glass-bar flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400 shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div className="flex items-center gap-2 sm:gap-4 shrink-0">
           <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-white/5 shrink-0">
             <button

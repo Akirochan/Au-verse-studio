@@ -5,15 +5,22 @@ import { useStudioStore } from '../store/useStudioStore';
 export function ToastStack() {
   const toasts = useStudioStore((s) => s.toasts);
   const dismissToast = useStudioStore((s) => s.dismissToast);
+  const viewMode = useStudioStore((s) => s.viewMode);
 
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none">
+    <div
+      className={`fixed left-3 right-3 sm:left-auto sm:right-5 sm:max-w-sm sm:w-full z-[60] flex flex-col gap-2.5 pointer-events-none lg:bottom-5 ${
+        viewMode === 'editor'
+          ? 'bottom-[calc(9.25rem+env(safe-area-inset-bottom))]'
+          : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]'
+      }`}
+    >
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className="pointer-events-auto rounded-2xl bg-slate-900/90 dark:bg-[#0D1424]/90 backdrop-blur-xl border border-white/15 px-4 py-3 shadow-2xl text-white flex items-start gap-3"
+          className="au-toast-in pointer-events-auto rounded-2xl bg-slate-900/82 dark:bg-[#0D1424]/82 backdrop-blur-2xl border border-white/18 shadow-[0_18px_40px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.16)] px-4 py-3 text-white flex items-start gap-3 transition-transform duration-150"
         >
           {toast.type === 'success' && (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />

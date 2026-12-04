@@ -9,6 +9,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
@@ -624,6 +625,178 @@ export async function listFollowing(userId: string): Promise<FollowEdgeRecord[]>
   }
 }
 
+function buildFollowEdgePayload(edge: {
+  uid: string;
+  displayName?: string;
+  username?: string;
+  photoURL?: string;
+}): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    uid: cleanId(edge.uid),
+    createdAt: serverTimestamp(),
+  };
+  const cleanName =
+    typeof edge.displayName === 'string' ? edge.displayName.trim().slice(0, 100) : '';
+  const cleanUsername =
+    typeof edge.username === 'string' ? edge.username.trim().slice(0, 64) : '';
+  const cleanPhoto =
+    typeof edge.photoURL === 'string' ? edge.photoURL.trim().slice(0, 200000) : '';
+  if (cleanName) payload.displayName = cleanName;
+  if (cleanUsername) payload.username = cleanUsername;
+  if (cleanPhoto) payload.photoURL = cleanPhoto;
+  return payload;
+}
+
+export async function getFollowState(
+  targetUid: string,
+  myUid: string
+): Promise<{ isFollowing: boolean; isRequested: boolean }> {
+  const tUid = cleanId(targetUid);
+  const fUid = cleanId(myUid);
+  if (!tUid || !fUid || tUid === fUid) {
+    return { isFollowing: false, isRequested: false };
+  }
+  const [followerSnap, requestSnap] = await Promise.all([
+    getDoc(doc(db, `public_profiles/${tUid}/followers`, fUid)).catch(() => null),
+    getDoc(doc(db, `public_profiles/${tUid}/followRequests`, fUid)).catch(() => null),
+  ]);
+  return {
+    isFollowing: Boolean(followerSnap?.exists()),
+    isRequested: Boolean(requestSnap?.exists()),
+  };
+}
+
+export async function listFollowRequests(userId: string): Promise<FollowEdgeRecord[]> {
+  const clean = cleanId(userId);
+  const path = `public_profiles/${clean}/followRequests`;
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          uid: String(data.uid || d.id),
+          displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+          username: typeof data.username === 'string' ? data.username : undefined,
+          photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+          createdAt: toIso(data.createdAt),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function requestFollow(input: {
+  requesterUid: string;
+  requesterName: string;
+  requesterUsername?: string;
+  requesterPhotoUrl?: string;
+  targetUid: string;
+}): Promise<void> {
+  const fUid = cleanId(input.requesterUid);
+  const tUid = cleanId(input.targetUid);
+  if (!fUid || !tUid || fUid === tUid) return;
+
+  const path = `public_profiles/${tUid}/followRequests/${fUid}`;
+  const reqRef = doc(db, `public_profiles/${tUid}/followRequests`, fUid);
+  try {
+    await setDoc(
+      reqRef,
+      buildFollowEdgePayload({
+        uid: fUid,
+        displayName: input.requesterName,
+        username: input.requesterUsername,
+        photoURL: input.requesterPhotoUrl,
+      })
+    );
+    await createUserNotification({
+      userId: tUid,
+      type: 'follow',
+      actorId: fUid,
+      actorName: input.requesterName.trim() || undefined,
+      actorPhotoUrl: input.requesterPhotoUrl?.trim() || undefined,
+      title: `${input.requesterName.trim() || 'Someone'} requested to follow you`,
+      message: 'Review this follow request on your profile.',
+      targetType: 'profile',
+      targetId: tUid,
+    }).catch(() => undefined);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeFollowRequest(
+  targetUid: string,
+  requesterUid: string
+): Promise<void> {
+  const tUid = cleanId(targetUid);
+  const rUid = cleanId(requesterUid);
+  if (!tUid || !rUid) return;
+  const path = `public_profiles/${tUid}/followRequests/${rUid}`;
+  try {
+    await deleteDoc(doc(db, `public_profiles/${tUid}/followRequests`, rUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function acceptFollowRequest(input: {
+  targetUid: string;
+  targetName: string;
+  targetUsername?: string;
+  targetPhotoUrl?: string;
+  requester: FollowEdgeRecord;
+}): Promise<void> {
+  const tUid = cleanId(input.targetUid);
+  const rUid = cleanId(input.requester.uid);
+  if (!tUid || !rUid || tUid === rUid) return;
+
+  const followerRef = doc(db, `public_profiles/${tUid}/followers`, rUid);
+  const followingRef = doc(db, `public_profiles/${rUid}/following`, tUid);
+  const requestRef = doc(db, `public_profiles/${tUid}/followRequests`, rUid);
+  const path = `public_profiles/${tUid}/followers/${rUid}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(
+      followerRef,
+      buildFollowEdgePayload({
+        uid: rUid,
+        displayName: input.requester.displayName,
+        username: input.requester.username,
+        photoURL: input.requester.photoURL,
+      })
+    );
+    batch.set(
+      followingRef,
+      buildFollowEdgePayload({
+        uid: tUid,
+        displayName: input.targetName,
+        username: input.targetUsername,
+        photoURL: input.targetPhotoUrl,
+      })
+    );
+    batch.delete(requestRef);
+    await batch.commit();
+
+    await createUserNotification({
+      userId: rUid,
+      type: 'follow',
+      actorId: tUid,
+      actorName: input.targetName.trim() || undefined,
+      actorPhotoUrl: input.targetPhotoUrl?.trim() || undefined,
+      title: `${input.targetName.trim() || 'A creator'} accepted your follow request`,
+      message: 'You can now view their profile and published AUs.',
+      targetType: 'profile',
+      targetId: tUid,
+    }).catch(() => undefined);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function toggleFollowUser(input: {
   followerUid: string;
   followerName: string;
@@ -650,22 +823,20 @@ export async function toggleFollowUser(input: {
       await Promise.all([
         setDoc(
           followerRef,
-          stripUndefinedDeep({
+          buildFollowEdgePayload({
             uid: fUid,
-            displayName: input.followerName.slice(0, 100),
-            username: input.followerUsername?.slice(0, 64),
-            photoURL: input.followerPhotoUrl?.slice(0, 200000),
-            createdAt: serverTimestamp(),
+            displayName: input.followerName,
+            username: input.followerUsername,
+            photoURL: input.followerPhotoUrl,
           })
         ),
         setDoc(
           followingRef,
-          stripUndefinedDeep({
+          buildFollowEdgePayload({
             uid: tUid,
-            displayName: input.targetName.slice(0, 100),
-            username: input.targetUsername?.slice(0, 64),
-            photoURL: input.targetPhotoUrl?.slice(0, 200000),
-            createdAt: serverTimestamp(),
+            displayName: input.targetName,
+            username: input.targetUsername,
+            photoURL: input.targetPhotoUrl,
           })
         ),
       ]);

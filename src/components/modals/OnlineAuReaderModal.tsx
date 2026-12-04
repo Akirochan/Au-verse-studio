@@ -40,9 +40,11 @@ import {
   editPublishedAuComment,
   fetchAuEngagements,
   fetchCommentLikes,
+  getFollowState,
   listBookmarks,
-  listFollowing,
   pinPublishedAuComment,
+  removeFollowRequest,
+  requestFollow,
   toggleBookmark,
   toggleCommentLike,
   toggleFollowUser,
@@ -87,6 +89,7 @@ export function OnlineAuReaderModal({
   isAdmin,
   publicProfiles = {},
   onViewProfile,
+  onFollowChanged,
   onDeleted,
   onUpdated,
 }: {
@@ -97,6 +100,7 @@ export function OnlineAuReaderModal({
   isAdmin: boolean;
   publicProfiles?: Record<string, PublicProfileRecord>;
   onViewProfile?: (uid: string) => void;
+  onFollowChanged?: () => void;
   onDeleted: (publishId: string) => void;
   onUpdated?: () => void;
 }) {
@@ -114,6 +118,7 @@ export function OnlineAuReaderModal({
   const [repostedByMe, setRepostedByMe] = useState(false);
   const [bookmarkedByMe, setBookmarkedByMe] = useState(false);
   const [followingAuthor, setFollowingAuthor] = useState(false);
+  const [requestedAuthor, setRequestedAuthor] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const [comments, setComments] = useState<PublishedAuCommentRecord[]>([]);
@@ -131,12 +136,15 @@ export function OnlineAuReaderModal({
   const loadInteractions = useCallback(async () => {
     if (!au) return;
     try {
-      const [likeInfo, engInfo, commentList, myBookmarks, myFollowing] = await Promise.all([
+      const [likeInfo, engInfo, commentList, myBookmarks, followInfo] = await Promise.all([
         fetchPublishedAuLikes(au.id, authUser.uid),
         fetchAuEngagements(au.id, authUser.uid),
         listPublishedAuComments(au.id),
         listBookmarks(authUser.uid).catch(() => []),
-        listFollowing(authUser.uid).catch(() => []),
+        getFollowState(au.authorId, authUser.uid).catch(() => ({
+          isFollowing: false,
+          isRequested: false,
+        })),
       ]);
       setLikesCount(likeInfo.count);
       setLikedByMe(likeInfo.likedByMe);
@@ -145,7 +153,8 @@ export function OnlineAuReaderModal({
       setRepostsCount(engInfo.repostsCount);
       setRepostedByMe(engInfo.repostedByMe);
       setBookmarkedByMe(myBookmarks.some((b) => b.publishId === au.id));
-      setFollowingAuthor(myFollowing.some((f) => f.uid === au.authorId));
+      setFollowingAuthor(followInfo.isFollowing);
+      setRequestedAuthor(followInfo.isRequested);
       setComments(commentList);
 
       const likeEntries = await Promise.all(
@@ -295,22 +304,63 @@ export function OnlineAuReaderModal({
 
   const handleToggleFollow = async () => {
     if (au.authorId === authUser.uid) return;
-    const nowFollowing = await toggleFollowUser({
-      followerUid: authUser.uid,
-      followerName: myProfile?.displayName || authUser.displayName || 'Creator',
-      followerUsername: myProfile?.username,
-      followerPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
-      targetUid: au.authorId,
-      targetName: displayAuthorName,
-      targetUsername: displayAuthorUsername,
-      targetPhotoUrl: displayAuthorPhoto,
-      currentlyFollowing: followingAuthor,
-    });
-    setFollowingAuthor(nowFollowing);
-    pushToast({
-      type: 'info',
-      title: nowFollowing ? `Following ${displayAuthorName}` : `Unfollowed ${displayAuthorName}`,
-    });
+    const isAuthorPrivate = authorProfile?.privacy?.profileVisibility === 'private';
+    try {
+      if (followingAuthor) {
+        await toggleFollowUser({
+          followerUid: authUser.uid,
+          followerName: myProfile?.displayName || authUser.displayName || 'Creator',
+          followerUsername: myProfile?.username,
+          followerPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+          targetUid: au.authorId,
+          targetName: displayAuthorName,
+          targetUsername: displayAuthorUsername,
+          targetPhotoUrl: displayAuthorPhoto,
+          currentlyFollowing: true,
+        });
+        setFollowingAuthor(false);
+        setRequestedAuthor(false);
+        onFollowChanged?.();
+        pushToast({ type: 'info', title: `Unfollowed ${displayAuthorName}` });
+      } else if (isAuthorPrivate) {
+        if (requestedAuthor) {
+          await removeFollowRequest(au.authorId, authUser.uid);
+          setRequestedAuthor(false);
+          pushToast({ type: 'info', title: 'Follow request cancelled' });
+        } else {
+          await requestFollow({
+            requesterUid: authUser.uid,
+            requesterName: myProfile?.displayName || authUser.displayName || 'Creator',
+            requesterUsername: myProfile?.username,
+            requesterPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+            targetUid: au.authorId,
+          });
+          setRequestedAuthor(true);
+          pushToast({ type: 'info', title: `Follow request sent to ${displayAuthorName}` });
+        }
+      } else {
+        const nowFollowing = await toggleFollowUser({
+          followerUid: authUser.uid,
+          followerName: myProfile?.displayName || authUser.displayName || 'Creator',
+          followerUsername: myProfile?.username,
+          followerPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+          targetUid: au.authorId,
+          targetName: displayAuthorName,
+          targetUsername: displayAuthorUsername,
+          targetPhotoUrl: displayAuthorPhoto,
+          currentlyFollowing: false,
+        });
+        setFollowingAuthor(nowFollowing);
+        setRequestedAuthor(false);
+        onFollowChanged?.();
+        pushToast({
+          type: 'info',
+          title: nowFollowing ? `Following ${displayAuthorName}` : `Unfollowed ${displayAuthorName}`,
+        });
+      }
+    } catch {
+      pushToast({ type: 'error', title: 'Could not update follow status' });
+    }
   };
 
   const handleCopyShareLink = async () => {
@@ -638,7 +688,10 @@ export function OnlineAuReaderModal({
           <div className="text-sm sm:text-base font-bold font-display flex items-center gap-2 flex-wrap">
             <span className="truncate">{au.title}</span>
             {au.featured && (
-              <span className="text-[11px] font-semibold text-amber-400">★ Featured</span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400">
+                <Star className="w-3 h-3 fill-current shrink-0" strokeWidth={1.85} />
+                <span>Featured</span>
+              </span>
             )}
             <span className="text-[10px] font-semibold uppercase text-sky-300">
               · {au.status}
@@ -676,10 +729,12 @@ export function OnlineAuReaderModal({
                 className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
                   followingAuthor
                     ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
-                    : 'border-white/15 text-slate-300 hover:border-sky-400'
+                    : requestedAuthor
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      : 'border-white/15 text-slate-300 hover:border-sky-400'
                 }`}
               >
-                {followingAuthor ? 'Following' : '+ Follow'}
+                {followingAuthor ? 'Following' : requestedAuthor ? 'Requested' : '+ Follow'}
               </button>
             )}
             <span aria-hidden="true">·</span>

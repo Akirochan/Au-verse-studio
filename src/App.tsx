@@ -31,7 +31,9 @@ import {
 } from './lib/firestoreSync';
 import {
   DEFAULT_WEBSITE_SETTINGS,
+  getPublicProfile,
   getWebsiteSettings,
+  listFollowing,
   listMyNotifications,
   listPublicProfiles,
 } from './lib/moderationSync';
@@ -50,6 +52,7 @@ import { AdminConsoleView } from './components/admin/AdminConsoleView';
 import { LoginPage, mapAuthError } from './components/LoginPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastStack } from './components/ToastStack';
+import { BottomNav } from './components/BottomNav';
 import { BrandLogo } from './components/BrandLogo';
 import { SupportModal } from './components/modals/SupportModal';
 import { PublishAuModal } from './components/modals/PublishAuModal';
@@ -99,6 +102,9 @@ export default function App() {
   const [websiteSettings, setWebsiteSettings] =
     useState<WebsiteSettingsRecord>(DEFAULT_WEBSITE_SETTINGS);
   const [myNotifications, setMyNotifications] = useState<UserNotificationRecord[]>([]);
+  const [myFollowingIds, setMyFollowingIds] = useState<Set<string>>(() => new Set());
+  const [followingLoaded, setFollowingLoaded] = useState(false);
+  const [profilesLoaded, setProfilesLoaded] = useState(false);
   const [readingAu, setReadingAu] = useState<PublishedAuRecord | null>(null);
   const [checkingVerify, setCheckingVerify] = useState(false);
   const [deepLinkChecked, setDeepLinkChecked] = useState(false);
@@ -138,6 +144,18 @@ export default function App() {
     }
   }, []);
 
+  const refreshMyFollowing = useCallback(async () => {
+    if (!authUser) return;
+    try {
+      const list = await listFollowing(authUser.uid);
+      setMyFollowingIds(new Set(list.map((f) => f.uid)));
+    } catch {
+      // Ignore transient refresh error
+    } finally {
+      setFollowingLoaded(true);
+    }
+  }, [authUser]);
+
   const handleProfileSaved = useCallback(
     async (updatedProfile?: PublicProfileRecord | null) => {
       if (updatedProfile?.uid) {
@@ -157,12 +175,13 @@ export default function App() {
       }
       await Promise.all([
         refreshPublicProfiles(),
+        refreshMyFollowing(),
         listPublishedAus({ uid: authUser?.uid, isStaff })
           .then((latest) => setPublishedAus(latest))
           .catch(() => undefined),
       ]);
     },
-    [authUser?.uid, isStaff, refreshPublicProfiles]
+    [authUser?.uid, isStaff, refreshMyFollowing, refreshPublicProfiles]
   );
 
   const reloadAnnouncements = useCallback(async () => {
@@ -256,6 +275,7 @@ export default function App() {
           profilesList,
           settings,
           notifs,
+          followingList,
           userDocSnap,
         ] = await Promise.all([
           fetchCurrentUserRole(user.uid, userEmail).catch(
@@ -269,6 +289,7 @@ export default function App() {
           listPublicProfiles().catch(() => [] as PublicProfileRecord[]),
           getWebsiteSettings().catch(() => DEFAULT_WEBSITE_SETTINGS),
           listMyNotifications(user.uid).catch(() => [] as UserNotificationRecord[]),
+          listFollowing(user.uid).catch(() => []),
           getDoc(doc(db, 'users', user.uid)).catch(() => null),
         ]);
 
@@ -289,6 +310,9 @@ export default function App() {
           profileMap[p.uid] = p;
         }
         setPublicProfiles(profileMap);
+        setProfilesLoaded(true);
+        setMyFollowingIds(new Set(followingList.map((f) => f.uid)));
+        setFollowingLoaded(true);
         const myPref = profileMap[user.uid]?.themePreference;
         if (myPref === 'dark' || myPref === 'light') {
           useStudioStore.getState().setUiTheme(myPref);
@@ -327,6 +351,9 @@ export default function App() {
         setPublishedAus([]);
         setPublicProfiles({});
         setMyNotifications([]);
+        setMyFollowingIds(new Set());
+        setFollowingLoaded(false);
+        setProfilesLoaded(false);
         setReadingAu(null);
         setDeepLinkChecked(false);
         return;
@@ -343,26 +370,103 @@ export default function App() {
     return () => unsub();
   }, [hydrateFromStorage, hydrateVerifiedUser, setUserUid, setSaveStatus]);
 
+  const canViewAuthorWorks = useCallback(
+    (authorId: string, authorProfileOverride?: PublicProfileRecord | null): boolean => {
+      if (!authUser) return false;
+      if (authorId === authUser.uid || isStaff) return true;
+      const authorProfile = authorProfileOverride ?? publicProfiles[authorId];
+      if (authorProfile?.privacy?.profileVisibility !== 'private') return true;
+      return myFollowingIds.has(authorId);
+    },
+    [authUser, isStaff, myFollowingIds, publicProfiles]
+  );
+
+  const visiblePublishedAus = useMemo(() => {
+    if (!authUser) return [];
+    if (!followingLoaded || !profilesLoaded) {
+      return isStaff
+        ? publishedAus
+        : publishedAus.filter((au) => au.authorId === authUser.uid);
+    }
+    return publishedAus.filter((au) => canViewAuthorWorks(au.authorId));
+  }, [authUser, canViewAuthorWorks, followingLoaded, isStaff, profilesLoaded, publishedAus]);
+
   // Handle ?au=<publishId> shareable URL deep links
   useEffect(() => {
-    if (!authUser || !authUser.emailVerified || deepLinkChecked) return;
+    if (
+      !authUser ||
+      !authUser.emailVerified ||
+      !followingLoaded ||
+      !profilesLoaded ||
+      deepLinkChecked
+    ) {
+      return;
+    }
     setDeepLinkChecked(true);
     const params = new URLSearchParams(window.location.search);
     const auParam = params.get('au');
     if (!auParam) return;
     getPublishedAuById(auParam)
-      .then((found) => {
-        if (found) {
-          setReadingAu(found);
-        } else {
+      .then(async (found) => {
+        if (!found) {
           pushToast({
             type: 'warning',
             title: 'Shared AU not found or private',
           });
+          return;
         }
+        const authorProfile =
+          publicProfiles[found.authorId] ??
+          (await getPublicProfile(found.authorId).catch(() => null));
+        if (authorProfile) {
+          setPublicProfiles((prev) =>
+            prev[found.authorId] ? prev : { ...prev, [found.authorId]: authorProfile }
+          );
+        }
+        const isPubliclyOpen =
+          found.authorId === authUser.uid ||
+          isStaff ||
+          (!found.isDraft &&
+            !found.archived &&
+            !found.shadowHidden &&
+            found.moderationStatus !== 'removed' &&
+            found.moderationStatus !== 'hidden' &&
+            (!found.visibility || found.visibility === 'public'));
+        if (!isPubliclyOpen || !canViewAuthorWorks(found.authorId, authorProfile)) {
+          pushToast({
+            type: 'warning',
+            title: 'This AU is private',
+            message: 'Follow the creator and wait for approval to read their AUs.',
+          });
+          return;
+        }
+        setReadingAu(found);
       })
       .catch(() => undefined);
-  }, [authUser, deepLinkChecked, pushToast]);
+  }, [
+    authUser,
+    canViewAuthorWorks,
+    deepLinkChecked,
+    followingLoaded,
+    isStaff,
+    profilesLoaded,
+    publicProfiles,
+    pushToast,
+  ]);
+
+  // Close an open AU if access is revoked (e.g., unfollowing a private author),
+  // but never reject while the following list or profiles are still loading.
+  useEffect(() => {
+    if (!readingAu || !authUser || !followingLoaded || !profilesLoaded) return;
+    if (!canViewAuthorWorks(readingAu.authorId)) {
+      setReadingAu(null);
+      pushToast({
+        type: 'warning',
+        title: 'This account is private',
+        message: 'Only approved followers can view this AU.',
+      });
+    }
+  }, [authUser, canViewAuthorWorks, followingLoaded, profilesLoaded, pushToast, readingAu]);
 
   // Periodic check for Force-Logout & fresh notifications
   useEffect(() => {
@@ -556,13 +660,36 @@ export default function App() {
   };
 
   const handleOpenAuById = async (publishId: string) => {
-    const existing = publishedAus.find((a) => a.id === publishId);
+    const existing = visiblePublishedAus.find((a) => a.id === publishId);
     if (existing) {
       setReadingAu(existing);
       return;
     }
     const fetched = await getPublishedAuById(publishId).catch(() => null);
-    if (fetched) setReadingAu(fetched);
+    if (!fetched) {
+      pushToast({
+        type: 'warning',
+        title: 'AU not found or unavailable',
+      });
+      return;
+    }
+    const authorProfile =
+      publicProfiles[fetched.authorId] ??
+      (await getPublicProfile(fetched.authorId).catch(() => null));
+    if (authorProfile) {
+      setPublicProfiles((prev) =>
+        prev[fetched.authorId] ? prev : { ...prev, [fetched.authorId]: authorProfile }
+      );
+    }
+    if (followingLoaded && profilesLoaded && !canViewAuthorWorks(fetched.authorId, authorProfile)) {
+      pushToast({
+        type: 'warning',
+        title: 'This AU is private',
+        message: 'Only approved followers can view this creator’s AUs.',
+      });
+      return;
+    }
+    setReadingAu(fetched);
   };
 
   const isRestrictedStanding =
@@ -728,7 +855,7 @@ export default function App() {
           websiteSettings={websiteSettings}
           unreadNotificationsCount={unreadNotificationsCount}
           latestAnnouncement={announcements[0] || null}
-          publishedAus={publishedAus}
+          publishedAus={visiblePublishedAus}
           onRefreshPublished={reloadPublishedAus}
           onReadPublishedAu={(au) => setReadingAu(au)}
           onPublishProject={handlePublishProjectFromDashboard}
@@ -787,6 +914,7 @@ export default function App() {
                 isAdmin={isStaff}
                 publicProfiles={publicProfiles}
                 onViewProfile={(uid) => handleOpenProfile(uid)}
+                onFollowChanged={refreshMyFollowing}
                 onDeleted={(id) =>
                   setPublishedAus((prev) => prev.filter((item) => item.id !== id))
                 }
@@ -797,9 +925,10 @@ export default function App() {
                 userRole={effectiveRole}
                 myProfile={myProfile}
                 publicProfiles={publicProfiles}
-                publishedAus={publishedAus}
+                publishedAus={visiblePublishedAus}
                 twoFactorEnabledInitial={twoFactorEnabled}
                 onProfileSaved={handleProfileSaved}
+                onFollowChanged={refreshMyFollowing}
                 onReadPublishedAu={(au) => setReadingAu(au)}
                 onOpenPrivacy={() => setPrivacyModalOpen(true)}
                 onOpenAppeals={() => setAppealsModalOpen(true)}
@@ -822,6 +951,14 @@ export default function App() {
           )}
         </>
       )}
+
+      {authUser &&
+        authUser.emailVerified &&
+        !isRestrictedStanding &&
+        !isMaintenanceBlocked &&
+        !(viewMode === 'admin' && isStaff) && (
+          <BottomNav unreadNotificationsCount={unreadNotificationsCount} />
+        )}
 
       <ToastStack />
     </ErrorBoundary>

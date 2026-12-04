@@ -146,6 +146,72 @@ service cloud.firestore {
         && !('forceLogoutAt' in data);
     }
 
+    // Lean profile checks: keep these small to stay within rule evaluation limits.
+    function changedKeys() {
+      return incoming().diff(existing()).affectedKeys();
+    }
+
+    function selfKeys() {
+      return ['displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
+        'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd', 'socialLinks',
+        'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
+        'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy', 'pinnedAuId',
+        'online', 'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel',
+        'loginHistory', 'updatedAt'];
+    }
+
+    function staffKeys() {
+      return ['staffStatus', 'customAdminBanner', 'verifiedAdminBadge', 'roleBadge',
+        'moderatorBadge', 'staffAccentColor', 'staffDepartment', 'staffDescription',
+        'staffRoleTitle', 'staffSignature'];
+    }
+
+    function allowedStartRole(role) {
+      return role in ['creator', 'user', 'reader']
+        || (role == 'owner' && isOwnerAccount())
+        || (hasAdminInvite() && role != 'owner'
+          && role == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role);
+    }
+
+    function targetIsOwner(userId) {
+      return get(/databases/$(database)/documents/users/$(userId)).data.get('email', '').lower() in [
+        'adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'];
+    }
+
+    function adminMayEdit(userId) {
+      return isAdmin()
+        && (isOwnerAccount() || !targetIsOwner(userId))
+        && (isOwnerAccount() || incoming().get('role', '') == existing().get('role', '') || incoming().role != 'owner')
+        && (isOwnerAccount() || !changedKeys().hasAny(['ownerBadge']))
+        && changedKeys().hasOnly(selfKeys().concat(staffKeys()).concat(
+          ['role', 'verifiedCreator', 'status', 'forceLogoutAt', 'customPermissions', 'ownerBadge']))
+        && incoming().uid == existing().uid;
+    }
+
+    // Moderators may edit basic details of non-staff accounts only.
+    function modMayEdit(userId) {
+      return isStaff()
+        && !targetIsOwner(userId)
+        && get(/databases/$(database)/documents/users/$(userId)).data.get('role', 'creator')
+          in ['creator', 'verified_creator', 'user', 'reader']
+        && incoming().get('role', 'creator') in ['creator', 'verified_creator', 'user', 'reader']
+        && changedKeys().hasOnly(['displayName', 'username', 'bio', 'photoURL', 'role',
+          'verifiedCreator', 'status', 'forceLogoutAt', 'updatedAt'])
+        && incoming().uid == existing().uid;
+    }
+
+    function isPrivateProfile(uid) {
+      return exists(/databases/$(database)/documents/public_profiles/$(uid))
+        && get(/databases/$(database)/documents/public_profiles/$(uid)).data
+          .get('privacy', {}).get('profileVisibility', 'public') == 'private';
+    }
+
+    // Followers, following and reading lists of a private account.
+    function canSeeSocial(uid) {
+      return isOwner(uid) || isStaff() || !isPrivateProfile(uid)
+        || exists(/databases/$(database)/documents/public_profiles/$(uid)/followers/$(request.auth.uid));
+    }
+
     // Entity Validation Helpers (No existing() or diff() inside)
     function isValidUserProfile(data, userId, changed) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -780,6 +846,23 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
       allow list: if isStaff();
       allow create: if isOwner(userId)
+        && incoming().uid == userId
+        && incoming().email == request.auth.token.email
+        && allowedStartRole(incoming().get('role', 'creator'))
+        && incoming().get('verifiedCreator', false) == false
+        && incoming().get('status', 'active') == 'active'
+        && !incoming().keys().hasAny(staffKeys().concat(['ownerBadge', 'owner', 'customPermissions', 'permissions']));
+      allow update: if isOwner(userId)
+        && incoming().uid == existing().uid
+        && (!changedKeys().hasAny(['email']) || incoming().email == request.auth.token.email)
+        && (
+          changedKeys().hasOnly(selfKeys().concat(['email']))
+          || (isAdmin() && changedKeys().hasOnly(selfKeys().concat(staffKeys()).concat(['email'])))
+          || (isOwnerAccount() && incoming().role == 'owner'
+            && changedKeys().hasOnly(selfKeys().concat(staffKeys()).concat(['email']).concat(['role', 'verifiedCreator', 'ownerBadge'])))
+        );
+      allow update: if adminMayEdit(userId) || modMayEdit(userId);
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId, incoming().keys().toSet())
         && incoming().uid == request.auth.uid
@@ -898,6 +981,21 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isSignedIn();
       allow list: if isSignedIn();
       allow create: if isOwner(userId)
+        && incoming().uid == userId
+        && allowedStartRole(incoming().get('role', 'creator'))
+        && incoming().get('verifiedCreator', false) == false
+        && incoming().get('status', 'active') == 'active'
+        && !incoming().keys().hasAny(staffKeys().concat(['ownerBadge', 'owner', 'customPermissions', 'permissions']));
+      allow update: if isOwner(userId)
+        && incoming().uid == existing().uid
+        && (
+          changedKeys().hasOnly(selfKeys().concat([]))
+          || (isAdmin() && changedKeys().hasOnly(selfKeys().concat(staffKeys()).concat([])))
+          || (isOwnerAccount() && incoming().role == 'owner'
+            && changedKeys().hasOnly(selfKeys().concat(staffKeys()).concat([]).concat(['role', 'verifiedCreator', 'ownerBadge'])))
+        );
+      allow update: if adminMayEdit(userId) || modMayEdit(userId);
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidPublicProfile(incoming(), userId, incoming().keys().toSet())
         && incoming().uid == request.auth.uid
@@ -952,6 +1050,7 @@ service cloud.firestore {
               'staffRoleTitle', 'staffSignature', 'updatedAt'
             ]))
           || (isStaff()
+            && existing().role in ['creator', 'verified_creator', 'user', 'reader']
             && incoming().role in ['creator', 'verified_creator']
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'role', 'verifiedCreator', 'updatedAt'
@@ -959,10 +1058,24 @@ service cloud.firestore {
         );
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 
+      match /followRequests/{requesterId} {
+        allow get: if isValidId(userId) && isValidId(requesterId) && (isOwner(userId) || isOwner(requesterId));
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(requesterId) && isOwner(requesterId)
+          && userId != requesterId
+          && isValidFollowEdge(incoming(), requesterId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(requesterId) && (isOwner(userId) || isOwner(requesterId));
+      }
+
       match /followers/{followerId} {
-        allow get: if isValidId(userId) && isValidId(followerId) && isSignedIn();
-        allow list: if isValidId(userId) && isSignedIn();
-        allow create: if isValidId(userId) && isValidId(followerId) && isOwner(followerId)
+        allow get: if isValidId(userId) && isValidId(followerId) && isSignedIn()
+          && (isOwner(followerId) || canSeeSocial(userId));
+        allow list: if isValidId(userId) && isSignedIn() && canSeeSocial(userId);
+        allow create: if isValidId(userId) && isValidId(followerId)
+          && ((isOwner(followerId) && !isPrivateProfile(userId))
+            || (isOwner(userId) && exists(/databases/$(database)/documents/public_profiles/$(userId)/followRequests/$(followerId))))
           && isValidFollowEdge(incoming(), followerId)
           && incoming().createdAt == request.time;
         allow update: if false;
@@ -970,9 +1083,11 @@ service cloud.firestore {
       }
 
       match /following/{targetId} {
-        allow get: if isValidId(userId) && isValidId(targetId) && isSignedIn();
-        allow list: if isValidId(userId) && isSignedIn();
-        allow create: if isValidId(userId) && isValidId(targetId) && isOwner(userId)
+        allow get: if isValidId(userId) && isValidId(targetId) && isSignedIn() && canSeeSocial(userId);
+        allow list: if isValidId(userId) && isSignedIn() && canSeeSocial(userId);
+        allow create: if isValidId(userId) && isValidId(targetId)
+          && ((isOwner(userId) && !isPrivateProfile(targetId))
+            || (isOwner(targetId) && exists(/databases/$(database)/documents/public_profiles/$(targetId)/followRequests/$(userId))))
           && isValidFollowEdge(incoming(), targetId)
           && incoming().createdAt == request.time;
         allow update: if false;
@@ -980,8 +1095,8 @@ service cloud.firestore {
       }
 
       match /bookmarks/{publishId} {
-        allow get: if isValidId(userId) && isValidId(publishId) && isSignedIn();
-        allow list: if isValidId(userId) && isSignedIn();
+        allow get: if isValidId(userId) && isValidId(publishId) && isSignedIn() && canSeeSocial(userId);
+        allow list: if isValidId(userId) && isSignedIn() && canSeeSocial(userId);
         allow create: if isValidId(userId) && isValidId(publishId) && isOwner(userId)
           && isValidBookmark(incoming(), publishId)
           && incoming().createdAt == request.time;
