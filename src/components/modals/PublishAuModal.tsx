@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   CopyPlus,
@@ -11,8 +11,10 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
+  cleanId,
   estimatePanelsWordCount,
   listPublishedAus,
+  PublishedAuRecord,
   publishProjectOnline,
   UserRole,
 } from '../../lib/firestoreSync';
@@ -39,17 +41,27 @@ const FALLBACK_GENRES = [
   'General AU',
 ];
 
+function isoToLocalDatetimeInput(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function PublishAuModal({
   authUser,
   userRole,
   myProfile,
   categories,
+  publishedAus = [],
   onPublished,
 }: {
   authUser: { uid: string; displayName: string | null; email: string | null; photoURL: string | null };
   userRole: UserRole;
   myProfile?: PublicProfileRecord | null;
   categories?: string[];
+  publishedAus?: PublishedAuRecord[];
   onPublished: () => void;
 }) {
   const {
@@ -61,7 +73,10 @@ export function PublishAuModal({
   } = useStudioStore();
 
   const project = projects.find((p) => p.id === activeProjectId) || projects[0];
-  const genreOptions = categories && categories.length > 0 ? categories : FALLBACK_GENRES;
+  const genreOptions = useMemo(
+    () => (categories && categories.length > 0 ? categories : FALLBACK_GENRES),
+    [categories]
+  );
 
   const [title, setTitle] = useState('');
   const [subtitle, setSubtitle] = useState('');
@@ -81,8 +96,65 @@ export function PublishAuModal({
   const [showPreview, setShowPreview] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
+  const initializedKeyRef = useRef<string | null>(null);
+
+  const livePublishId = project
+    ? cleanId(`au_${authUser.uid.slice(0, 8)}_${project.id}`)
+    : '';
+  const draftPublishId = project
+    ? cleanId(`draft_${authUser.uid.slice(0, 8)}_${project.id}`)
+    : '';
+
+  const existingLiveAu = useMemo(() => {
+    if (!project) return undefined;
+    return (
+      publishedAus.find((a) => a.id === livePublishId) ||
+      publishedAus.find(
+        (a) => a.authorId === authUser.uid && a.projectId === project.id && !a.isDraft
+      )
+    );
+  }, [authUser.uid, livePublishId, project, publishedAus]);
+
+  const existingDraftAu = useMemo(() => {
+    if (!project) return undefined;
+    return (
+      publishedAus.find((a) => a.id === draftPublishId) ||
+      publishedAus.find(
+        (a) => a.authorId === authUser.uid && a.projectId === project.id && a.isDraft
+      )
+    );
+  }, [authUser.uid, draftPublishId, project, publishedAus]);
+
+  // Initialize form ONLY when the modal opens or switches to a different project
   useEffect(() => {
-    if (isPublishModalOpen && project) {
+    if (!isPublishModalOpen) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    if (!project) return;
+    const initKey = `${authUser.uid}:${project.id}`;
+    if (initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
+
+    const existing = existingLiveAu || existingDraftAu;
+    if (existing) {
+      setTitle(existing.title || project.name || 'Untitled AU');
+      setSubtitle(existing.subtitle || '');
+      setSynopsis(existing.synopsis ?? project.description ?? '');
+      setCategory(existing.category || project.category || genreOptions[0] || 'General AU');
+      setTagsText((existing.tags || []).join(', '));
+      setWarningsText((existing.triggerWarnings || []).join(', '));
+      setCoverImageUrl(existing.coverImageUrl || '');
+      setBannerImageUrl(existing.bannerImageUrl || '');
+      setStatus(existing.status || 'ongoing');
+      setVisibility(existing.isDraft ? 'public' : existing.visibility || 'public');
+      setReadingDirection(existing.readingDirection || 'ltr');
+      setLanguage(existing.language || 'English');
+      setChapterCount(Math.max(1, existing.chapterCount || Math.ceil(project.panels.length / 4)));
+      setScheduledPublishAt(isoToLocalDatetimeInput(existing.scheduledPublishAt));
+      setIsDraft(Boolean(existing.isDraft && !existingLiveAu));
+      setShowPreview(false);
+    } else {
       setTitle(project.name || 'Untitled AU');
       setSubtitle('');
       setSynopsis(project.description || '');
@@ -100,7 +172,7 @@ export function PublishAuModal({
       setIsDraft(false);
       setShowPreview(false);
     }
-  }, [isPublishModalOpen, project, genreOptions]);
+  }, [authUser.uid, existingDraftAu, existingLiveAu, genreOptions, isPublishModalOpen, project]);
 
   const visiblePanels = useMemo(
     () => (project ? project.panels.filter((p) => !p.hidden).sort((a, b) => a.order - b.order) : []),
@@ -154,7 +226,18 @@ export function PublishAuModal({
         .filter(Boolean)
         .slice(0, 15);
 
-      const finalDraft = opts.draft ?? isDraft;
+      const saveAsDraft = Boolean(opts.draft);
+      const scheduledIso =
+        scheduledPublishAt.trim() && !saveAsDraft
+          ? new Date(scheduledPublishAt.trim()).toISOString()
+          : undefined;
+
+      const publishIdOverride = opts.duplicateAsNew
+        ? `au_${authUser.uid.slice(0, 8)}_${project.id}_${Date.now().toString(36)}`
+        : saveAsDraft
+          ? draftPublishId
+          : livePublishId;
+
       const pubId = await publishProjectOnline({
         project,
         authorId: authUser.uid,
@@ -175,27 +258,31 @@ export function PublishAuModal({
         coverImageUrl: coverImageUrl.trim() || undefined,
         bannerImageUrl: bannerImageUrl.trim() || undefined,
         status,
-        visibility: finalDraft ? 'private' : visibility,
+        visibility: saveAsDraft ? 'private' : visibility,
         readingDirection,
         language,
         chapterCount,
-        isDraft: finalDraft,
-        scheduledPublishAt: scheduledPublishAt || undefined,
-        publishIdOverride: opts.duplicateAsNew
-          ? `au_${authUser.uid.slice(0, 8)}_${project.id}_${Date.now().toString(36)}`
-          : undefined,
+        isDraft: saveAsDraft,
+        scheduledPublishAt: scheduledIso,
+        publishIdOverride,
       });
 
       pushToast({
         type: 'success',
-        title: finalDraft
-          ? 'Saved AU as private draft'
-          : scheduledPublishAt
+        title: saveAsDraft
+          ? existingLiveAu
+            ? 'Saved separate private draft'
+            : 'Saved AU as private draft'
+          : scheduledIso
             ? 'AU scheduled for publishing'
             : opts.duplicateAsNew
               ? 'Published duplicate AU copy'
-              : 'Published AU online',
-        message: `Share link ID: ?au=${pubId}`,
+              : existingLiveAu
+                ? 'Updated live AU'
+                : 'Published AU online',
+        message: saveAsDraft && existingLiveAu
+          ? 'Your live public AU remains unchanged.'
+          : `Share link ID: ?au=${pubId}`,
       });
       listPublishedAus({ uid: authUser.uid })
         .then((all) =>
@@ -289,7 +376,19 @@ export function PublishAuModal({
             {/* Author Strip */}
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 text-xs">
               <div className="min-w-0">
-                <div className="text-slate-500 dark:text-slate-400">Publishing as</div>
+                <div className="text-slate-500 dark:text-slate-400">
+                  Publishing as
+                  {existingLiveAu && (
+                    <span className="ml-2 text-emerald-500 font-semibold">
+                      · Live AU ({existingLiveAu.visibility})
+                    </span>
+                  )}
+                  {existingDraftAu && (
+                    <span className="ml-2 text-amber-400 font-semibold">
+                      · Draft saved separately
+                    </span>
+                  )}
+                </div>
                 <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2 mt-0.5">
                   <span className="truncate">
                     {myProfile?.displayName || authUser.displayName || authUser.email}
@@ -438,9 +537,20 @@ export function PublishAuModal({
             {/* Cover & Banner Uploads */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Cover Image (URL or Upload)
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Cover Image (URL or Upload)
+                  </label>
+                  {coverImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setCoverImageUrl('')}
+                      className="text-[11px] font-semibold text-rose-400 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
                 <div className="flex gap-1.5">
                   <input
                     value={coverImageUrl}
@@ -460,9 +570,20 @@ export function PublishAuModal({
                 </div>
               </div>
               <div className="space-y-1">
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Banner Image (URL or Upload)
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Banner Image (URL or Upload)
+                  </label>
+                  {bannerImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setBannerImageUrl('')}
+                      className="text-[11px] font-semibold text-rose-400 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
                 <div className="flex gap-1.5">
                   <input
                     value={bannerImageUrl}
@@ -508,10 +629,21 @@ export function PublishAuModal({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
-                  <CalendarClock className="w-3.5 h-3.5 text-sky-400" />
-                  Schedule Publish (Optional)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <CalendarClock className="w-3.5 h-3.5 text-sky-400" />
+                    Schedule Publish
+                  </label>
+                  {scheduledPublishAt && (
+                    <button
+                      type="button"
+                      onClick={() => setScheduledPublishAt('')}
+                      className="text-[11px] font-semibold text-rose-400 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
                 <input
                   type="datetime-local"
                   value={scheduledPublishAt}

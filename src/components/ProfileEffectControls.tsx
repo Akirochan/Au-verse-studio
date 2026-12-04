@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Accessibility, Eye, Maximize2, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { Accessibility, Eye, EyeOff, Maximize2, SlidersHorizontal, Sparkles } from 'lucide-react';
 import {
   DEFAULT_PROFILE_EFFECT,
   PROFILE_EFFECT_OPTIONS,
@@ -7,6 +7,7 @@ import {
   ProfileEffectSettings,
   ProfileEffectSize,
 } from '../types/moderation';
+import { useStudioStore } from '../store/useStudioStore';
 import { ProfileEffectsOverlay } from './ProfileEffectsOverlay';
 
 const SIZE_OPTIONS: { id: ProfileEffectSize; label: string }[] = [
@@ -34,6 +35,9 @@ export function ProfileEffectControls({
 
   const [burstPreviewTick, setBurstPreviewTick] = useState(0);
   const [osReducedMotion, setOsReducedMotion] = useState(false);
+  const hideAllProfileEffects = useStudioStore((s) => s.hideAllProfileEffects);
+  const setHideAllProfileEffects = useStudioStore((s) => s.setHideAllProfileEffects);
+  const uiTheme = useStudioStore((s) => s.uiTheme);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -56,7 +60,7 @@ export function ProfileEffectControls({
             <span>Enable Animated Profile Effects</span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Layered 3D-depth particles optimized for mobile &amp; desktop. Automatically pauses when inactive.
+            Publicly visible on your profile page. Optimized per device &amp; automatically pauses when inactive.
           </p>
         </div>
         <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -71,11 +75,36 @@ export function ProfileEffectControls({
         </label>
       </div>
 
+      {/* Global Viewer Preference: Hide All Profile Effects */}
+      <div className="p-3 rounded-2xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.02] flex items-center justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
+          <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <EyeOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Hide All Profile Effects (Viewer Preference)</span>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Hides all profile and site-wide particle effects on your screen while keeping your public profile settings intact.
+          </p>
+        </div>
+        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+          <input
+            type="checkbox"
+            checked={hideAllProfileEffects}
+            onChange={(e) => setHideAllProfileEffects(e.target.checked)}
+            className="sr-only peer"
+            aria-label="Hide all profile effects"
+          />
+          <div className="w-10 h-5.5 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-amber-500 transition-colors after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-[18px]" />
+        </label>
+      </div>
+
       {/* Live Preview Stage */}
       <div
-        className={`relative rounded-2xl border border-slate-200 dark:border-white/15 overflow-hidden bg-gradient-to-br from-slate-900 via-[#0C1427] to-[#111D38] text-white ${
-          compactPreview ? 'h-32' : 'h-44'
-        }`}
+        className={`relative rounded-2xl border border-slate-200 dark:border-white/15 overflow-hidden ${
+          uiTheme === 'light'
+            ? 'bg-gradient-to-br from-sky-50 via-white to-indigo-50 text-slate-900'
+            : 'bg-gradient-to-br from-slate-900 via-[#0C1427] to-[#111D38] text-white'
+        } ${compactPreview ? 'h-32' : 'h-44'}`}
       >
         <ProfileEffectsOverlay
           settings={safeVal}
@@ -83,17 +112,25 @@ export function ProfileEffectControls({
           variant="scoped"
           burstTrigger={burstPreviewTick}
         />
-        <div className="relative z-10 h-full px-4 py-3 flex items-end justify-between gap-3 bg-gradient-to-t from-black/55 via-transparent to-transparent">
+        <div
+          className={`relative z-10 h-full px-4 py-3 flex items-end justify-between gap-3 ${
+            uiTheme === 'light'
+              ? 'bg-gradient-to-t from-slate-900/55 via-transparent to-transparent text-white'
+              : 'bg-gradient-to-t from-black/55 via-transparent to-transparent text-white'
+          }`}
+        >
           <div>
             <div className="text-[10px] uppercase tracking-wider text-sky-300 font-semibold flex items-center gap-1">
-              <Eye className="w-3 h-3" /> Live Effect Preview
+              <Eye className="w-3 h-3" /> Live Effect Preview ({uiTheme === 'light' ? 'Light Mode' : 'Dark Mode'})
             </div>
             <div className="text-sm font-bold font-display mt-0.5">
-              {safeVal.enabled
-                ? `${activeMeta?.emoji || '✨'} ${activeMeta?.label || 'Active'}`
-                : 'Profile Effects Disabled'}
+              {hideAllProfileEffects
+                ? 'Hidden (Hide All Effects Active)'
+                : safeVal.enabled
+                  ? `${activeMeta?.emoji || '✨'} ${activeMeta?.label || 'Active'}`
+                  : 'Profile Effects Disabled'}
             </div>
-            <div className="text-[11px] text-slate-300 font-mono-nums">
+            <div className="text-[11px] text-slate-200 font-mono-nums">
               {safeVal.size.toUpperCase()} size · {safeVal.intensity.toUpperCase()} ·{' '}
               {safeVal.speed.toFixed(1)}x speed · {Math.round(safeVal.opacity * 100)}% opacity ·{' '}
               {safeVal.scope === 'site_wide' ? 'Across Website' : 'Profile Only'}

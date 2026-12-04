@@ -1,12 +1,14 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -44,6 +46,19 @@ export { isFullAdminRole, isStaffRole };
 
 export function cleanId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'item';
+}
+
+const utf8Encoder = new TextEncoder();
+
+export function clampUtf8(value: string, maxBytes: number): string {
+  if (!value || maxBytes <= 0) return '';
+  if (utf8Encoder.encode(value).length <= maxBytes) return value;
+  let out = '';
+  for (const ch of value) {
+    if (utf8Encoder.encode(out + ch).length > maxBytes) break;
+    out += ch;
+  }
+  return out;
 }
 
 export function stripUndefinedDeep<T>(value: T): T {
@@ -198,6 +213,9 @@ export interface PublishedAuRecord {
   commentsCount: number;
   viewsCount: number;
   sharesCount: number;
+  ratingSum?: number;
+  ratingCount?: number;
+  completedReadsCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -812,11 +830,56 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
   }
 }
 
-export async function deleteProjectFromCloud(projectId: string): Promise<void> {
+export async function deleteProjectFromCloud(
+  uid: string,
+  projectId: string
+): Promise<void> {
   const clean = cleanId(projectId);
   const path = `projects/${clean}`;
+  const projectRef = doc(db, 'projects', clean);
+
   try {
-    await deleteDoc(doc(db, 'projects', clean));
+    const snap = await getDoc(projectRef);
+    if (!snap.exists()) {
+      return;
+    }
+    if (snap.data()?.ownerId !== uid) {
+      return;
+    }
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (code.includes('permission-denied') || msg.includes('missing or insufficient permissions')) {
+      return;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  // Delete subcollections BEFORE deleting the parent project doc, because
+  // Firestore rules check isProjectOwner(projectId) against the parent doc.
+  for (const sub of ['panels', 'characters', 'versions'] as const) {
+    const subPath = `${path}/${sub}`;
+    try {
+      const subSnap = await getDocs(
+        query(
+          collection(db, subPath),
+          where('ownerId', '==', uid),
+          where('projectId', '==', clean)
+        )
+      );
+      for (const d of subSnap.docs) {
+        await deleteDoc(doc(db, subPath, d.id));
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, subPath);
+    }
+  }
+
+  try {
+    await deleteDoc(projectRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1493,8 +1556,23 @@ function mapPublishedAu(id: string, data: Record<string, unknown>): PublishedAuR
     featured: Boolean(data.featured),
     isDraft: Boolean(data.isDraft),
     archived: Boolean(data.archived),
-    scheduledPublishAt:
-      typeof data.scheduledPublishAt === 'string' ? data.scheduledPublishAt : undefined,
+    scheduledPublishAt: (() => {
+      const raw = data.scheduledPublishAt;
+      if (!raw) return undefined;
+      if (
+        typeof raw === 'object' &&
+        raw !== null &&
+        'toDate' in raw &&
+        typeof (raw as { toDate: () => Date }).toDate === 'function'
+      ) {
+        return (raw as { toDate: () => Date }).toDate().toISOString();
+      }
+      if (typeof raw === 'string' && raw.trim()) {
+        const parsed = new Date(raw.trim());
+        return Number.isNaN(parsed.getTime()) ? raw.trim() : parsed.toISOString();
+      }
+      return undefined;
+    })(),
     moderationStatus:
       data.moderationStatus === 'hidden' ||
       data.moderationStatus === 'removed' ||
@@ -1512,9 +1590,34 @@ function mapPublishedAu(id: string, data: Record<string, unknown>): PublishedAuR
     commentsCount: Number(data.commentsCount || 0),
     viewsCount: Number(data.viewsCount || 0),
     sharesCount: Number(data.sharesCount || 0),
+    ratingSum: Number(data.ratingSum || 0),
+    ratingCount: Number(data.ratingCount || 0),
+    completedReadsCount: Number(data.completedReadsCount || 0),
     createdAt: toIso(data.createdAt),
     updatedAt: toIso(data.updatedAt),
   };
+}
+
+export function isPublishedAuScheduledFuture(
+  au: Pick<PublishedAuRecord, 'scheduledPublishAt'>
+): boolean {
+  if (!au.scheduledPublishAt) return false;
+  const ts = new Date(au.scheduledPublishAt).getTime();
+  return !Number.isNaN(ts) && ts > Date.now();
+}
+
+export function isPublishedAuAccessibleViaDirectLink(
+  au: PublishedAuRecord,
+  viewerUid?: string | null,
+  isStaff = false
+): boolean {
+  if (viewerUid && au.authorId === viewerUid) return true;
+  if (isStaff) return true;
+  if (au.isDraft || au.archived || au.shadowHidden) return false;
+  if (au.moderationStatus === 'removed' || au.moderationStatus === 'hidden') return false;
+  if (au.visibility && au.visibility !== 'public' && au.visibility !== 'unlisted') return false;
+  if (isPublishedAuScheduledFuture(au)) return false;
+  return true;
 }
 
 export async function publishProjectOnline(input: {
@@ -1552,11 +1655,24 @@ export async function publishProjectOnline(input: {
 
   const panelsJson = JSON.stringify(stripUndefinedDeep(visiblePanels));
   const charactersJson = JSON.stringify(stripUndefinedDeep(input.project.characters));
+  const encoder = new TextEncoder();
 
-  if (panelsJson.length > 740000 || charactersJson.length > 145000) {
+  if (
+    encoder.encode(panelsJson).length > 745000 ||
+    encoder.encode(charactersJson).length > 145000
+  ) {
     throw new Error(
       'This project exceeds the online publishing size limit. Try compressing or removing extra large inline photos.'
     );
+  }
+
+  let scheduledTimestamp: Timestamp | undefined;
+  if (input.scheduledPublishAt && input.scheduledPublishAt.trim()) {
+    const parsedSchedule = new Date(input.scheduledPublishAt.trim());
+    if (Number.isNaN(parsedSchedule.getTime())) {
+      throw new Error('Please choose a valid scheduled publish date and time.');
+    }
+    scheduledTimestamp = Timestamp.fromDate(parsedSchedule);
   }
 
   const publishId = input.publishIdOverride
@@ -1572,44 +1688,66 @@ export async function publishProjectOnline(input: {
     handleFirestoreError(error, OperationType.GET, path);
   }
 
-  const wordCount = estimatePanelsWordCount(visiblePanels);
+  const wordCount = Math.max(0, Math.round(estimatePanelsWordCount(visiblePanels)) || 0);
   const readingTimeMinutes = Math.max(1, Math.ceil(wordCount / 180));
 
-  const mutableFields = stripUndefinedDeep({
-    authorName: (input.authorName.trim() || 'AU Creator').slice(0, 100),
-    authorUsername: input.authorUsername
-      ? input.authorUsername.trim().slice(0, 64)
-      : undefined,
+  const rawSubtitle = input.subtitle?.trim() || '';
+  const cleanSubtitle = rawSubtitle ? clampUtf8(rawSubtitle, 200) : undefined;
+  const rawCoverImageUrl = input.coverImageUrl?.trim() || '';
+  const rawBannerImageUrl = input.bannerImageUrl?.trim() || '';
+  if (rawCoverImageUrl && encoder.encode(rawCoverImageUrl).length > 245000) {
+    throw new Error('Cover image exceeds the 240 KB online publishing limit. Try a smaller image or URL.');
+  }
+  if (rawBannerImageUrl && encoder.encode(rawBannerImageUrl).length > 245000) {
+    throw new Error('Banner image exceeds the 240 KB online publishing limit. Try a smaller image or URL.');
+  }
+  const cleanCoverImageUrl = rawCoverImageUrl || undefined;
+  const cleanBannerImageUrl = rawBannerImageUrl || undefined;
+  const rawAuthorPhoto = input.authorPhotoUrl?.trim() || '';
+  const cleanAuthorPhotoUrl =
+    rawAuthorPhoto && encoder.encode(rawAuthorPhoto).length <= 245000
+      ? rawAuthorPhoto
+      : undefined;
+  const rawAuthorUsername = input.authorUsername?.trim() || '';
+  const cleanAuthorUsername = rawAuthorUsername ? clampUtf8(rawAuthorUsername, 64) : undefined;
+
+  const baseFields = stripUndefinedDeep({
+    authorName: clampUtf8(input.authorName.trim() || 'AU Creator', 100) || 'AU Creator',
+    authorUsername: cleanAuthorUsername,
     authorRole: input.authorRole,
-    authorPhotoUrl: input.authorPhotoUrl ? input.authorPhotoUrl.slice(0, 200000) : undefined,
-    title: (input.title.trim() || input.project.name || 'Untitled AU').slice(0, 140),
-    subtitle: input.subtitle ? input.subtitle.trim().slice(0, 200) : undefined,
-    synopsis: input.synopsis.trim().slice(0, 1200),
-    category: (input.category.trim() || 'General AU').slice(0, 60),
-    tags: input.tags.slice(0, 15).map((t) => String(t).trim().slice(0, 40)).filter(Boolean),
+    authorPhotoUrl: cleanAuthorPhotoUrl,
+    title: clampUtf8(input.title.trim() || input.project.name || 'Untitled AU', 140) || 'Untitled AU',
+    subtitle: cleanSubtitle,
+    synopsis: clampUtf8(input.synopsis.trim(), 1200),
+    category: clampUtf8(input.category.trim() || 'General AU', 60) || 'General AU',
+    tags: input.tags
+      .slice(0, 15)
+      .map((t) => clampUtf8(String(t).trim(), 40))
+      .filter(Boolean),
     triggerWarnings: (input.triggerWarnings || [])
       .slice(0, 15)
-      .map((t) => String(t).trim().slice(0, 60))
+      .map((t) => clampUtf8(String(t).trim(), 60))
       .filter(Boolean),
-    coverColor: (input.project.coverColor || 'from-sky-500/25 to-slate-950').slice(0, 80),
-    coverImageUrl: input.coverImageUrl ? input.coverImageUrl.slice(0, 240000) : undefined,
-    bannerImageUrl: input.bannerImageUrl ? input.bannerImageUrl.slice(0, 240000) : undefined,
+    coverColor: clampUtf8(input.project.coverColor || 'from-sky-500/25 to-slate-950', 80),
+    coverImageUrl: cleanCoverImageUrl,
+    bannerImageUrl: cleanBannerImageUrl,
     status: input.status || 'ongoing',
     visibility: input.visibility || 'public',
     readingDirection: input.readingDirection || 'ltr',
-    language: (input.language || 'English').slice(0, 32),
+    language: clampUtf8((input.language || 'English').trim() || 'English', 32) || 'English',
     wordCount,
     readingTimeMinutes,
-    chapterCount: Math.max(1, Number(input.chapterCount || 1)),
+    chapterCount: Math.max(
+      1,
+      Number.isFinite(Number(input.chapterCount)) ? Math.round(Number(input.chapterCount)) : 1
+    ),
     panelCount: visiblePanels.length,
     characterCount: input.project.characters.length,
     panelsJson,
     charactersJson,
     isDraft: Boolean(input.isDraft),
     archived: Boolean(input.archived),
-    scheduledPublishAt: input.scheduledPublishAt
-      ? input.scheduledPublishAt.slice(0, 64)
-      : undefined,
+    scheduledPublishAt: scheduledTimestamp,
     updatedAt: serverTimestamp(),
   });
 
@@ -1619,7 +1757,7 @@ export async function publishProjectOnline(input: {
         id: publishId,
         projectId: cleanId(input.project.id),
         authorId: input.authorId,
-        ...mutableFields,
+        ...baseFields,
         featured: false,
         moderationStatus: 'active',
         commentsLocked: false,
@@ -1631,10 +1769,27 @@ export async function publishProjectOnline(input: {
         commentsCount: 0,
         viewsCount: 0,
         sharesCount: 0,
+        ratingSum: 0,
+        ratingCount: 0,
+        completedReadsCount: 0,
         createdAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(docRef, mutableFields);
+      const existingData = existingSnap.data() || {};
+      const updatePayload: Record<string, unknown> = { ...baseFields };
+      if (!cleanSubtitle && 'subtitle' in existingData) {
+        updatePayload.subtitle = deleteField();
+      }
+      if (!cleanCoverImageUrl && 'coverImageUrl' in existingData) {
+        updatePayload.coverImageUrl = deleteField();
+      }
+      if (!cleanBannerImageUrl && 'bannerImageUrl' in existingData) {
+        updatePayload.bannerImageUrl = deleteField();
+      }
+      if (!scheduledTimestamp && 'scheduledPublishAt' in existingData) {
+        updatePayload.scheduledPublishAt = deleteField();
+      }
+      await updateDoc(docRef, updatePayload);
     }
     return publishId;
   } catch (error) {

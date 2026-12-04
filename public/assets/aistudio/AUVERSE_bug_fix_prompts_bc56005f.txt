@@ -1,0 +1,130 @@
+AUVERSE STUDIO - BUG FIX PROMPTS
+
+HOW TO USE
+- Wait for the current AI Studio run to finish.
+- Back up your project (download the zip) first.
+- Paste ONE batch at a time, test it, then do the next.
+- Paste the RULES FOR EVERY BATCH together with each batch.
+- These came from reading the code in your 3:54 AM zip. Nothing was run, so
+  newer AI Studio changes may differ.
+  [BUG] = I saw it in the code.   [CHECK] = likely, needs confirming.
+
+============================================================
+RULES FOR EVERY BATCH (paste with each one)
+============================================================
+- First confirm each bug exists in the current code. If it doesn't, say so and skip it.
+- Fix only what is listed. Don't redesign or remove features.
+- Never loosen security rules just to make an error disappear.
+- Don't delete or overwrite existing user data. Explain any data migration first.
+- Keep existing security fixes in firestore.rules.
+- Test with a normal account, a moderator and the owner.
+- Report each item as Fixed, Not a bug, or Not fixed (with the reason).
+- Tell me if firestore.rules changed, because I must publish it manually.
+
+============================================================
+BATCH 1 - LOSING WORK, SAVING AND PUBLISHING (do this first)
+============================================================
+1. [BUG] Autosave only saves the active project after 1.8s. Switching projects
+   or closing the tab cancels it. Save every changed project, flush on switch
+   and on page hide, and warn if changes are unsaved.
+2. [BUG] deleteProject removes the project only on the device, so it can come
+   back after reload. Delete it in the cloud too, and ask for confirmation.
+3. [BUG] mergeCloudProjects always replaces local projects with cloud ones.
+   Compare updatedAt, and if both changed, keep both. Never silently overwrite.
+4. [BUG] Local projects use one localStorage key for every account and aren't
+   cleared on sign-out. Store them per user ID, so one account never sees or
+   uploads another's work. Don't discard unsynced work.
+5. [CHECK] Starter projects use fixed IDs (proj_finals_week, proj_midnight_call)
+   while projects are stored in a shared collection. Other users may be unable
+   to save them. Give each user's copy a unique ID, including its child records.
+6. [CHECK] Check every "read before create" in saving code. Rules that use
+   resource.data deny reading a document that doesn't exist yet.
+7. [BUG] Normal users are likely blocked from publishing a new AU: the get rule
+   for published_aus needs to allow resource == null for signed-in users.
+8. [CHECK] The owner gets "Missing or insufficient permissions" on Publish
+   Online. Find the exact failing condition. Check that stripUndefinedDeep keeps
+   serverTimestamp() intact.
+9. [BUG] The Publish window always opens with defaults. Republishing can erase
+   content warnings and turn a private or unlisted AU public. Load the existing
+   published AU's settings into the form.
+10. [BUG] "Save Draft" on a live AU writes to the same ID and makes the live
+    story private. Keep drafts separate, or ask before unpublishing.
+11. [BUG] Clearing the subtitle, cover, banner or schedule doesn't remove the
+    old value when updating. Delete cleared fields properly.
+12. [CHECK] The Publish form may reset while the user is typing if the project
+    or genre list updates. Initialize it only when it opens.
+13. [BUG] "Unlisted" AUs can't be opened by their share link because the link
+    check only accepts public.
+14. [BUG] Scheduled AUs can be read early through the share link and profile,
+    and the rules don't block them. Enforce the time everywhere, including
+    security rules, and save it as a proper timestamp with time zone.
+
+============================================================
+BATCH 2 - SECURITY AND MODERATION
+============================================================
+1. [BUG] /api/admin/metrics has no login check, so anyone can open it. Verify the
+   Firebase ID token and admin role on the server.
+2. [BUG] Publishing, comment restrictions and similar bans are recorded but not
+   enforced. Enforce them, and banned or suspended status, in security rules.
+3. [BUG] Temporary bans store expiresAt, but I found nothing that lifts them.
+   Treat expired bans as inactive in rules and the app.
+4. [BUG] Ban status updates ignore failures. Show an error if the account status
+   wasn't actually changed.
+5. [BUG] Any signed-in user can create notifications for anyone, including admin
+   notifications. Restrict who can send what, using a server for system messages.
+6. [BUG] Signed-in users can set any value for likes, views, comments and rating
+   counts, and can change other writers' stats. Move counting to trusted server
+   code, or strictly limit each change.
+7. [BUG] New published AUs can start with fake counts. Require zero on create.
+8. [BUG] An author can delete a removed AU and publish it again as active. Keep a
+   moderation record that republishing can't reset.
+9. [BUG] Hidden, removed or draft AUs and comments on private AUs can still be
+   read by some signed-in users. Enforce this in rules, and update list queries
+   to match.
+10. [BUG] Locked comments and disabled interactions are not enforced by rules.
+11. [BUG] Comment like counts can be changed to any number.
+12. [BUG] Users can claim the "verified_creator" role label and use another
+    person's name on AUs or comments. Match these to their real profile.
+13. [CHECK] Any staff member, including moderators, can change site settings,
+    maintenance mode, policies and announcements. Admins can also promote to
+    super_admin. Apply least privilege and tell me the new permissions.
+14. [BUG] Users can write their own reading time, streaks and activity numbers.
+    Validate or calculate them on a trusted server.
+
+============================================================
+BATCH 3 - READING, LIKES, STATS AND LEADERBOARDS
+============================================================
+1. [BUG] Likes, views, reposts, shares and comment counts are saved as "old
+   number + 1", so simultaneous actions get lost. Use atomic updates that the
+   security rules allow.
+2. [BUG] Reopening a story counts another view and another completion. Count
+   once per reader (views once per day), and exclude the author.
+3. [BUG] In scroll mode, a short story that doesn't scroll is never completed.
+4. [CHECK] Scrolling the content warning screen may count as finishing the story.
+5. [BUG] Like, favorite, repost and comment actions can be double-tapped, have
+   missing error handling, and repeat notifications. Disable while saving, show
+   errors, and don't notify twice.
+6. [BUG] Activity time is read then written, so two tabs or actions can lose
+   data. Use a transaction.
+7. [BUG] Followers always count as 0 in leaderboard scores because
+   followersCount can't be updated. Calculate it reliably.
+8. [BUG] "Today/Week/Month" writer rankings add lifetime views and likes if an AU
+   was created or edited in that period. Count only activity from that period.
+9. [BUG] "Total reads" can be an estimate (62% of views). Show real numbers, or
+   label it as an estimate.
+10. [BUG] Old streaks still show and score after they've been broken.
+11. [BUG] Leaderboards ignore private profiles, stats privacy and banned status.
+12. [BUG] "All time" consistency days are capped by the 30-day history.
+13. [CHECK] Day and week boundaries use each device's time zone. Use one stated
+    time zone for leaderboards.
+14. [CHECK] Review "helpful" votes appear to have no working button or action.
+
+============================================================
+BATCH 4 - FINAL TEST (after batches 1-3)
+============================================================
+Test every screen and button on a phone-sized screen with a new normal account,
+a moderator and the owner. Include the editor, export, profile and effects,
+admin panel, notifications, reports, appeals and support.
+List every error with the steps to repeat it, the cause and the file. Include
+console errors and permission errors. Don't change anything yet. Show me the
+list first.

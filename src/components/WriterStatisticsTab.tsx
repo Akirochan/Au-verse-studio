@@ -32,6 +32,10 @@ import {
 import { PublishedAuRecord } from '../lib/firestoreSync';
 import { getFriendlyProfileErrorMessage, updateMyProfile } from '../lib/moderationSync';
 import {
+  formatDurationMinutes,
+  subscribeActivityStats,
+} from '../lib/leaderboardSync';
+import {
   canViewerSeeStatsSection,
   computeWriterStatistics,
   saveWriterStatsPrivacy,
@@ -42,6 +46,7 @@ import {
   DEFAULT_STATS_PRIVACY,
   PublicProfileRecord,
   StatsPrivacySettings,
+  UserActivityStatsRecord,
   WriterStatsPrivacyLevel,
   WriterStatsRecord,
 } from '../types/moderation';
@@ -124,6 +129,7 @@ export function WriterStatisticsTab({
 }) {
   const { projects, pushToast } = useStudioStore();
   const [statsDoc, setStatsDoc] = useState<WriterStatsRecord | null>(null);
+  const [activityStats, setActivityStats] = useState<UserActivityStatsRecord | null>(null);
   const [permissionBlocked, setPermissionBlocked] = useState(false);
   const [privacyDraft, setPrivacyDraft] = useState<StatsPrivacySettings>(() => ({
     ...DEFAULT_STATS_PRIVACY,
@@ -153,6 +159,7 @@ export function WriterStatisticsTab({
   useEffect(() => {
     if (!targetUid || !preAllowed) {
       setStatsDoc(null);
+      setActivityStats(null);
       setPermissionBlocked(!preAllowed);
       return;
     }
@@ -167,7 +174,11 @@ export function WriterStatisticsTab({
         setPermissionBlocked(true);
       }
     );
-    return () => unsub();
+    const unsubActivity = subscribeActivityStats(targetUid, setActivityStats);
+    return () => {
+      unsub();
+      unsubActivity();
+    };
   }, [targetUid, preAllowed]);
 
   const effectivePrivacy: StatsPrivacySettings = useMemo(
@@ -337,6 +348,15 @@ export function WriterStatisticsTab({
     { label: 'Following', value: formatCompact(stats.following), icon: UserCheck, tone: 'text-slate-500 dark:text-slate-300' },
     { label: 'Published AUs', value: formatCompact(stats.totalPublishedAUs), icon: Sparkles, tone: 'text-sky-500 dark:text-sky-400' },
     { label: 'Total Chapters', value: formatCompact(stats.totalChapters), icon: Layers, tone: 'text-teal-500 dark:text-teal-400' },
+    { label: 'Reading Time', value: formatDurationMinutes(activityStats?.readingTimeMinutes || 0), icon: BookOpen, tone: 'text-emerald-500 dark:text-emerald-400' },
+    { label: 'Writing Time', value: formatDurationMinutes(activityStats?.writingTimeMinutes || 0), icon: Clock, tone: 'text-sky-500 dark:text-sky-400' },
+    { label: 'Total Screen Time', value: formatDurationMinutes(activityStats?.screenTimeMinutes || 0), icon: Monitor, tone: 'text-indigo-500 dark:text-indigo-400' },
+    {
+      label: 'Daily · Best Streak',
+      value: `${activityStats?.dailyStreak || 0}d · Best ${activityStats?.longestStreak || 0}d`,
+      icon: Flame,
+      tone: 'text-amber-500 dark:text-amber-400',
+    },
   ];
 
   return (
@@ -1010,7 +1030,10 @@ export function WriterStatisticsTab({
                 <Sparkles className="w-4 h-4 text-violet-400" />
               </div>
               <div className="text-sm font-bold font-mono-nums text-slate-900 dark:text-white mt-1">
-                {stats.eventParticipation} {stats.eventParticipation === 1 ? 'Event' : 'Events'}
+                {Math.max(stats.eventParticipation, activityStats?.eventParticipation || 0)}{' '}
+                {Math.max(stats.eventParticipation, activityStats?.eventParticipation || 0) === 1
+                  ? 'Event'
+                  : 'Events'}
               </div>
             </div>
 

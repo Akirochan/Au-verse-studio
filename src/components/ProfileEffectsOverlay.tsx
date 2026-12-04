@@ -6,6 +6,7 @@ import {
   ProfileEffectSize,
   ProfileEffectType,
 } from '../types/moderation';
+import { useStudioStore } from '../store/useStudioStore';
 
 type DepthLayer = 0 | 1 | 2;
 
@@ -139,6 +140,30 @@ const LANTERN_PALETTE = [
   ['#f97316', '#fed7aa'],
   ['#fb7185', '#fde68a'],
 ];
+const GALAXY_PALETTE = [
+  ['#818cf8', '#c084fc'],
+  ['#38bdf8', '#a855f7'],
+  ['#f472b6', '#6366f1'],
+  ['#2dd4bf', '#818cf8'],
+];
+const DIAMOND_PALETTE = [
+  ['#e0f2fe', '#7dd3fc'],
+  ['#f0abfc', '#bae6fd'],
+  ['#ffffff', '#a5f3fc'],
+  ['#c7d2fe', '#f5d0fe'],
+];
+const GOLDEN_PALETTE = [
+  ['#fbbf24', '#fef08a'],
+  ['#f59e0b', '#fde68a'],
+  ['#d97706', '#fef9c3'],
+  ['#fcd34d', '#ffffff'],
+];
+const FLAME_PALETTE = [
+  ['#f97316', '#fde047'],
+  ['#ef4444', '#fb923c'],
+  ['#ea580c', '#fef08a'],
+  ['#f59e0b', '#fca5a5'],
+];
 
 function rand(min: number, max: number): number {
   return min + Math.random() * (max - min);
@@ -163,7 +188,8 @@ function createParticle(
   isCompactViewport: boolean,
   accentColor?: string,
   fromEdge = false,
-  fixedLayer?: DepthLayer
+  fixedLayer?: DepthLayer,
+  isDark = true
 ): Particle {
   const layer = fixedLayer ?? pickLayer();
   const baseScale = (isCompactViewport ? 0.85 : 1.0) * sizeMul * LAYER_SCALE[layer];
@@ -182,8 +208,8 @@ function createParticle(
         flipSpeed: rand(0.01, 0.025),
         rot: rand(0, Math.PI * 2),
         vRot: rand(-0.022, 0.022),
-        color: '#ffffff',
-        color2: '#bae6fd',
+        color: isDark ? '#ffffff' : '#0284c7',
+        color2: isDark ? '#bae6fd' : '#38bdf8',
         twinkleSpeed: rand(0.012, 0.028),
         layer,
         variant: Math.floor(Math.random() * 3),
@@ -226,8 +252,14 @@ function createParticle(
         flipSpeed: 0,
         rot: rand(0, Math.PI),
         vRot: rand(-0.008, 0.008),
-        color: Math.random() > 0.35 ? '#fef08a' : accentColor || '#7dd3fc',
-        color2: '#ffffff',
+        color: isDark
+          ? Math.random() > 0.35
+            ? '#fef08a'
+            : accentColor || '#7dd3fc'
+          : Math.random() > 0.35
+            ? '#d97706'
+            : accentColor || '#0284c7',
+        color2: isDark ? '#ffffff' : '#6366f1',
         twinkleSpeed: rand(0.022, 0.06),
         layer,
         variant: Math.random() > 0.65 ? 1 : 0, // 0 = 4-point, 1 = 8-point
@@ -453,6 +485,98 @@ function createParticle(
         layer,
         variant: 0,
         swayAmp: rand(0.25, 0.55),
+      };
+    }
+
+    case 'galaxy': {
+      const pair = pick(GALAXY_PALETTE);
+      return {
+        x: rand(12, Math.max(24, w - 12)),
+        y: rand(12, Math.max(24, h - 12)),
+        vx: rand(-0.18, 0.18) * LAYER_SPEED[layer],
+        vy: rand(-0.14, 0.14) * LAYER_SPEED[layer],
+        size: rand(4.5, 11.5) * baseScale,
+        alpha: rand(0.55, 0.98) * LAYER_ALPHA[layer],
+        phase: rand(0, Math.PI * 2),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(0.015, 0.032),
+        rot: rand(0, Math.PI * 2),
+        vRot: rand(-0.012, 0.012),
+        color: isDark ? pair[0] : '#6366f1',
+        color2: isDark ? pair[1] : '#ec4899',
+        twinkleSpeed: rand(0.022, 0.05),
+        layer,
+        variant: Math.floor(Math.random() * 3), // 0 glow star, 1 spiral mote, 2 mini nebula cloud
+        swayAmp: rand(0.25, 0.7),
+      };
+    }
+
+    case 'diamond_sparkles': {
+      const pair = pick(DIAMOND_PALETTE);
+      return {
+        x: rand(14, Math.max(28, w - 14)),
+        y: rand(14, Math.max(28, h - 14)),
+        vx: rand(-0.1, 0.1) * LAYER_SPEED[layer],
+        vy: rand(-0.12, 0.08) * LAYER_SPEED[layer],
+        size: rand(8.5, 17.5) * baseScale,
+        alpha: rand(0.65, 1.0) * LAYER_ALPHA[layer],
+        phase: rand(0, Math.PI * 2),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(0.028, 0.055),
+        rot: rand(0, Math.PI * 2),
+        vRot: rand(-0.015, 0.015),
+        color: isDark ? pair[0] : '#0284c7',
+        color2: isDark ? pair[1] : '#7c3aed',
+        twinkleSpeed: rand(0.032, 0.068),
+        layer,
+        variant: Math.floor(Math.random() * 2),
+        swayAmp: rand(0.15, 0.4),
+      };
+    }
+
+    case 'golden_aura': {
+      const pair = pick(GOLDEN_PALETTE);
+      return {
+        x: rand(14, Math.max(28, w - 14)),
+        y: fromEdge ? h + rand(12, 42) : rand(0, h),
+        vx: rand(-0.22, 0.22),
+        vy: -rand(0.42, 1.05) * LAYER_SPEED[layer],
+        size: rand(6.5, 14) * baseScale,
+        alpha: rand(0.62, 0.98) * LAYER_ALPHA[layer],
+        phase: rand(0, Math.PI * 2),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(0.025, 0.05),
+        rot: rand(0, Math.PI * 2),
+        vRot: rand(-0.018, 0.018),
+        color: isDark ? pair[0] : '#d97706',
+        color2: isDark ? pair[1] : '#f59e0b',
+        twinkleSpeed: rand(0.024, 0.052),
+        layer,
+        variant: Math.floor(Math.random() * 2), // 0 golden orb+halo, 1 crown spark
+        swayAmp: rand(0.3, 0.75),
+      };
+    }
+
+    case 'flame_aura': {
+      const pair = pick(FLAME_PALETTE);
+      return {
+        x: rand(12, Math.max(24, w - 12)),
+        y: fromEdge ? h + rand(10, 44) : rand(h * 0.2, h),
+        vx: rand(-0.32, 0.32),
+        vy: -rand(1.05, 2.35) * LAYER_SPEED[layer],
+        size: rand(8, 17.5) * baseScale,
+        alpha: rand(0.68, 0.98) * LAYER_ALPHA[layer],
+        phase: rand(0, Math.PI * 2),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(0.05, 0.1),
+        rot: rand(-0.18, 0.18),
+        vRot: rand(-0.014, 0.014),
+        color: pair[0],
+        color2: pair[1],
+        twinkleSpeed: rand(0.04, 0.085),
+        layer,
+        variant: Math.floor(Math.random() * 2), // 0 heat wisp flame, 1 rising ember spark
+        swayAmp: rand(0.45, 1.1),
       };
     }
 
@@ -967,23 +1091,215 @@ function drawFloatingLantern(
   ctx.restore();
 }
 
+function drawDiamondSparkle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  rot: number,
+  twinkle: number,
+  variant: number,
+  color1: string,
+  color2: string,
+  alpha: number
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+
+  // Soft prismatic outer halo
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 1.45);
+  halo.addColorStop(0, color1 + 'aa');
+  halo.addColorStop(0.45, color2 + '40');
+  halo.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.globalAlpha = alpha * (0.45 + 0.55 * twinkle);
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 1.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  const w = size * 0.58;
+  const h = size * 0.86;
+  ctx.globalAlpha = alpha * (0.65 + 0.35 * twinkle);
+
+  if (variant === 0) {
+    // Faceted lozenge diamond
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(w, 0);
+    ctx.lineTo(0, h);
+    ctx.lineTo(-w, 0);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(-w, -h, w, h);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.5, color1);
+    grad.addColorStop(1, color2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(0.8, size * 0.06);
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(0, h);
+    ctx.moveTo(-w, 0);
+    ctx.lineTo(w, 0);
+    ctx.stroke();
+  } else {
+    // 4-point prismatic glint crystal
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const r = i % 2 === 0 ? size * 0.92 : size * 0.22;
+      const a = (i * Math.PI) / 4;
+      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = color2;
+    ctx.lineWidth = Math.max(0.7, size * 0.05);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawGoldenAuraMote(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  rot: number,
+  pulse: number,
+  variant: number,
+  color1: string,
+  color2: string,
+  alpha: number
+) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Warm radiant halo
+  const haloR = size * (2.2 + pulse * 0.7);
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, haloR);
+  halo.addColorStop(0, '#ffffff');
+  halo.addColorStop(0.22, color2);
+  halo.addColorStop(0.55, color1 + '55');
+  halo.addColorStop(1, 'rgba(251,191,36,0)');
+  ctx.globalAlpha = alpha * 0.92;
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, haloR, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (variant === 1) {
+    // Tiny gilded 4-point star core
+    ctx.rotate(rot);
+    ctx.fillStyle = '#fffbeb';
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const r = i % 2 === 0 ? size * 0.72 : size * 0.18;
+      const a = (i * Math.PI) / 4;
+      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // Rising gold aura ring
+    ctx.strokeStyle = color2;
+    ctx.lineWidth = Math.max(0.9, size * 0.08);
+    ctx.globalAlpha = alpha * 0.65;
+    ctx.beginPath();
+    ctx.arc(0, 0, size * 0.85, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawFlameAuraParticle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  rot: number,
+  flicker: number,
+  variant: number,
+  color1: string,
+  color2: string,
+  alpha: number
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+
+  const glowR = size * (1.8 + flicker * 0.5);
+  const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
+  glow.addColorStop(0, color2 + 'dd');
+  glow.addColorStop(0.45, color1 + '66');
+  glow.addColorStop(1, 'rgba(239,68,68,0)');
+  ctx.globalAlpha = alpha * 0.85;
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (variant === 0) {
+    // Buoyant teardrop heat wisp
+    const h = size * (1.1 + flicker * 0.28);
+    const w = size * 0.52;
+    const grad = ctx.createLinearGradient(0, -h, 0, h * 0.55);
+    grad.addColorStop(0, color1);
+    grad.addColorStop(0.55, color2);
+    grad.addColorStop(1, '#fffbeb');
+
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.quadraticCurveTo(w, -h * 0.08, 0, h * 0.58);
+    ctx.quadraticCurveTo(-w, -h * 0.08, 0, -h);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    // Hot glowing ember spark
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#fef9c3';
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(1.4, size * 0.22), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 export function ProfileEffectsOverlay({
   settings,
   accentColor,
   variant = 'scoped',
   burstTrigger = 0,
+  bypassGlobalHide = false,
   className = '',
 }: {
   settings?: ProfileEffectSettings | null;
   accentColor?: string;
   variant?: 'scoped' | 'fullscreen';
   burstTrigger?: number;
+  bypassGlobalHide?: boolean;
   className?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hideAllProfileEffects = useStudioStore((s) => s.hideAllProfileEffects);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return true;
+    return document.documentElement.classList.contains('dark');
   });
   const [burstActive, setBurstActive] = useState(false);
 
@@ -1004,17 +1320,29 @@ export function ProfileEffectsOverlay({
   }, []);
 
   useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const syncTheme = () => setIsDark(document.documentElement.classList.contains('dark'));
+    syncTheme();
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
     if (!burstTrigger || !normalizedSettings.confettiOnAchievement) return;
     setBurstActive(true);
     const t = window.setTimeout(() => setBurstActive(false), 3800);
     return () => window.clearTimeout(t);
   }, [burstTrigger, normalizedSettings.confettiOnAchievement]);
 
-  const effectiveEffect: ProfileEffectType = burstActive
-    ? 'confetti'
-    : normalizedSettings.enabled
-      ? normalizedSettings.effect
-      : 'none';
+  const effectiveEffect: ProfileEffectType =
+    hideAllProfileEffects && !bypassGlobalHide
+      ? 'none'
+      : burstActive
+        ? 'confetti'
+        : normalizedSettings.enabled
+          ? normalizedSettings.effect
+          : 'none';
 
   useEffect(() => {
     if (effectiveEffect === 'none') return;
@@ -1074,8 +1402,8 @@ export function ProfileEffectsOverlay({
       let targetCount = isWeakDevice ? Math.ceil(intensityBase * 0.58) : intensityBase;
       if (effectiveEffect === 'lanterns' || effectiveEffect === 'butterflies') {
         targetCount = Math.max(6, Math.round(targetCount * 0.55));
-      } else if (effectiveEffect === 'aurora') {
-        targetCount = Math.max(10, Math.round(targetCount * 0.75));
+      } else if (effectiveEffect === 'aurora' || effectiveEffect === 'galaxy') {
+        targetCount = Math.max(12, Math.round(targetCount * 0.85));
       } else if (effectiveEffect === 'rain') {
         targetCount = Math.round(targetCount * 1.25);
       }
@@ -1089,7 +1417,7 @@ export function ProfileEffectsOverlay({
 
       // Create particles sorted by depth layer (0 -> 1 -> 2)
       particles = Array.from({ length: targetCount }, () =>
-        createParticle(effectiveEffect, width, height, sizeMul, isCompactViewport, accentColor, false)
+        createParticle(effectiveEffect, width, height, sizeMul, isCompactViewport, accentColor, false, undefined, isDark)
       ).sort((a, b) => a.layer - b.layer);
 
       splashes = [];
@@ -1222,6 +1550,47 @@ export function ProfileEffectsOverlay({
         }
       }
 
+      // 1b. Galaxy Cosmic Nebula Backdrop (when galaxy active)
+      if (effectiveEffect === 'galaxy') {
+        const nebulaPoints = [
+          { rx: 0.28, ry: 0.34, r: Math.max(width, height) * 0.38, c1: isDark ? 'rgba(99,102,241,0.22)' : 'rgba(99,102,241,0.14)', c2: 'rgba(168,85,247,0)' },
+          { rx: 0.72, ry: 0.55, r: Math.max(width, height) * 0.42, c1: isDark ? 'rgba(236,72,153,0.16)' : 'rgba(236,72,153,0.1)', c2: 'rgba(56,189,248,0)' },
+          { rx: 0.5, ry: 0.25, r: Math.max(width, height) * 0.32, c1: isDark ? 'rgba(45,212,191,0.14)' : 'rgba(14,165,233,0.1)', c2: 'rgba(0,0,0,0)' },
+        ];
+        for (let n = 0; n < nebulaPoints.length; n++) {
+          const nb = nebulaPoints[n];
+          const nx = width * nb.rx + Math.sin(elapsedSec * 0.35 + n * 2.1) * 18;
+          const ny = height * nb.ry + Math.cos(elapsedSec * 0.28 + n * 1.7) * 14;
+          const ng = ctx.createRadialGradient(nx, ny, 0, nx, ny, nb.r);
+          ng.addColorStop(0, nb.c1);
+          ng.addColorStop(1, nb.c2);
+          ctx.save();
+          ctx.globalAlpha = masterOpacity;
+          ctx.fillStyle = ng;
+          ctx.beginPath();
+          ctx.arc(nx, ny, nb.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // 1c. Warm Golden Aura / Flame Aura Ambient Rim Glow
+      if (effectiveEffect === 'golden_aura' || effectiveEffect === 'flame_aura') {
+        const edgeGrad = ctx.createLinearGradient(0, height, 0, height * 0.45);
+        if (effectiveEffect === 'golden_aura') {
+          edgeGrad.addColorStop(0, isDark ? 'rgba(251,191,36,0.16)' : 'rgba(217,119,6,0.12)');
+          edgeGrad.addColorStop(1, 'rgba(251,191,36,0)');
+        } else {
+          edgeGrad.addColorStop(0, isDark ? 'rgba(249,115,22,0.18)' : 'rgba(234,88,12,0.12)');
+          edgeGrad.addColorStop(1, 'rgba(239,68,68,0)');
+        }
+        ctx.save();
+        ctx.globalAlpha = masterOpacity * (0.7 + 0.3 * Math.sin(elapsedSec * 2));
+        ctx.fillStyle = edgeGrad;
+        ctx.fillRect(0, height * 0.4, width, height * 0.6);
+        ctx.restore();
+      }
+
       // 2. Depth-Sorted Particle Loop
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
@@ -1235,7 +1604,7 @@ export function ProfileEffectsOverlay({
           if (p.y > height + p.size * 2) {
             Object.assign(
               p,
-              createParticle('snow', width, height, sizeMul, isCompactViewport, accentColor, true, p.layer)
+              createParticle('snow', width, height, sizeMul, isCompactViewport, accentColor, true, p.layer, isDark)
             );
           }
           if (p.x > width + p.size * 2) p.x = -p.size * 2;
@@ -1564,6 +1933,92 @@ export function ProfileEffectsOverlay({
             p.color2,
             p.alpha * masterOpacity
           );
+        } else if (effectiveEffect === 'galaxy') {
+          const cx = width * 0.5;
+          const cy = height * 0.5;
+          const dx = p.x - cx;
+          const dy = p.y - cy;
+          const dist = Math.hypot(dx, dy) || 1;
+          const swirlAngle = 0.0022 * LAYER_SPEED[p.layer] * speedMul * dt;
+          p.x = cx + dx * Math.cos(swirlAngle) - dy * Math.sin(swirlAngle) + p.vx * speedMul * dt;
+          p.y = cy + dx * Math.sin(swirlAngle) + dy * Math.cos(swirlAngle) + p.vy * speedMul * dt;
+          if (p.x < -30 || p.x > width + 30 || p.y < -30 || p.y > height + 30 || dist > Math.max(width, height)) {
+            p.x = rand(12, Math.max(24, width - 12));
+            p.y = rand(12, Math.max(24, height - 12));
+          }
+          const twinkle = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase));
+          drawGlowingStar(
+            ctx,
+            p.x,
+            p.y,
+            p.size * (0.8 + twinkle * 0.35),
+            p.rot,
+            p.variant === 1 ? 1 : 0,
+            p.color,
+            p.alpha * twinkle * masterOpacity
+          );
+        } else if (effectiveEffect === 'diamond_sparkles') {
+          p.x += (p.vx + Math.sin(p.phase) * p.swayAmp * 0.35) * speedMul * dt;
+          p.y += (p.vy + Math.cos(p.phase) * p.swayAmp * 0.25) * speedMul * dt;
+          if (p.x < 10 || p.x > width - 10) p.vx *= -1;
+          if (p.y < 10 || p.y > height - 10) p.vy *= -1;
+          const twinkle = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(p.phase), 1.6);
+          drawDiamondSparkle(
+            ctx,
+            p.x,
+            p.y,
+            p.size * (0.85 + twinkle * 0.3),
+            p.rot,
+            twinkle,
+            p.variant,
+            p.color,
+            p.color2,
+            p.alpha * masterOpacity
+          );
+        } else if (effectiveEffect === 'golden_aura') {
+          p.x += (p.vx + wind * 0.4 + Math.sin(p.phase) * p.swayAmp) * speedMul * dt;
+          p.y += p.vy * speedMul * dt;
+          if (p.y < -p.size * 2.5) {
+            Object.assign(
+              p,
+              createParticle('golden_aura', width, height, sizeMul, isCompactViewport, accentColor, true, p.layer, isDark)
+            );
+          }
+          const pulse = 0.5 + 0.5 * Math.sin(p.phase);
+          drawGoldenAuraMote(
+            ctx,
+            p.x,
+            p.y,
+            p.size,
+            p.rot,
+            pulse,
+            p.variant,
+            p.color,
+            p.color2,
+            p.alpha * masterOpacity
+          );
+        } else if (effectiveEffect === 'flame_aura') {
+          p.x += (p.vx + wind * 0.5 + Math.sin(p.phase) * p.swayAmp) * speedMul * dt;
+          p.y += p.vy * speedMul * dt;
+          if (p.y < -p.size * 2.8) {
+            Object.assign(
+              p,
+              createParticle('flame_aura', width, height, sizeMul, isCompactViewport, accentColor, true, p.layer, isDark)
+            );
+          }
+          const flicker = 0.5 + 0.5 * Math.sin(p.flipPhase);
+          drawFlameAuraParticle(
+            ctx,
+            p.x,
+            p.y,
+            p.size,
+            p.rot + Math.sin(p.phase) * 0.14,
+            flicker,
+            p.variant,
+            p.color,
+            p.color2,
+            p.alpha * masterOpacity
+          );
         }
       }
 
@@ -1714,6 +2169,7 @@ export function ProfileEffectsOverlay({
     accentColor,
     burstActive,
     effectiveEffect,
+    isDark,
     normalizedSettings.intensity,
     normalizedSettings.opacity,
     normalizedSettings.respectReducedMotion,

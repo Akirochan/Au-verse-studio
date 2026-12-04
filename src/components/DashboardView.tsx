@@ -29,11 +29,12 @@ import {
   Star,
   Sun,
   Trash2,
+  Trophy,
   Upload,
   User as UserIcon,
   Users,
 } from 'lucide-react';
-import { useStudioStore } from '../store/useStudioStore';
+import { DashboardFilter, useStudioStore } from '../store/useStudioStore';
 import { Project } from '../types/studio';
 import { AnnouncementRecord, PublishedAuRecord, UserRole } from '../lib/firestoreSync';
 import {
@@ -42,10 +43,9 @@ import {
   WebsiteSettingsRecord,
 } from '../types/moderation';
 import { AuthorAnalyticsView } from './AuthorAnalyticsView';
+import { LeaderboardsView } from './LeaderboardsView';
 import { BrandLogo } from './BrandLogo';
 import { RoleTag } from './RoleTag';
-
-type DashboardFilter = 'all' | 'recent' | 'favorites' | 'archived' | 'explore' | 'analytics';
 
 const QUICK_TEMPLATES = [
   {
@@ -133,9 +133,10 @@ export function DashboardView({
     deleteFolder,
     setReportModalTarget,
     pushToast,
+    dashboardFilter: filter,
+    setDashboardFilter: setFilter,
   } = useStudioStore();
 
-  const [filter, setFilter] = useState<DashboardFilter>('all');
   const [selectedFolderId, setSelectedFolderId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [exploreCategory, setExploreCategory] = useState<string>('all');
@@ -144,6 +145,7 @@ export function DashboardView({
   const [showFolderInput, setShowFolderInput] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
 
@@ -255,6 +257,7 @@ export function DashboardView({
               ['favorites', 'Favorites'],
               ['archived', 'Archived'],
               ['explore', `Explore AUs (${publicFeedAus.length})`],
+              ['leaderboards', 'Leaderboards'],
               ['analytics', 'Analytics'],
             ] as [DashboardFilter, string][]
           ).map(([key, label]) => (
@@ -263,7 +266,9 @@ export function DashboardView({
               onClick={() => {
                 setFilter(key);
                 setSelectedFolderId('');
-                if (key === 'explore' || key === 'analytics') onRefreshPublished();
+                if (key === 'explore' || key === 'analytics' || key === 'leaderboards') {
+                  onRefreshPublished();
+                }
               }}
               className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors border-b-2 ${
                 filter === key && !selectedFolderId
@@ -405,10 +410,15 @@ export function DashboardView({
                 <button
                   onClick={() => {
                     setSelectedFolderId('');
-                    if (filter === 'explore' || filter === 'analytics') setFilter('all');
+                    if (filter === 'explore' || filter === 'analytics' || filter === 'leaderboards') {
+                      setFilter('all');
+                    }
                   }}
                   className={`w-full px-2.5 py-2 rounded-xl text-left text-sm flex items-center justify-between transition-colors ${
-                    !selectedFolderId && filter !== 'explore' && filter !== 'analytics'
+                    !selectedFolderId &&
+                    filter !== 'explore' &&
+                    filter !== 'analytics' &&
+                    filter !== 'leaderboards'
                       ? 'bg-sky-500/10 text-sky-600 dark:text-sky-300 font-medium'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-white/5'
                   }`}
@@ -495,6 +505,16 @@ export function DashboardView({
               >
                 <BarChart3 className="w-3.5 h-3.5" />
                 Creator Analytics
+              </button>
+              <button
+                onClick={() => {
+                  setFilter('leaderboards');
+                  onRefreshPublished();
+                }}
+                className="w-full mt-1 px-2.5 py-2 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs font-semibold flex items-center gap-2 hover:bg-amber-500/20"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                Community Leaderboards
               </button>
             </div>
 
@@ -610,6 +630,7 @@ export function DashboardView({
                 [
                   ['all', 'Projects'],
                   ['explore', `Explore AUs (${publicFeedAus.length})`],
+                  ['leaderboards', 'Leaderboards'],
                   ['analytics', 'Analytics'],
                   ['favorites', 'Favorites'],
                   ['archived', 'Archived'],
@@ -620,7 +641,9 @@ export function DashboardView({
                   onClick={() => {
                     setFilter(key);
                     setSelectedFolderId('');
-                    if (key === 'explore' || key === 'analytics') onRefreshPublished();
+                    if (key === 'explore' || key === 'analytics' || key === 'leaderboards') {
+                      onRefreshPublished();
+                    }
                   }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all active:scale-95 shrink-0 ${
                     filter === key && !selectedFolderId
@@ -633,7 +656,10 @@ export function DashboardView({
               ))}
             </div>
 
-            {folders.length > 0 && filter !== 'explore' && filter !== 'analytics' && (
+            {folders.length > 0 &&
+              filter !== 'explore' &&
+              filter !== 'analytics' &&
+              filter !== 'leaderboards' && (
               <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <button
                   onClick={() => setSelectedFolderId('')}
@@ -672,7 +698,15 @@ export function DashboardView({
             )}
           </div>
 
-          {filter === 'analytics' ? (
+          {filter === 'leaderboards' ? (
+            <LeaderboardsView
+              authUserUid={authUser.uid}
+              publishedAus={publishedAus}
+              publicProfiles={publicProfiles}
+              isStaff={isStaff}
+              onOpenProfile={onOpenProfile}
+            />
+          ) : filter === 'analytics' ? (
             <AuthorAnalyticsView
               authUserUid={authUser.uid}
               publishedAus={publishedAus}
@@ -1305,7 +1339,7 @@ export function DashboardView({
                                   <Archive className="w-3.5 h-3.5" />
                                 </button>
                                 <button
-                                  onClick={() => deleteProject(project.id)}
+                                  onClick={() => setConfirmDeleteProjectId(project.id)}
                                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"
                                   title="Delete"
                                 >
@@ -1347,6 +1381,54 @@ export function DashboardView({
           </footer>
         </main>
       </div>
+
+      {confirmDeleteProjectId && (() => {
+        const target = projects.find((p) => p.id === confirmDeleteProjectId);
+        if (!target) return null;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+            onClick={() => setConfirmDeleteProjectId(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-sm w-full rounded-[22px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold font-display">Delete project?</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    “{target.name}” will be removed from this device and your cloud workspace.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteProjectId(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idToDelete = target.id;
+                    setConfirmDeleteProjectId(null);
+                    deleteProject(idToDelete);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold"
+                >
+                  Delete Project
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

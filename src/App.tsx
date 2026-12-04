@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -18,9 +18,12 @@ import { LogOut, MailCheck, RefreshCw, Scale, ShieldAlert, Wrench } from 'lucide
 import { auth, db, googleAuthProvider } from './lib/firebase';
 import {
   AnnouncementRecord,
+  deleteProjectFromCloud,
   fetchCurrentUserRole,
   getPublishedAuById,
   isOwnerEmail,
+  isPublishedAuAccessibleViaDirectLink,
+  isPublishedAuScheduledFuture,
   listAnnouncements,
   listPublishedAus,
   loadCloudProjects,
@@ -36,7 +39,9 @@ import {
   listFollowing,
   listMyNotifications,
   listPublicProfiles,
+  reconcileAnnouncementNotificationsForUser,
 } from './lib/moderationSync';
+import { startActiveTimeTracker } from './lib/leaderboardSync';
 import { useStudioStore } from './store/useStudioStore';
 import {
   AccountStatus,
@@ -76,7 +81,11 @@ export default function App() {
     mergeCloudProjects,
     projects,
     activeProjectId,
+    dirtyProjectIds,
+    pendingDeleteProjectIds,
     setSaveStatus,
+    clearProjectDirty,
+    clearPendingDeleteProject,
     pushToast,
     setSupportModalOpen,
     setPublishModalOpen,
@@ -88,7 +97,11 @@ export default function App() {
     setTransparencyModalOpen,
     setReportModalTarget,
     isProfileModalOpen,
+    hideAllProfileEffects,
   } = useStudioStore();
+
+  const inFlightSavesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const inFlightDeletesRef = useRef<Set<string>>(new Set());
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -186,14 +199,45 @@ export default function App() {
     [authUser?.uid, isStaff, refreshMyFollowing, refreshPublicProfiles]
   );
 
+  const reloadNotifications = useCallback(async () => {
+    if (!authUser) return;
+    try {
+      const [latestNotifs, latestAnns] = await Promise.all([
+        listMyNotifications(authUser.uid),
+        listAnnouncements().catch(() => announcements),
+      ]);
+      const reconciled = await reconcileAnnouncementNotificationsForUser({
+        uid: authUser.uid,
+        role: effectiveRole,
+        verifiedCreator: publicProfiles[authUser.uid]?.verifiedCreator,
+        announcements: latestAnns,
+        existingNotifications: latestNotifs,
+      });
+      setMyNotifications(reconciled);
+    } catch {
+      // Ignore refresh error
+    }
+  }, [announcements, authUser, effectiveRole, publicProfiles]);
+
   const reloadAnnouncements = useCallback(async () => {
     try {
       const latest = await listAnnouncements();
       setAnnouncements(latest);
+      if (authUser?.emailVerified) {
+        const currentNotifs = await listMyNotifications(authUser.uid).catch(() => myNotifications);
+        const reconciled = await reconcileAnnouncementNotificationsForUser({
+          uid: authUser.uid,
+          role: effectiveRole,
+          verifiedCreator: publicProfiles[authUser.uid]?.verifiedCreator,
+          announcements: latest,
+          existingNotifications: currentNotifs,
+        });
+        setMyNotifications(reconciled);
+      }
     } catch {
       // Ignore refresh error
     }
-  }, []);
+  }, [authUser, effectiveRole, myNotifications, publicProfiles]);
 
   const reloadPublishedAus = useCallback(async () => {
     try {
@@ -215,16 +259,6 @@ export default function App() {
       // Ignore refresh error
     }
   }, []);
-
-  const reloadNotifications = useCallback(async () => {
-    if (!authUser) return;
-    try {
-      const list = await listMyNotifications(authUser.uid);
-      setMyNotifications(list);
-    } catch {
-      // Ignore refresh error
-    }
-  }, [authUser]);
 
   const hydrateVerifiedUser = useCallback(
     async (user: User) => {
@@ -295,7 +329,8 @@ export default function App() {
           getDoc(doc(db, 'users', user.uid)).catch(() => null),
         ]);
 
-        setUserRole(isOwnerEmail(userEmail) ? 'owner' : role);
+        const resolvedFinalRole: UserRole = isOwnerEmail(userEmail) ? 'owner' : role;
+        setUserRole(resolvedFinalRole);
         if (userDocSnap && userDocSnap.exists()) {
           const d = userDocSnap.data();
           if (typeof d.status === 'string') {
@@ -323,7 +358,14 @@ export default function App() {
           useStudioStore.getState().setUiTheme(prefersDark ? 'dark' : 'light');
         }
         setWebsiteSettings(settings);
-        setMyNotifications(notifs);
+        const reconciledNotifs = await reconcileAnnouncementNotificationsForUser({
+          uid: user.uid,
+          role: resolvedFinalRole,
+          verifiedCreator: Boolean(profileMap[user.uid]?.verifiedCreator),
+          announcements: annList,
+          existingNotifications: notifs,
+        }).catch(() => notifs);
+        setMyNotifications(reconciledNotifs);
         setSaveStatus('saved');
       } catch (err) {
         console.error('Cloud hydration error:', err);
@@ -450,16 +492,22 @@ export default function App() {
             prev[found.authorId] ? prev : { ...prev, [found.authorId]: authorProfile }
           );
         }
-        const isPubliclyOpen =
-          found.authorId === authUser.uid ||
-          isStaff ||
-          (!found.isDraft &&
-            !found.archived &&
-            !found.shadowHidden &&
-            found.moderationStatus !== 'removed' &&
-            found.moderationStatus !== 'hidden' &&
-            (!found.visibility || found.visibility === 'public'));
-        if (!isPubliclyOpen || !canViewAuthorWorks(found.authorId, authorProfile)) {
+        if (!isPublishedAuAccessibleViaDirectLink(found, authUser.uid, isStaff)) {
+          if (isPublishedAuScheduledFuture(found) && found.scheduledPublishAt) {
+            pushToast({
+              type: 'warning',
+              title: 'This AU is scheduled for later',
+              message: `Opens ${new Date(found.scheduledPublishAt).toLocaleString()}.`,
+            });
+          } else {
+            pushToast({
+              type: 'warning',
+              title: 'This AU is private or unavailable',
+            });
+          }
+          return;
+        }
+        if (!canViewAuthorWorks(found.authorId, authorProfile)) {
           pushToast({
             type: 'warning',
             title: 'This AU is private',
@@ -530,30 +578,182 @@ export default function App() {
     return () => clearInterval(timer);
   }, [authUser, pushToast]);
 
-  // Debounced autosave to Firestore when authenticated with verified email
+  const flushDirtyProjects = useCallback(async () => {
+    if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
+    const state = useStudioStore.getState();
+    const idsToSave = [...state.dirtyProjectIds];
+    if (idsToSave.length === 0) {
+      if (state.pendingDeleteProjectIds.length === 0) {
+        setSaveStatus('saved');
+      }
+      return;
+    }
+
+    setSaveStatus('saving');
+    let hadError = false;
+
+    await Promise.all(
+      idsToSave.map(async (projectId) => {
+        const existingFlight = inFlightSavesRef.current.get(projectId);
+        if (existingFlight) {
+          await existingFlight.catch(() => undefined);
+        }
+        const latestState = useStudioStore.getState();
+        if (!latestState.dirtyProjectIds.includes(projectId)) return;
+        const proj = latestState.projects.find((p) => p.id === projectId);
+        if (!proj) return;
+        const snapshotUpdatedAt = proj.updatedAt;
+
+        const savePromise = (async () => {
+          await saveProjectToCloud(authUser.uid, proj);
+          clearProjectDirty(proj.id, snapshotUpdatedAt);
+        })();
+
+        inFlightSavesRef.current.set(projectId, savePromise);
+        try {
+          await savePromise;
+        } catch {
+          hadError = true;
+        } finally {
+          if (inFlightSavesRef.current.get(projectId) === savePromise) {
+            inFlightSavesRef.current.delete(projectId);
+          }
+        }
+      })
+    );
+
+    const remainingDirty = useStudioStore.getState().dirtyProjectIds;
+    if (hadError) {
+      setSaveStatus('offline');
+    } else if (remainingDirty.length === 0) {
+      setSaveStatus('saved');
+    } else {
+      // Another edit happened while saving; schedule follow-up flush
+      setSaveStatus('saving');
+    }
+  }, [accountStatus, authUser, clearProjectDirty, setSaveStatus]);
+
+  const flushPendingDeletes = useCallback(async () => {
+    if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
+    const ids = [...useStudioStore.getState().pendingDeleteProjectIds];
+    if (ids.length === 0) return;
+
+    await Promise.all(
+      ids.map(async (projectId) => {
+        if (inFlightDeletesRef.current.has(projectId)) return;
+        inFlightDeletesRef.current.add(projectId);
+        try {
+          await deleteProjectFromCloud(authUser.uid, projectId);
+          clearPendingDeleteProject(projectId);
+        } catch {
+          // Will retry on next online/hydration cycle
+        } finally {
+          inFlightDeletesRef.current.delete(projectId);
+        }
+      })
+    );
+  }, [accountStatus, authUser, clearPendingDeleteProject]);
+
+  // Debounced multi-project autosave when dirty projects change (never cancelled by switching projects)
   useEffect(() => {
     if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
-    const activeProject = projects.find((p) => p.id === activeProjectId);
-    if (!activeProject) return;
+    if (dirtyProjectIds.length === 0) return;
     setSaveStatus('saving');
-    const timer = setTimeout(async () => {
-      try {
-        await saveProjectToCloud(authUser.uid, activeProject);
-        setSaveStatus('saved');
-      } catch {
-        setSaveStatus('offline');
+    const timer = window.setTimeout(() => {
+      flushDirtyProjects().catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [accountStatus, authUser, dirtyProjectIds, flushDirtyProjects, setSaveStatus]);
+
+  // Flush dirty projects immediately on project switch or view mode change
+  useEffect(() => {
+    if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
+    if (useStudioStore.getState().dirtyProjectIds.length > 0) {
+      flushDirtyProjects().catch(() => undefined);
+    }
+  }, [activeProjectId, viewMode, accountStatus, authUser, flushDirtyProjects]);
+
+  // Process pending cloud deletions & retry sync on reconnect
+  useEffect(() => {
+    if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
+    if (pendingDeleteProjectIds.length > 0) {
+      flushPendingDeletes().catch(() => undefined);
+    }
+  }, [accountStatus, authUser, pendingDeleteProjectIds, flushPendingDeletes]);
+
+  // Flush on page hide / tab background / reconnect & warn if changes are unsaved on unload
+  useEffect(() => {
+    if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushDirtyProjects().catch(() => undefined);
+        flushPendingDeletes().catch(() => undefined);
       }
-    }, 1800);
-    return () => clearTimeout(timer);
-  }, [authUser, accountStatus, projects, activeProjectId, setSaveStatus]);
+    };
+    const handlePageHide = () => {
+      flushDirtyProjects().catch(() => undefined);
+      flushPendingDeletes().catch(() => undefined);
+    };
+    const handleOnline = () => {
+      flushDirtyProjects().catch(() => undefined);
+      flushPendingDeletes().catch(() => undefined);
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const s = useStudioStore.getState();
+      if (
+        s.dirtyProjectIds.length > 0 ||
+        s.pendingDeleteProjectIds.length > 0 ||
+        s.saveStatus === 'saving' ||
+        s.saveStatus === 'syncing' ||
+        inFlightSavesRef.current.size > 0
+      ) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [accountStatus, authUser, flushDirtyProjects, flushPendingDeletes]);
+
+  // Real active screen/writing/reading time tracker with idle cutoff
+  useEffect(() => {
+    if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
+    return startActiveTimeTracker({
+      uid: authUser.uid,
+      getContext: () => {
+        const s = useStudioStore.getState();
+        return {
+          isWriting: s.viewMode === 'editor',
+          isReading: s.isReadingAu,
+        };
+      },
+    });
+  }, [authUser, accountStatus]);
 
   const handleSignOut = async () => {
     try {
+      if (authUser?.emailVerified && accountStatus === 'active') {
+        await Promise.all([
+          flushDirtyProjects().catch(() => undefined),
+          flushPendingDeletes().catch(() => undefined),
+        ]);
+      }
       sessionStorage.removeItem(SESSION_START_KEY);
       await signOut(auth);
       setViewMode('dashboard');
       setUserRole('creator');
       setAccountStatus('active');
+      setSaveStatus('saved');
       setSupportModalOpen(false);
       setPublishModalOpen(false);
       setProfileModalOpen(false);
@@ -584,12 +784,18 @@ export default function App() {
       return;
     }
     const activeProject = projects.find((p) => p.id === activeProjectId);
-    if (!activeProject) return;
+    if (!activeProject && useStudioStore.getState().dirtyProjectIds.length === 0) return;
     try {
       setSaveStatus('syncing');
-      await saveProjectToCloud(authUser.uid, activeProject);
-      setSaveStatus('saved');
-      pushToast({ type: 'success', title: 'Project synced to cloud' });
+      await flushDirtyProjects();
+      await flushPendingDeletes();
+      if (activeProject && !useStudioStore.getState().dirtyProjectIds.includes(activeProject.id)) {
+        const snapUpdated = activeProject.updatedAt;
+        await saveProjectToCloud(authUser.uid, activeProject);
+        clearProjectDirty(activeProject.id, snapUpdated);
+      }
+      setSaveStatus(useStudioStore.getState().dirtyProjectIds.length === 0 ? 'saved' : 'offline');
+      pushToast({ type: 'success', title: 'Workspace synced to cloud' });
     } catch (err) {
       setSaveStatus('offline');
       pushToast({
@@ -691,6 +897,21 @@ export default function App() {
   const handleOpenAuById = async (publishId: string) => {
     const existing = visiblePublishedAus.find((a) => a.id === publishId);
     if (existing) {
+      if (!isPublishedAuAccessibleViaDirectLink(existing, authUser?.uid, isStaff)) {
+        if (isPublishedAuScheduledFuture(existing) && existing.scheduledPublishAt) {
+          pushToast({
+            type: 'warning',
+            title: 'This AU is scheduled for later',
+            message: `Opens ${new Date(existing.scheduledPublishAt).toLocaleString()}.`,
+          });
+        } else {
+          pushToast({
+            type: 'warning',
+            title: 'This AU is private or unavailable',
+          });
+        }
+        return;
+      }
       setReadingAu(existing);
       return;
     }
@@ -709,6 +930,21 @@ export default function App() {
       setPublicProfiles((prev) =>
         prev[fetched.authorId] ? prev : { ...prev, [fetched.authorId]: authorProfile }
       );
+    }
+    if (!isPublishedAuAccessibleViaDirectLink(fetched, authUser?.uid, isStaff)) {
+      if (isPublishedAuScheduledFuture(fetched) && fetched.scheduledPublishAt) {
+        pushToast({
+          type: 'warning',
+          title: 'This AU is scheduled for later',
+          message: `Opens ${new Date(fetched.scheduledPublishAt).toLocaleString()}.`,
+        });
+      } else {
+        pushToast({
+          type: 'warning',
+          title: 'This AU is private or unavailable',
+        });
+      }
+      return;
     }
     if (followingLoaded && profilesLoaded && !canViewAuthorWorks(fetched.authorId, authorProfile)) {
       pushToast({
@@ -933,6 +1169,7 @@ export default function App() {
                 userRole={effectiveRole}
                 myProfile={myProfile}
                 categories={websiteSettings.categories}
+                publishedAus={publishedAus}
                 onPublished={reloadPublishedAus}
               />
               <OnlineAuReaderModal
@@ -964,6 +1201,7 @@ export default function App() {
               />
               <NotificationsModal
                 notifications={myNotifications}
+                announcements={announcements}
                 onReload={reloadNotifications}
                 onOpenAuById={handleOpenAuById}
                 onViewProfile={(uid) => handleOpenProfile(uid)}
@@ -993,7 +1231,9 @@ export default function App() {
         authUser.emailVerified &&
         !isRestrictedStanding &&
         !isMaintenanceBlocked &&
+        !(viewMode === 'admin' && isStaff) &&
         !isProfileModalOpen &&
+        !hideAllProfileEffects &&
         myProfile?.profileEffect?.enabled &&
         myProfile.profileEffect.scope === 'site_wide' && (
           <ProfileEffectsOverlay

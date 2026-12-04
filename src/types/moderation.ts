@@ -185,7 +185,11 @@ export type ProfileEffectType =
   | 'confetti'
   | 'aurora'
   | 'butterflies'
-  | 'lanterns';
+  | 'lanterns'
+  | 'galaxy'
+  | 'diamond_sparkles'
+  | 'golden_aura'
+  | 'flame_aura';
 
 export type ProfileEffectIntensity = 'low' | 'medium' | 'high';
 export type ProfileEffectSize = 'small' | 'medium' | 'large' | 'huge';
@@ -232,9 +236,13 @@ export const PROFILE_EFFECT_OPTIONS: {
   { id: 'fireflies', label: 'Fireflies', emoji: '🌙', description: 'Soft bioluminescent glow orbs wandering in curves' },
   { id: 'shooting_stars', label: 'Shooting Stars', emoji: '☄️', description: 'Twinkling night sky with long glowing meteor trails' },
   { id: 'confetti', label: 'Confetti', emoji: '🎊', description: 'Mixed shapes and ribbons fluttering in celebration' },
-  { id: 'aurora', label: 'Aurora', emoji: '🌌', description: 'Sweeping northern lights curtains with shimmering rays', isNew: true },
-  { id: 'butterflies', label: 'Butterflies', emoji: '🦋', description: 'Iridescent articulated butterflies gliding across air', isNew: true },
-  { id: 'lanterns', label: 'Floating Lanterns', emoji: '🏮', description: 'Warm glowing sky lanterns drifting upward gently', isNew: true },
+  { id: 'aurora', label: 'Aurora', emoji: '🌠', description: 'Sweeping northern lights curtains with shimmering rays' },
+  { id: 'butterflies', label: 'Butterflies', emoji: '🦋', description: 'Iridescent articulated butterflies gliding across air' },
+  { id: 'lanterns', label: 'Floating Lanterns', emoji: '🏮', description: 'Warm glowing sky lanterns drifting upward gently' },
+  { id: 'galaxy', label: 'Galaxy', emoji: '🌌', description: 'Swirling cosmic nebula clouds & drifting starlight dust', isNew: true },
+  { id: 'diamond_sparkles', label: 'Diamond Sparkles', emoji: '💎', description: 'Prismatic faceted crystal glints flashing cleanly', isNew: true },
+  { id: 'golden_aura', label: 'Golden Aura', emoji: '👑', description: 'Warm gilded stardust filaments and halo luminescence', isNew: true },
+  { id: 'flame_aura', label: 'Flame Aura', emoji: '🔥', description: 'Buoyant rising ember sparks and flickering heat wisps', isNew: true },
 ];
 
 export type WriterStatsPrivacyLevel = 'public' | 'followers' | 'private';
@@ -750,4 +758,130 @@ export function sanitizeSafeHttpUrl(url: string | undefined | null): string {
     return '';
   }
   return '';
+}
+
+export type LeaderboardTimePeriod = 'today' | 'week' | 'month' | 'year' | 'all_time';
+
+export type WriterLevel =
+  | 'New Writer'
+  | 'Rising Writer'
+  | 'Popular Writer'
+  | 'Master Storyteller'
+  | 'Legendary Author';
+
+export type ReaderLevel =
+  | 'Beginner Reader'
+  | 'Casual Reader'
+  | 'Bookworm'
+  | 'Elite Reader'
+  | 'Legendary Reader';
+
+export interface PeriodBucketCounts {
+  readingMin?: number;
+  writingMin?: number;
+  screenMin?: number;
+  chapters?: number;
+  finished?: number;
+  reviews?: number;
+  helpful?: number;
+  comments?: number;
+  events?: number;
+}
+
+export interface UserActivityStatsRecord {
+  userId: string;
+  readingTimeMinutes: number;
+  writingTimeMinutes: number;
+  screenTimeMinutes: number;
+  dailyStreak: number;
+  longestStreak: number;
+  lastActiveDayKey: string;
+  chaptersRead: number;
+  ausFinished: number;
+  reviewsWritten: number;
+  helpfulCommentsCount: number;
+  commentsPostedCount: number;
+  likesGivenCount: number;
+  eventParticipation: number;
+  validReportPenalty: number;
+  dailyBuckets: Record<string, PeriodBucketCounts>;
+  weeklyBuckets: Record<string, PeriodBucketCounts>;
+  monthlyBuckets: Record<string, PeriodBucketCounts>;
+  yearlyBuckets: Record<string, PeriodBucketCounts>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WriterLeaderboardEntry {
+  rank: number;
+  userId: string;
+  displayName: string;
+  username: string;
+  photoURL?: string;
+  role: UserRole;
+  verifiedCreator?: boolean;
+  verifiedAdminBadge?: boolean;
+  ownerBadge?: boolean;
+  moderatorBadge?: boolean;
+  roleBadge?: string;
+  totalScore: number;
+  writerLevel: WriterLevel;
+  currentStreak: number;
+  publishedWorksCount: number;
+  publishedChaptersCount: number;
+  totalReads: number;
+  totalViews: number;
+  likesCount: number;
+  favoritesCount: number;
+  repostsCount: number;
+  commentsCount: number;
+  followersCount: number;
+  completionRatePct: number;
+  retentionRatePct: number;
+  averageRating: number;
+  consistentPublishingDays: number;
+  validReportPenalty: number;
+}
+
+export interface ReaderLeaderboardEntry {
+  rank: number;
+  userId: string;
+  displayName: string;
+  username: string;
+  photoURL?: string;
+  role: UserRole;
+  verifiedCreator?: boolean;
+  totalScore: number;
+  readerLevel: ReaderLevel;
+  readingTimeMinutes: number;
+  screenTimeMinutes: number;
+  currentStreak: number;
+  chaptersRead: number;
+  ausFinished: number;
+  readingConsistencyDays: number;
+  communityParticipation: number;
+  helpfulCommentsCount: number;
+  reviewsWritten: number;
+  eventParticipation: number;
+}
+
+export interface LeaderboardSnapshot {
+  periodId: LeaderboardTimePeriod;
+  periodKey: string;
+  computedAt: string;
+  writers: WriterLeaderboardEntry[];
+  readers: ReaderLeaderboardEntry[];
+}
+
+export interface AuReviewRecord {
+  userId: string;
+  publishId: string;
+  authorName: string;
+  authorUsername?: string;
+  authorPhotoUrl?: string;
+  rating: number;
+  reviewText: string;
+  helpfulCount: number;
+  createdAt: string;
+  updatedAt: string;
 }

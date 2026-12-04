@@ -11,18 +11,22 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Crop,
   Crown,
   Edit3,
   ExternalLink,
   Eye,
+  FileEdit,
   Flag,
+  Flame,
   Globe,
   Heart,
   ImagePlus,
   Link2,
   Lock,
+  Monitor,
   Move,
   Palette,
   Pin,
@@ -36,6 +40,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Trophy,
   UserCheck,
   UserPlus,
   Users,
@@ -68,6 +73,11 @@ import {
 } from '../../lib/writerStatsSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
+  fetchLeaderboardsSnapshot,
+  formatDurationMinutes,
+  subscribeActivityStats,
+} from '../../lib/leaderboardSync';
+import {
   DEFAULT_PRIVACY_SETTINGS,
   DEFAULT_PROFILE_EFFECT,
   DEFAULT_STATS_PRIVACY,
@@ -75,13 +85,16 @@ import {
   isStaffRole,
   ProfileEffectSettings,
   PublicProfileRecord,
+  ReaderLeaderboardEntry,
   sanitizeSafeHttpUrl,
   SocialLinks,
   StatsPrivacySettings,
   ThemePreference,
+  UserActivityStatsRecord,
   UserPrivacySettings,
   VerificationRequestRecord,
   WRITING_STATUS_OPTIONS,
+  WriterLeaderboardEntry,
   WritingStatus,
 } from '../../types/moderation';
 import { RoleTag } from '../RoleTag';
@@ -241,6 +254,7 @@ export function ProfileModal({
     setViewingProfileUid,
     setReportModalTarget,
     setUiTheme,
+    projects,
     pushToast,
   } = useStudioStore();
 
@@ -277,6 +291,11 @@ export function ProfileModal({
   const [followBusy, setFollowBusy] = useState(false);
   const [handlingRequestUid, setHandlingRequestUid] = useState<string | null>(null);
   const [loadingSocial, setLoadingSocial] = useState(false);
+  const [activityStats, setActivityStats] = useState<UserActivityStatsRecord | null>(null);
+  const [rankSnapshot, setRankSnapshot] = useState<{
+    writer: WriterLeaderboardEntry | null;
+    reader: ReaderLeaderboardEntry | null;
+  }>({ writer: null, reader: null });
   const activeTargetRef = useRef(targetUid);
   activeTargetRef.current = targetUid;
 
@@ -514,6 +533,34 @@ export function ProfileModal({
   }, [isProfileModalOpen, targetUid, loadSocialData]);
 
   useEffect(() => {
+    if (!isProfileModalOpen || !targetUid) {
+      setActivityStats(null);
+      return;
+    }
+    const unsub = subscribeActivityStats(targetUid, setActivityStats);
+    let cancelled = false;
+    fetchLeaderboardsSnapshot('all_time', {
+      uid: authUser.uid,
+      isStaff: isStaffRole(userRole),
+      aus: publishedAus,
+      profiles: Object.values(publicProfiles),
+    })
+      .then((snap) => {
+        if (cancelled) return;
+        setRankSnapshot({
+          writer: snap.writers.find((w) => w.userId === targetUid) || null,
+          reader: snap.readers.find((r) => r.userId === targetUid) || null,
+        });
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [isProfileModalOpen, targetUid, authUser.uid, userRole, publishedAus, publicProfiles]);
+
+  useEffect(() => {
     if (!profile) return;
     const next = buildFormFromProfile(profile);
     setInitialForm(next);
@@ -551,6 +598,7 @@ export function ProfileModal({
   );
 
   const userAus = useMemo(() => {
+    const now = Date.now();
     return publishedAus
       .filter((au) => {
         if (au.authorId !== targetUid) return false;
@@ -558,6 +606,10 @@ export function ProfileModal({
           if (au.isDraft || au.archived || au.shadowHidden) return false;
           if (au.moderationStatus === 'removed' || au.moderationStatus === 'hidden') return false;
           if (au.visibility !== 'public') return false;
+          if (au.scheduledPublishAt) {
+            const ts = new Date(au.scheduledPublishAt).getTime();
+            if (!Number.isNaN(ts) && ts > now) return false;
+          }
         }
         return true;
       })
@@ -2667,37 +2719,173 @@ export function ProfileModal({
                 )}
               </div>
 
-              {/* Creator Stats Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
-                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">Followers · Following</div>
-                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
-                    {followers.length} · {following.length}
+              {/* Creator & Community Statistics Grid */}
+              {(() => {
+                const publishedWorksOnly = userAus.filter((a) => !a.isDraft);
+                const publishedProjectIds = new Set(
+                  publishedAus
+                    .filter((a) => a.authorId === targetUid && !a.isDraft)
+                    .map((a) => a.projectId)
+                );
+                const ownerDraftCount = isOwnProfile
+                  ? publishedAus.filter((a) => a.authorId === targetUid && a.isDraft).length +
+                    projects.filter((p) => !publishedProjectIds.has(p.id) && !p.isArchived).length
+                  : 0;
+                const badgeCount = [
+                  displayedProfile?.verifiedCreator,
+                  displayedProfile?.verifiedAdminBadge,
+                  displayedProfile?.ownerBadge,
+                  displayedProfile?.moderatorBadge,
+                  Boolean(displayedProfile?.roleBadge?.trim()),
+                  isStaffRole(displayedProfile?.role),
+                ].filter(Boolean).length;
+
+                return (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider">
+                          Followers · Following
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {followers.length} · {following.length}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider">
+                          Published · Views
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {publishedWorksOnly.length} AUs ·{' '}
+                          {hideActivityStats ? 'Hidden' : metrics.totalViews.toLocaleString()}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                          <Heart className="w-3 h-3 text-rose-400" /> Likes ·{' '}
+                          <Star className="w-3 h-3 text-amber-400" /> Favs
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {hideActivityStats
+                            ? 'Hidden'
+                            : `${metrics.totalLikes} · ${metrics.totalFavorites}`}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                          <Calendar className="w-3 h-3 text-sky-400" /> Joined · Badges
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {joinDateLabel} · {earnedAchievements.length} ach · {badgeCount} badges
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Active Time, Streaks & Rank Row */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                          <BookOpen className="w-3 h-3 text-emerald-400" /> Reading Time
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {hideActivityStats
+                            ? 'Hidden'
+                            : formatDurationMinutes(activityStats?.readingTimeMinutes || 0)}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-sky-400" /> Writing Time
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {hideActivityStats
+                            ? 'Hidden'
+                            : formatDurationMinutes(activityStats?.writingTimeMinutes || 0)}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                          <Monitor className="w-3 h-3 text-indigo-400" /> Total Screen Time
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {hideActivityStats
+                            ? 'Hidden'
+                            : formatDurationMinutes(activityStats?.screenTimeMinutes || 0)}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
+                        <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                          <Flame className="w-3 h-3 text-amber-400" /> Streak · Longest
+                        </div>
+                        <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                          {hideActivityStats
+                            ? 'Hidden'
+                            : `${activityStats?.dailyStreak || 0}d · Best ${
+                                activityStats?.longestStreak || 0
+                              }d`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Global Ranks & Owner-Only Private Drafts */}
+                    <div
+                      className={`grid grid-cols-1 ${
+                        isOwnProfile ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                      } gap-2.5`}
+                    >
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                            <Trophy className="w-3 h-3 text-amber-400" /> Writer Rank & Level
+                          </div>
+                          <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5 truncate">
+                            {hideActivityStats
+                              ? 'Hidden'
+                              : rankSnapshot.writer
+                                ? `#${rankSnapshot.writer.rank} · ${rankSnapshot.writer.writerLevel}`
+                                : `Lv.${metrics.level} · New Writer`}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                            <BookOpen className="w-3 h-3 text-emerald-400" /> Reader Rank & Level
+                          </div>
+                          <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5 truncate">
+                            {hideActivityStats
+                              ? 'Hidden'
+                              : rankSnapshot.reader
+                                ? `#${rankSnapshot.reader.rank} · ${rankSnapshot.reader.readerLevel}`
+                                : 'Unranked · Beginner Reader'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {isOwnProfile && (
+                        <div className="p-2.5 rounded-xl border border-amber-500/35 bg-amber-500/[0.07] flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[10px] text-amber-700 dark:text-amber-300 uppercase tracking-wider font-semibold flex items-center gap-1">
+                              <Lock className="w-3 h-3" /> Private Drafts
+                            </div>
+                            <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
+                              {ownerDraftCount} {ownerDraftCount === 1 ? 'Draft' : 'Drafts'}
+                            </div>
+                          </div>
+                          <FileEdit className="w-4 h-4 text-amber-500 dark:text-amber-400 shrink-0" />
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
-                  <div className="text-[10px] text-slate-500 uppercase tracking-wider">Published · Views</div>
-                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
-                    {userAus.length} AUs · {hideActivityStats ? 'Hidden' : metrics.totalViews.toLocaleString()}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
-                  <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                    <Heart className="w-3 h-3 text-rose-400" /> Likes · <Star className="w-3 h-3 text-amber-400" /> Favs
-                  </div>
-                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
-                    {hideActivityStats ? 'Hidden' : `${metrics.totalLikes} · ${metrics.totalFavorites}`}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]">
-                  <div className="text-[10px] text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                    <Calendar className="w-3 h-3 text-sky-400" /> Joined · Level
-                  </div>
-                  <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
-                    {joinDateLabel} · Lv.{metrics.level}
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Social Links & Website */}
               {(safeWebsite ||

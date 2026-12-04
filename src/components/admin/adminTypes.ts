@@ -66,6 +66,7 @@ export interface AdminWorkspaceContext {
   can: (perm: PermissionKey) => boolean;
   requestConfirm: (req: AdminConfirmRequest) => void;
   refreshAll: () => Promise<void>;
+  loading: boolean;
   users: AdminUserRecord[];
   invites: AdminInviteRecord[];
   publishedAus: PublishedAuRecord[];

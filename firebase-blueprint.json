@@ -408,7 +408,7 @@
         "featured": { "type": "boolean" },
         "isDraft": { "type": "boolean" },
         "archived": { "type": "boolean" },
-        "scheduledPublishAt": { "type": "string", "maxLength": 64 },
+        "scheduledPublishAt": { "type": "string", "format": "date-time" },
         "moderationStatus": { "type": "string", "enum": ["active", "hidden", "removed", "archived"] },
         "moderationReason": { "type": "string", "maxLength": 400 },
         "commentsLocked": { "type": "boolean" },
@@ -420,6 +420,9 @@
         "commentsCount": { "type": "number" },
         "viewsCount": { "type": "number" },
         "sharesCount": { "type": "number" },
+        "ratingSum": { "type": "number" },
+        "ratingCount": { "type": "number" },
+        "completedReadsCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -454,6 +457,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "authorId", "authorName", "authorRole", "text", "createdAt"]
+    },
+    "PublishedAUReview": {
+      "title": "PublishedAUReview",
+      "description": "Reader star rating (1-5) and written review stored under /published_aus/{publishId}/reviews/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "publishId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorUsername": { "type": "string", "maxLength": 64 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 250000 },
+        "rating": { "type": "number", "minimum": 1, "maximum": 5 },
+        "reviewText": { "type": "string", "maxLength": 1200 },
+        "helpfulCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "publishId", "authorName", "rating", "reviewText", "createdAt", "updatedAt"]
     },
     "Report": {
       "title": "Report",
@@ -700,6 +721,49 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "visibility", "createdAt", "updatedAt"]
+    },
+    "ActivityStats": {
+      "title": "ActivityStats",
+      "description": "Per-user reading/writing/screen time, daily & longest streaks, period buckets, and report penalties under /activity_stats/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "readingTimeMinutes": { "type": "number" },
+        "writingTimeMinutes": { "type": "number" },
+        "screenTimeMinutes": { "type": "number" },
+        "dailyStreak": { "type": "number" },
+        "longestStreak": { "type": "number" },
+        "lastActiveDayKey": { "type": "string", "maxLength": 16 },
+        "chaptersRead": { "type": "number" },
+        "ausFinished": { "type": "number" },
+        "reviewsWritten": { "type": "number" },
+        "helpfulCommentsCount": { "type": "number" },
+        "commentsPostedCount": { "type": "number" },
+        "likesGivenCount": { "type": "number" },
+        "eventParticipation": { "type": "number" },
+        "validReportPenalty": { "type": "number" },
+        "dailyBuckets": { "type": "object" },
+        "weeklyBuckets": { "type": "object" },
+        "monthlyBuckets": { "type": "object" },
+        "yearlyBuckets": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "readingTimeMinutes", "writingTimeMinutes", "screenTimeMinutes", "dailyStreak", "longestStreak", "chaptersRead", "ausFinished", "reviewsWritten", "validReportPenalty", "createdAt", "updatedAt"]
+    },
+    "LeaderboardCache": {
+      "title": "LeaderboardCache",
+      "description": "Shared leaderboard snapshot cache per time period stored under /leaderboard_cache/{periodId}.",
+      "type": "object",
+      "properties": {
+        "periodId": { "type": "string", "enum": ["today", "week", "month", "year", "all_time"] },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "writersJson": { "type": "string", "maxLength": 350000 },
+        "readersJson": { "type": "string", "maxLength": 350000 },
+        "computedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["periodId", "periodKey", "writersJson", "readersJson", "computedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -783,6 +847,10 @@
       "schema": { "$ref": "#/entities/PublishedAUInteraction" },
       "description": "Likes on a specific comment."
     },
+    "/published_aus/{publishId}/reviews/{userId}": {
+      "schema": { "$ref": "#/entities/PublishedAUReview" },
+      "description": "Reader star ratings and reviews on a published AU."
+    },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/Report" },
       "description": "Confidential user reports visible only to staff and the reporter."
@@ -830,6 +898,14 @@
     "/writer_stats/{userId}": {
       "schema": { "$ref": "#/entities/WriterStats" },
       "description": "Pre-aggregated writer statistics and privacy controls per creator."
+    },
+    "/activity_stats/{userId}": {
+      "schema": { "$ref": "#/entities/ActivityStats" },
+      "description": "Per-user reading, writing, screen time, daily streaks, and community activity metrics."
+    },
+    "/leaderboard_cache/{periodId}": {
+      "schema": { "$ref": "#/entities/LeaderboardCache" },
+      "description": "Cached Top Writers & Top Readers snapshots per leaderboard time period."
     }
   }
 }

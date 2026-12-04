@@ -12,9 +12,19 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   PermissionKey,
   RolePermissionsMatrix,
+  UserRole,
 } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
 import { RoleTag } from '../RoleTag';
+import {
+  AdminActionButton,
+  AdminCard,
+  AdminEmptyState,
+  AdminFilterChips,
+  AdminSkeleton,
+  AdminToggle,
+  useSuccessPulse,
+} from './AdminPrimitives';
 
 export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const { pushToast } = useStudioStore();
@@ -22,6 +32,8 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     ctx.settings.rolePermissions || DEFAULT_ROLE_PERMISSIONS
   );
   const [saving, setSaving] = useState(false);
+  const savePulse = useSuccessPulse();
+  const [mobileRole, setMobileRole] = useState<UserRole>('admin');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
   const togglePerm = (role: string, perm: PermissionKey) => {
@@ -53,6 +65,7 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         reason: 'Updated configurable role permissions across platform roles',
       });
       pushToast({ type: 'success', title: 'Role permissions matrix saved' });
+      savePulse.triggerSuccess();
       ctx.onSettingsChanged?.();
       await ctx.refreshAll();
     } catch (err) {
@@ -100,10 +113,19 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     }
   };
 
+  if (ctx.loading) {
+    return (
+      <div className="space-y-6">
+        <AdminSkeleton variant="cards" count={4} />
+        <AdminSkeleton variant="list" count={3} />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Configurable Role Permissions Matrix */}
-      <div className="p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-4">
+      <AdminCard className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold font-display text-white flex items-center gap-2">
@@ -115,19 +137,56 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
             </p>
           </div>
           {ctx.can('manage_admins') && (
-            <button
-              type="button"
-              disabled={saving}
+            <AdminActionButton
+              variant="primary"
+              loading={saving}
+              success={savePulse.success}
               onClick={handleSaveMatrix}
-              className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
             >
-              <Save className="w-3.5 h-3.5" />
+              <Save className="w-4 h-4 shrink-0" />
               {saving ? 'Saving...' : 'Save Role Matrix'}
-            </button>
+            </AdminActionButton>
           )}
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Role Selector + Smooth Animated Toggles */}
+        <div className="md:hidden space-y-3">
+          <AdminFilterChips
+            layoutId="adminMobileRoleChips"
+            value={mobileRole}
+            onChange={(val) => setMobileRole(val)}
+            options={CONFIGURABLE_ROLES.map((r) => ({
+              value: r.role,
+              label: r.label,
+            }))}
+          />
+          <div className="space-y-2">
+            {ALL_PERMISSIONS.map((perm) => {
+              const enabled =
+                mobileRole === 'owner' ? true : Boolean(matrix[mobileRole]?.[perm.key]);
+              const locked = mobileRole === 'owner' || !ctx.can('manage_admins');
+              return (
+                <div
+                  key={perm.key}
+                  className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white">{perm.label}</div>
+                    <div className="text-[10px] text-slate-400">{perm.group}</div>
+                  </div>
+                  <AdminToggle
+                    checked={enabled}
+                    disabled={locked}
+                    onChange={() => togglePerm(mobileRole, perm.key)}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Desktop Matrix Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-white/10 text-slate-400">
@@ -151,19 +210,19 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       r.role === 'owner' ? true : Boolean(matrix[r.role]?.[perm.key]);
                     const locked = r.role === 'owner' || !ctx.can('manage_admins');
                     return (
-                      <td key={r.role} className="py-2.5 px-2 text-center">
+                      <td key={r.role} className="py-2 px-1.5 text-center">
                         <button
                           type="button"
                           disabled={locked}
                           onClick={() => togglePerm(r.role, perm.key)}
-                          className={`w-6 h-6 rounded-md inline-flex items-center justify-center border transition-colors ${
+                          className={`min-h-[44px] min-w-[44px] rounded-[12px] inline-flex items-center justify-center border transition-[transform,background-color,border-color] duration-200 ease-out active:scale-[0.97] ${
                             enabled
-                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.2)]'
                               : 'bg-white/[0.02] border-white/10 text-slate-600'
-                          } ${locked ? 'opacity-60 cursor-not-allowed' : 'hover:border-sky-300'}`}
+                          } ${locked ? 'opacity-55 cursor-not-allowed' : 'hover:border-sky-300'}`}
                           title={`${r.label}: ${perm.label}`}
                         >
-                          {enabled ? <Check className="w-3.5 h-3.5" /> : null}
+                          {enabled ? <Check className="w-4 h-4" /> : null}
                         </button>
                       </td>
                     );
@@ -173,10 +232,10 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
             </tbody>
           </table>
         </div>
-      </div>
+      </AdminCard>
 
       {/* Verification Requests Queue */}
-      <div className="p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-4">
+      <AdminCard className="p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold font-display text-white flex items-center gap-2">
@@ -190,15 +249,17 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         </div>
 
         {ctx.verificationRequests.length === 0 ? (
-          <div className="text-xs text-slate-400 py-8 text-center border border-dashed border-white/10 rounded-xl">
-            No creator verification requests submitted yet.
-          </div>
+          <AdminEmptyState
+            Icon={BadgeCheck}
+            title="No verification requests"
+            description="Creator applications for the Verified badge will appear here when submitted."
+          />
         ) : (
           <div className="space-y-3">
             {ctx.verificationRequests.map((req) => (
               <div
                 key={req.id}
-                className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-2.5"
+                className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -221,40 +282,38 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 <p className="text-xs text-slate-200">{req.reason}</p>
 
                 {req.status === 'pending' && ctx.can('manage_verification_requests') && (
-                  <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-white/10">
+                  <div className="flex flex-col sm:flex-row gap-2.5 pt-2 border-t border-white/10">
                     <input
                       value={noteDrafts[req.id] || ''}
                       onChange={(e) =>
                         setNoteDrafts((prev) => ({ ...prev, [req.id]: e.target.value }))
                       }
                       placeholder="Optional reviewer note..."
-                      className="flex-1 px-3 py-1.5 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
+                      className="flex-1 min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
                     />
-                    <button
-                      type="button"
+                    <AdminActionButton
+                      variant="primary"
                       onClick={() =>
                         handleReviewVerification(req.id, req.userId, req.userName, true)
                       }
-                      className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/30 flex items-center gap-1"
                     >
-                      <Check className="w-3.5 h-3.5" /> Approve & Verify
-                    </button>
-                    <button
-                      type="button"
+                      <Check className="w-4 h-4" /> Approve & Verify
+                    </AdminActionButton>
+                    <AdminActionButton
+                      variant="danger"
                       onClick={() =>
                         handleReviewVerification(req.id, req.userId, req.userName, false)
                       }
-                      className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 flex items-center gap-1"
                     >
-                      <X className="w-3.5 h-3.5" /> Reject
-                    </button>
+                      <X className="w-4 h-4" /> Reject
+                    </AdminActionButton>
                   </div>
                 )}
               </div>
             ))}
           </div>
         )}
-      </div>
+      </AdminCard>
     </div>
   );
 }

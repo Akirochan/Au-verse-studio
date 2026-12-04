@@ -517,3 +517,224 @@ export const SEED_ASSETS: MediaAsset[] = [
     createdAt: now,
   },
 ];
+
+export const FIXED_SEED_PROJECT_IDS = new Set(SEED_PROJECTS.map((p) => p.id));
+
+export function cleanUserScope(userUid: string): string {
+  const cleaned = userUid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+  return cleaned || 'user';
+}
+
+function makeUniqueId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function deriveScopedId(
+  originalId: string,
+  prefix: string,
+  scope: string,
+  index: number
+): string {
+  const safeOrig = originalId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const alreadyScoped = `${prefix}_${scope}_`;
+  if (safeOrig.startsWith(alreadyScoped)) return safeOrig.slice(0, 120);
+  const stripped = safeOrig.replace(/^(proj|char|panel|ver)_/, '');
+  const candidate = `${prefix}_${scope}_${stripped || index}`;
+  return candidate.slice(0, 120);
+}
+
+function remapPanelCharacterRefs(
+  panel: Panel,
+  charMap: Map<string, string>,
+  nextProjectId: string,
+  nextPanelId: string
+): Panel {
+  const mapChar = (id: string | undefined): string => {
+    if (!id) return '';
+    return charMap.get(id) ?? id;
+  };
+  const payload = {
+    ...panel.payload,
+    povCharacterId: mapChar(panel.payload.povCharacterId),
+    headerCharacterId: mapChar(panel.payload.headerCharacterId),
+    postAuthorId: mapChar(panel.payload.postAuthorId),
+    ...(panel.payload.xRepostedByCharacterId
+      ? { xRepostedByCharacterId: mapChar(panel.payload.xRepostedByCharacterId) }
+      : {}),
+    ...(panel.payload.xQuoteOriginalCharacterId
+      ? { xQuoteOriginalCharacterId: mapChar(panel.payload.xQuoteOriginalCharacterId) }
+      : {}),
+    profileCharacterId: mapChar(panel.payload.profileCharacterId),
+    storyCharacterId: mapChar(panel.payload.storyCharacterId),
+    callCharacterId: mapChar(panel.payload.callCharacterId),
+    messages: (panel.payload.messages || []).map((m) => ({
+      ...m,
+      senderId: mapChar(m.senderId),
+    })),
+    postReplies: (panel.payload.postReplies || []).map((r) => ({
+      ...r,
+      authorId: mapChar(r.authorId),
+    })),
+    ...(panel.payload.igInstantReactions
+      ? {
+          igInstantReactions: panel.payload.igInstantReactions.map((r) => ({
+            ...r,
+            characterId: mapChar(r.characterId),
+          })),
+        }
+      : {}),
+    inboxItems: (panel.payload.inboxItems || []).map((item) => ({
+      ...item,
+      characterId: mapChar(item.characterId),
+    })),
+  };
+
+  const style = {
+    ...panel.style,
+    typingCharacterId: mapChar(panel.style.typingCharacterId),
+    ...(panel.style.notificationBanner
+      ? {
+          notificationBanner: {
+            ...panel.style.notificationBanner,
+            ...(panel.style.notificationBanner.characterId
+              ? { characterId: mapChar(panel.style.notificationBanner.characterId) }
+              : {}),
+          },
+        }
+      : {}),
+  };
+
+  return {
+    ...panel,
+    id: nextPanelId,
+    projectId: nextProjectId,
+    payload,
+    style,
+  };
+}
+
+export function remapProjectWithUniqueIds(
+  source: Project,
+  opts: { mode: 'scope' | 'unique'; scope?: string; nameOverride?: string; touchTimestamps?: boolean }
+): Project {
+  const cloned: Project = JSON.parse(JSON.stringify(source));
+  const nowIso = new Date().toISOString();
+  const scope = opts.scope ? cleanUserScope(opts.scope) : 'copy';
+
+  const nextProjectId =
+    opts.mode === 'scope'
+      ? deriveScopedId(cloned.id, 'proj', scope, 0)
+      : makeUniqueId('proj');
+
+  const charIdMap = new Map<string, string>();
+  cloned.characters.forEach((c, idx) => {
+    const nextCharId =
+      opts.mode === 'scope'
+        ? deriveScopedId(c.id, 'char', scope, idx)
+        : makeUniqueId('char');
+    charIdMap.set(c.id, nextCharId);
+  });
+
+  const nextCharacters: Character[] = cloned.characters.map((c) => {
+    const nextId = charIdMap.get(c.id) || c.id;
+    return {
+      ...c,
+      id: nextId,
+      projectId: nextProjectId,
+      relationships: (c.relationships || []).map((rel) => ({
+        ...rel,
+        targetCharacterId: charIdMap.get(rel.targetCharacterId) ?? rel.targetCharacterId,
+      })),
+      ...(opts.touchTimestamps ? { createdAt: nowIso, updatedAt: nowIso } : {}),
+    };
+  });
+
+  const nextPanels: Panel[] = cloned.panels.map((p, idx) => {
+    const nextPanelId =
+      opts.mode === 'scope'
+        ? deriveScopedId(p.id, 'panel', scope, idx)
+        : makeUniqueId('panel');
+    const remapped = remapPanelCharacterRefs(p, charIdMap, nextProjectId, nextPanelId);
+    return opts.touchTimestamps
+      ? { ...remapped, createdAt: nowIso, updatedAt: nowIso }
+      : remapped;
+  });
+
+  const nextVersions = (cloned.versions || []).map((v, vIdx) => {
+    const nextVerId =
+      opts.mode === 'scope'
+        ? deriveScopedId(v.id, 'ver', scope, vIdx)
+        : makeUniqueId('ver');
+    return {
+      ...v,
+      id: nextVerId,
+      projectId: nextProjectId,
+      characters: (v.characters || []).map((vc) => ({
+        ...vc,
+        id: charIdMap.get(vc.id) ?? vc.id,
+        projectId: nextProjectId,
+        relationships: (vc.relationships || []).map((rel) => ({
+          ...rel,
+          targetCharacterId: charIdMap.get(rel.targetCharacterId) ?? rel.targetCharacterId,
+        })),
+      })),
+      panels: (v.panels || []).map((vp, pIdx) => {
+        const mappedPanelId = nextPanels[pIdx]?.id || makeUniqueId('panel');
+        return remapPanelCharacterRefs(vp, charIdMap, nextProjectId, mappedPanelId);
+      }),
+    };
+  });
+
+  return {
+    ...cloned,
+    id: nextProjectId,
+    ...(opts.nameOverride ? { name: opts.nameOverride } : {}),
+    panels: nextPanels,
+    characters: nextCharacters,
+    versions: nextVersions,
+    ...(opts.touchTimestamps ? { createdAt: nowIso, updatedAt: nowIso } : {}),
+  };
+}
+
+export function createStarterProjectsForUser(userUid: string): Project[] {
+  const scope = cleanUserScope(userUid);
+  return SEED_PROJECTS.map((seed) =>
+    remapProjectWithUniqueIds(seed, { mode: 'scope', scope, touchTimestamps: true })
+  );
+}
+
+function normalizeForSeedCompare(project: Project) {
+  return {
+    name: project.name,
+    description: project.description,
+    category: project.category,
+    folderId: project.folderId,
+    tags: project.tags,
+    isFavorite: project.isFavorite,
+    isArchived: project.isArchived,
+    coverColor: project.coverColor,
+    panelSignatures: project.panels.map((p) => ({
+      title: p.title,
+      category: p.category,
+      skin: p.skin,
+      order: p.order,
+      x: p.x,
+      y: p.y,
+      width: p.width,
+      locked: p.locked,
+      hidden: p.hidden,
+      appearance: p.appearance,
+      msgCount: p.payload.messages?.length || 0,
+      postText: p.payload.postText,
+    })),
+    charNames: project.characters.map((c) => `${c.name}|${c.username}|${c.bio}`),
+  };
+}
+
+export function isUntouchedStarterProject(project: Project): boolean {
+  const norm = JSON.stringify(normalizeForSeedCompare(project));
+  return SEED_PROJECTS.some(
+    (seed) => JSON.stringify(normalizeForSeedCompare(seed)) === norm
+  );
+}
+

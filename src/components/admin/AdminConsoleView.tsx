@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { motion, MotionConfig } from 'motion/react';
 import {
   ArrowLeft,
   Bell,
@@ -10,11 +10,13 @@ import {
   LayoutDashboard,
   Lock,
   Megaphone,
+  Menu,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
   Users,
+  X,
 } from 'lucide-react';
 import {
   AdminInviteRecord,
@@ -61,6 +63,11 @@ import {
 import { BrandLogo } from '../BrandLogo';
 import { RoleTag } from '../RoleTag';
 import {
+  ADMIN_EASE,
+  AdminActionButton,
+  AdminBottomSheet,
+} from './AdminPrimitives';
+import {
   AdminConfirmRequest,
   AdminTabKey,
   AdminWorkspaceContext,
@@ -105,6 +112,8 @@ export function AdminConsoleView({
 
   const [tab, setTab] = useState<AdminTabKey>('overview');
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [invites, setInvites] = useState<AdminInviteRecord[]>([]);
@@ -130,6 +139,7 @@ export function AdminConsoleView({
   const [confirmReq, setConfirmReq] = useState<AdminConfirmRequest | null>(null);
   const [confirmReason, setConfirmReason] = useState('');
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmSuccess, setConfirmSuccess] = useState(false);
 
   const isFullAdmin = isFullAdminRole(userRole);
 
@@ -174,6 +184,7 @@ export function AdminConsoleView({
       }
     } finally {
       setLoading(false);
+      setHasLoadedOnce(true);
     }
   }, [authUser.uid, isFullAdmin, isStaff]);
 
@@ -200,6 +211,7 @@ export function AdminConsoleView({
   const requestConfirm = useCallback((req: AdminConfirmRequest) => {
     setConfirmReq(req);
     setConfirmReason(req.defaultReason || '');
+    setConfirmSuccess(false);
   }, []);
 
   const ctx: AdminWorkspaceContext = {
@@ -208,6 +220,7 @@ export function AdminConsoleView({
     can,
     requestConfirm,
     refreshAll,
+    loading: loading && !hasLoadedOnce,
     users,
     invites,
     publishedAus,
@@ -238,26 +251,43 @@ export function AdminConsoleView({
   const navItems: {
     key: AdminTabKey;
     label: string;
+    shortLabel: string;
     Icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }[] = [
-    { key: 'overview', label: 'Dashboard Overview', Icon: LayoutDashboard },
-    { key: 'users', label: 'Users & Sessions', Icon: Users, badge: users.length },
-    { key: 'roles', label: 'Roles & Verification', Icon: UserCheck },
-    { key: 'moderation', label: 'Content Moderation', Icon: FileText },
-    { key: 'reports', label: 'Reports & Appeals', Icon: Flag, badge: openReportsCount },
-    { key: 'announcements', label: 'Announcements', Icon: Megaphone },
-    { key: 'notifications', label: 'Staff Alerts', Icon: Bell, badge: unreadAdminAlerts },
-    { key: 'audit', label: 'Audit Logs', Icon: History },
-    { key: 'website', label: 'Website & Support', Icon: Globe },
+    { key: 'overview', label: 'Dashboard Overview', shortLabel: 'Overview', Icon: LayoutDashboard },
+    { key: 'users', label: 'Users & Sessions', shortLabel: 'Users', Icon: Users, badge: users.length },
+    { key: 'roles', label: 'Roles & Verification', shortLabel: 'Roles', Icon: UserCheck },
+    { key: 'moderation', label: 'Content Moderation', shortLabel: 'Content', Icon: FileText },
+    { key: 'reports', label: 'Reports & Appeals', shortLabel: 'Reports', Icon: Flag, badge: openReportsCount },
+    { key: 'announcements', label: 'Announcements', shortLabel: 'Announce', Icon: Megaphone },
+    { key: 'notifications', label: 'Staff Alerts', shortLabel: 'Alerts', Icon: Bell, badge: unreadAdminAlerts },
+    { key: 'audit', label: 'Audit Logs', shortLabel: 'Audit', Icon: History },
+    { key: 'website', label: 'Website & Support', shortLabel: 'Website', Icon: Globe },
   ];
+
+  const mobilePrimaryKeys: AdminTabKey[] = ['overview', 'users', 'reports', 'moderation'];
+  const mobilePrimaryNav = navItems.filter((item) => mobilePrimaryKeys.includes(item.key));
+  const mobileSecondaryNav = navItems.filter((item) => !mobilePrimaryKeys.includes(item.key));
+  const secondaryActive = mobileSecondaryNav.some((i) => i.key === tab);
+
+  const handleSelectTab = (next: AdminTabKey) => {
+    setTab(next);
+    setMobileMoreOpen(false);
+  };
 
   // Keyboard shortcuts 1-9 for tabs, Escape for modal
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && confirmReq) {
-        setConfirmReq(null);
-        return;
+      if (e.key === 'Escape') {
+        if (confirmReq && !confirmBusy) {
+          setConfirmReq(null);
+          return;
+        }
+        if (mobileMoreOpen) {
+          setMobileMoreOpen(false);
+          return;
+        }
       }
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) {
         return;
@@ -273,255 +303,420 @@ export function AdminConsoleView({
 
   if (!isStaff) {
     return (
-      <div className="min-h-screen bg-[#060B17] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
-        <ShieldAlert className="w-12 h-12 text-rose-400" />
-        <h1 className="text-xl font-bold font-display">Staff Clearance Required</h1>
-        <p className="text-xs text-slate-400 max-w-md">
-          The AUVERSE Admin Console is isolated from the creator workspace and reserved for authorized staff roles.
-        </p>
-        <button
-          type="button"
-          onClick={onExitAdmin}
-          className="px-4 py-2 rounded-xl bg-sky-500 text-slate-950 text-xs font-semibold"
-        >
-          Return to Studio
-        </button>
-      </div>
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#060B17] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
+          <ShieldAlert className="w-12 h-12 text-rose-400" />
+          <h1 className="text-xl font-bold font-display">Staff Clearance Required</h1>
+          <p className="text-xs text-slate-400 max-w-md">
+            The AUVERSE Admin Console is isolated from the creator workspace and reserved for authorized staff roles.
+          </p>
+          <AdminActionButton variant="primary" onClick={onExitAdmin}>
+            Return to Studio
+          </AdminActionButton>
+        </div>
+      </MotionConfig>
     );
   }
 
   // Optional 2FA Gate if enabled on this staff account
   if (currentUserRecord?.twoFactorEnabled && !twoFactorVerified) {
     return (
-      <div className="min-h-screen bg-[#060B17] text-white flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-3xl bg-[#0B1528]/90 border border-sky-400/30 p-7 space-y-5 shadow-2xl backdrop-blur-xl">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-sky-500/20 text-sky-300">
-              <Lock className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold font-display">Admin Security Verification</h2>
-              <p className="text-xs text-slate-400">
-                Enter your 6-digit staff confirmation code to unlock the Admin Console.
-              </p>
-            </div>
-          </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (twoFactorCode.trim().length < 4) {
-                pushToast({ type: 'error', title: 'Enter at least 4 characters' });
-                return;
-              }
-              setTwoFactorVerified(true);
-            }}
-            className="space-y-3"
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#060B17] text-white flex items-center justify-center p-4 sm:p-6">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: ADMIN_EASE }}
+            className="max-w-md w-full rounded-3xl bg-[#0B1528]/95 border border-sky-400/25 p-6 sm:p-7 space-y-5 shadow-2xl backdrop-blur-xl"
           >
-            <input
-              autoFocus
-              value={twoFactorCode}
-              onChange={(e) => setTwoFactorCode(e.target.value)}
-              placeholder="Security code..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-sm font-mono text-white outline-none focus:border-sky-400"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={onExitAdmin}
-                className="px-3.5 py-2 rounded-xl border border-white/15 text-xs text-slate-300"
-              >
-                Back to Studio
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-sky-500 text-slate-950 text-xs font-semibold"
-              >
-                Unlock Admin Console
-              </button>
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-sky-500/20 text-sky-300 border border-sky-400/25">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold font-display">Admin Security Verification</h2>
+                <p className="text-xs text-slate-400">
+                  Enter your staff confirmation code to unlock the Admin Console.
+                </p>
+              </div>
             </div>
-          </form>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (twoFactorCode.trim().length < 4) {
+                  pushToast({ type: 'error', title: 'Enter at least 4 characters' });
+                  return;
+                }
+                setTwoFactorVerified(true);
+              }}
+              className="space-y-4"
+            >
+              <input
+                autoFocus
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value)}
+                placeholder="Security code..."
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-[12px] bg-slate-950 border border-sky-400/20 text-sm font-mono text-white outline-none focus:border-sky-400"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <AdminActionButton variant="secondary" onClick={onExitAdmin}>
+                  Back to Studio
+                </AdminActionButton>
+                <AdminActionButton type="submit" variant="primary">
+                  Unlock Console
+                </AdminActionButton>
+              </div>
+            </form>
+          </motion.div>
         </div>
-      </div>
+      </MotionConfig>
     );
   }
 
+  const activeNavItem = navItems.find((n) => n.key === tab) || navItems[0];
+
   return (
-    <div className="min-h-screen bg-[#060B17] text-slate-100 flex flex-col">
-      {/* Top Navy Glass Header */}
-      <header className="h-16 px-4 sm:px-6 border-b border-white/10 bg-[#091326]/90 backdrop-blur-2xl flex items-center justify-between gap-4 sticky top-0 z-30">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={onExitAdmin}
-            className="px-3 py-1.5 rounded-xl border border-white/15 hover:border-sky-400 text-xs font-semibold text-slate-200 flex items-center gap-1.5 shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-sky-400" />
-            <span className="hidden sm:inline">Creator Studio</span>
-          </button>
-          <BrandLogo size={28} subtitle="Enterprise Admin Console" />
-          <RoleTag role={userRole} verifiedCreator={currentUserRecord?.verifiedCreator} />
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setTab('notifications')}
-            className="px-3 py-1.5 rounded-xl border border-white/15 hover:border-sky-400 text-xs font-medium flex items-center gap-1.5 relative"
-            title="Staff Alert Center"
-          >
-            <Bell className="w-3.5 h-3.5 text-sky-400" />
-            <span className="hidden sm:inline">Alerts</span>
-            {unreadAdminAlerts > 0 && (
-              <span className="text-[10px] font-bold text-rose-300 font-mono-nums">
-                ({unreadAdminAlerts})
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={refreshAll}
-            disabled={loading}
-            className="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-400/35 text-sky-300 text-xs font-semibold flex items-center gap-1.5 hover:bg-sky-500/25"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Refresh</span>
-          </button>
-        </div>
-      </header>
-
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
-        {/* Left Navigation Rail */}
-        <aside className="lg:w-64 border-b lg:border-b-0 lg:border-r border-white/10 bg-[#081021]/90 p-3 flex lg:flex-col gap-1 overflow-x-auto shrink-0">
-          {navItems.map(({ key, label, Icon, badge }, idx) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              className={`px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 whitespace-nowrap transition-all ${
-                tab === key
-                  ? 'bg-sky-500 text-slate-950 shadow-lg shadow-sky-500/20'
-                  : 'text-slate-300 hover:bg-white/5 hover:text-white'
-              }`}
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen bg-[#060B17] text-slate-100 flex flex-col">
+        {/* Top Navy Glass Header */}
+        <header className="min-h-16 py-2 px-3.5 sm:px-6 border-b border-sky-400/15 bg-[#091326]/95 backdrop-blur-2xl flex items-center justify-between gap-2.5 sticky top-0 z-30">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AdminActionButton
+              variant="secondary"
+              onClick={onExitAdmin}
+              className="px-3 shrink-0"
+              aria-label="Return to Creator Studio"
             >
-              <span className="flex items-center gap-2">
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{label}</span>
-              </span>
-              {typeof badge === 'number' && badge > 0 ? (
-                <span
-                  className={`text-[10px] font-mono-nums ${
-                    tab === key ? 'text-slate-950 font-bold' : 'text-sky-400'
-                  }`}
-                >
-                  {badge}
-                </span>
-              ) : (
-                <span className="hidden lg:inline text-[10px] opacity-40 font-mono-nums">
-                  {idx + 1}
+              <ArrowLeft className="w-4 h-4 text-sky-400 shrink-0" />
+              <span className="hidden sm:inline">Creator Studio</span>
+            </AdminActionButton>
+            <div className="min-w-0 flex items-center gap-2">
+              <BrandLogo size={28} subtitle="Admin Console" />
+              <div className="hidden md:block">
+                <RoleTag role={userRole} verifiedCreator={currentUserRecord?.verifiedCreator} />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <AdminActionButton
+              variant="secondary"
+              onClick={() => handleSelectTab('notifications')}
+              className="px-3 relative"
+              title="Staff Alert Center"
+            >
+              <Bell className="w-4 h-4 text-sky-400 shrink-0" />
+              <span className="hidden sm:inline">Alerts</span>
+              {unreadAdminAlerts > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-rose-500/20 text-[10px] font-bold text-rose-300 font-mono-nums">
+                  {unreadAdminAlerts}
                 </span>
               )}
-            </button>
-          ))}
-
-          <div className="hidden lg:block mt-auto pt-4 border-t border-white/10 px-2 space-y-1 text-[11px] text-slate-400">
-            <div className="flex items-center gap-1.5 text-sky-300 font-semibold">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              RBAC Active
-            </div>
-            <div>Keys 1–9 switch views · Developer: arce</div>
+            </AdminActionButton>
+            <AdminActionButton
+              variant="primary"
+              loading={loading}
+              onClick={refreshAll}
+              className="px-3 sm:px-4"
+              aria-label="Refresh admin data"
+            >
+              {!loading && <RefreshCw className="w-4 h-4 shrink-0" />}
+              <span className="hidden sm:inline">Refresh</span>
+            </AdminActionButton>
           </div>
-        </aside>
+        </header>
 
-        {/* Main Admin Canvas */}
-        <main className="flex-1 p-5 sm:p-7 overflow-y-auto bg-[radial-gradient(ellipse_at_top,_rgba(14,165,233,0.08),transparent_65%)]">
-          <motion.div
-            key={tab}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.18 }}
-            className="max-w-7xl mx-auto"
-          >
-            {tab === 'overview' && <AdminOverviewTab ctx={ctx} onNavigate={setTab} />}
-            {tab === 'users' && <AdminUsersTab ctx={ctx} />}
-            {tab === 'roles' && <AdminRolesTab ctx={ctx} />}
-            {tab === 'moderation' && <AdminModerationTab ctx={ctx} />}
-            {tab === 'reports' && <AdminReportsTab ctx={ctx} />}
-            {tab === 'announcements' && <AdminAnnouncementsTab ctx={ctx} />}
-            {tab === 'notifications' && <AdminNotificationsTab ctx={ctx} />}
-            {tab === 'audit' && <AdminAuditLogsTab ctx={ctx} />}
-            {tab === 'website' && <AdminWebsiteTab ctx={ctx} />}
-          </motion.div>
-        </main>
-      </div>
+        <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+          {/* Desktop Left Navigation Rail */}
+          <aside className="hidden lg:flex lg:w-64 border-r border-sky-400/15 bg-[#081021]/95 p-3 flex-col gap-1.5 shrink-0 sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto">
+            {navItems.map(({ key, label, Icon, badge }, idx) => {
+              const active = tab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectTab(key)}
+                  className={`relative min-h-[44px] px-3.5 py-2.5 rounded-[12px] text-xs font-semibold flex items-center justify-between gap-2 whitespace-nowrap transition-[transform,color] duration-200 ease-out active:scale-[0.97] ${
+                    active ? 'text-white' : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="adminDesktopTabHighlight"
+                      transition={{ duration: 0.2, ease: ADMIN_EASE }}
+                      className="absolute inset-0 rounded-[12px] bg-gradient-to-r from-sky-500 to-blue-600 shadow-[0_6px_20px_-4px_rgba(14,165,233,0.5)]"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </span>
+                  {typeof badge === 'number' && badge > 0 ? (
+                    <span
+                      className={`relative z-10 px-1.5 py-0.5 rounded-md text-[10px] font-mono-nums ${
+                        active
+                          ? 'bg-white/20 text-white font-bold'
+                          : 'bg-sky-500/15 text-sky-300'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  ) : (
+                    <span className="relative z-10 text-[10px] opacity-40 font-mono-nums">
+                      {idx + 1}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
 
-      {/* Confirmation Modal with Mandatory Reason */}
-      {confirmReq && (
-        <div
-          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
-          onClick={() => !confirmBusy && setConfirmReq(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-w-md w-full rounded-2xl bg-[#0A1326] border border-white/15 p-6 space-y-4 shadow-2xl"
-          >
-            <h3 className="text-base font-bold font-display text-white">{confirmReq.title}</h3>
-            <p className="text-xs text-slate-300 leading-relaxed">{confirmReq.description}</p>
-            {confirmReq.requireReason && (
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                  Required Reason (Logged to Immutable Audit Trail)
-                </label>
-                <textarea
-                  rows={3}
-                  value={confirmReason}
-                  onChange={(e) => setConfirmReason(e.target.value)}
-                  placeholder="Enter clear moderation or administrative reason..."
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs text-white outline-none focus:border-sky-400 resize-none"
+            <div className="mt-auto pt-4 border-t border-white/10 px-2 space-y-1 text-[11px] text-slate-400">
+              <div className="flex items-center gap-1.5 text-sky-300 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                RBAC Active
+              </div>
+              <div>Keys 1–9 switch views · Developer: arce</div>
+            </div>
+          </aside>
+
+          {/* Main Admin Canvas (strictly no particle/snow effects inside Admin Panel) */}
+          <main className="flex-1 p-4 sm:p-6 lg:p-7 pb-28 lg:pb-8 overflow-y-auto bg-[radial-gradient(ellipse_at_top,_rgba(14,165,233,0.09),transparent_65%)]">
+            <div className="max-w-7xl mx-auto space-y-5">
+              {/* Mobile Active Section Header */}
+              <div className="lg:hidden flex items-center justify-between gap-2 pb-1 border-b border-white/10">
+                <div className="flex items-center gap-2 min-w-0">
+                  <activeNavItem.Icon className="w-4 h-4 text-sky-400 shrink-0" />
+                  <h1 className="text-sm font-bold font-display text-white truncate">
+                    {activeNavItem.label}
+                  </h1>
+                </div>
+                <RoleTag
+                  role={userRole}
+                  verifiedCreator={currentUserRecord?.verifiedCreator}
+                  compact
                 />
               </div>
-            )}
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={confirmBusy}
-                onClick={() => setConfirmReq(null)}
-                className="px-3.5 py-2 rounded-xl border border-white/15 text-xs font-medium text-slate-300"
+
+              <motion.div
+                key={tab}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.2, ease: ADMIN_EASE }}
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={
-                  confirmBusy || (confirmReq.requireReason && !confirmReason.trim())
-                }
-                onClick={async () => {
-                  setConfirmBusy(true);
-                  try {
-                    await confirmReq.onConfirm(confirmReason.trim() || 'Confirmed by staff');
-                    setConfirmReq(null);
-                  } catch (err) {
-                    console.error('Admin confirmation action failed:', err);
-                    pushToast({
-                      type: 'error',
-                      title: 'Action failed',
-                      message: getFriendlyProfileErrorMessage(err),
-                    });
-                  } finally {
-                    setConfirmBusy(false);
-                  }
-                }}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold disabled:opacity-40 ${
-                  confirmReq.destructive
-                    ? 'bg-rose-500 hover:bg-rose-400 text-white'
-                    : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                }`}
+                {tab === 'overview' && <AdminOverviewTab ctx={ctx} onNavigate={handleSelectTab} />}
+                {tab === 'users' && <AdminUsersTab ctx={ctx} />}
+                {tab === 'roles' && <AdminRolesTab ctx={ctx} />}
+                {tab === 'moderation' && <AdminModerationTab ctx={ctx} />}
+                {tab === 'reports' && <AdminReportsTab ctx={ctx} />}
+                {tab === 'announcements' && <AdminAnnouncementsTab ctx={ctx} />}
+                {tab === 'notifications' && <AdminNotificationsTab ctx={ctx} />}
+                {tab === 'audit' && <AdminAuditLogsTab ctx={ctx} />}
+                {tab === 'website' && <AdminWebsiteTab ctx={ctx} />}
+              </motion.div>
+            </div>
+          </main>
+        </div>
+
+        {/* Mobile Bottom Navigation */}
+        <nav
+          aria-label="Admin Mobile Navigation"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-sky-400/20 bg-[#081124]/95 backdrop-blur-2xl px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_30px_rgba(2,6,23,0.75)]"
+        >
+          <div className="grid grid-cols-5 gap-1">
+            {mobilePrimaryNav.map(({ key, shortLabel, Icon, badge }) => {
+              const active = tab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectTab(key)}
+                  className={`relative min-h-[48px] rounded-[12px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-[transform,color] duration-200 ease-out active:scale-[0.97] ${
+                    active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="adminMobileTabHighlight"
+                      transition={{ duration: 0.2, ease: ADMIN_EASE }}
+                      className="absolute inset-0 rounded-[12px] bg-gradient-to-r from-sky-500/90 to-blue-600/90 shadow-[0_4px_14px_rgba(14,165,233,0.4)]"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center justify-center">
+                    <Icon className="w-4 h-4" />
+                    {typeof badge === 'number' && badge > 0 && !active && (
+                      <span className="ml-0.5 text-[9px] font-mono-nums font-bold text-sky-300">
+                        {badge > 99 ? '99+' : badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className="relative z-10 truncate max-w-full px-1">{shortLabel}</span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setMobileMoreOpen(true)}
+              className={`relative min-h-[48px] rounded-[12px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-[transform,color] duration-200 ease-out active:scale-[0.97] ${
+                secondaryActive || mobileMoreOpen
+                  ? 'text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {secondaryActive && (
+                <motion.span
+                  layoutId="adminMobileTabHighlight"
+                  transition={{ duration: 0.2, ease: ADMIN_EASE }}
+                  className="absolute inset-0 rounded-[12px] bg-gradient-to-r from-sky-500/90 to-blue-600/90 shadow-[0_4px_14px_rgba(14,165,233,0.4)]"
+                />
+              )}
+              <span className="relative z-10 flex items-center">
+                <Menu className="w-4 h-4" />
+                {unreadAdminAlerts > 0 && (
+                  <span className="ml-0.5 w-2 h-2 rounded-full bg-rose-400" />
+                )}
+              </span>
+              <span className="relative z-10">More</span>
+            </button>
+          </div>
+        </nav>
+
+        {/* Mobile "More" Bottom Sheet Navigation */}
+        <AdminBottomSheet
+          open={mobileMoreOpen}
+          onClose={() => setMobileMoreOpen(false)}
+          zIndexClass="z-[75]"
+        >
+          <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold font-display text-white">More Admin Sections</h3>
+              <p className="text-[11px] text-slate-400">Governance, broadcasts, alerts & site configuration</p>
+            </div>
+            <AdminActionButton
+              variant="secondary"
+              iconOnly
+              onClick={() => setMobileMoreOpen(false)}
+              aria-label="Close navigation menu"
+            >
+              <X className="w-4 h-4" />
+            </AdminActionButton>
+          </div>
+          <div className="p-4 space-y-2 overflow-y-auto">
+            {mobileSecondaryNav.map(({ key, label, Icon, badge }) => {
+              const active = tab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectTab(key)}
+                  className={`w-full min-h-[48px] px-4 py-3 rounded-[12px] border text-xs font-semibold flex items-center justify-between transition-[transform,border-color,background-color] duration-200 ease-out active:scale-[0.97] ${
+                    active
+                      ? 'bg-gradient-to-r from-sky-500 to-blue-600 border-sky-300/40 text-white shadow-[0_6px_18px_rgba(14,165,233,0.35)]'
+                      : 'bg-[#0D1933]/85 border-sky-400/15 text-slate-200 hover:border-sky-400/50'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{label}</span>
+                  </span>
+                  {typeof badge === 'number' && badge > 0 && (
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono-nums ${
+                        active ? 'bg-white/20 text-white' : 'bg-sky-500/20 text-sky-300'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="pt-2 border-t border-white/10">
+              <AdminActionButton
+                variant="secondary"
+                onClick={onExitAdmin}
+                className="w-full"
               >
-                {confirmBusy ? 'Applying...' : confirmReq.confirmLabel}
-              </button>
+                <ArrowLeft className="w-4 h-4 text-sky-400" />
+                Exit Admin Console to Studio
+              </AdminActionButton>
             </div>
           </div>
-        </div>
-      )}
-    </div>
+        </AdminBottomSheet>
+
+        {/* Responsive Confirmation Dialog / Mobile Bottom Sheet with Mandatory Reason */}
+        <AdminBottomSheet
+          open={Boolean(confirmReq)}
+          onClose={() => !confirmBusy && setConfirmReq(null)}
+          maxWidthClass="sm:max-w-md"
+          zIndexClass="z-[95]"
+        >
+          {confirmReq && (
+            <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+              <div className="space-y-1">
+                <h3 className="text-base font-bold font-display text-white">
+                  {confirmReq.title}
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {confirmReq.description}
+                </p>
+              </div>
+              {confirmReq.requireReason && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-400 mb-1.5">
+                    Required Reason (Logged to Immutable Audit Trail)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={confirmReason}
+                    onChange={(e) => setConfirmReason(e.target.value)}
+                    placeholder="Enter clear moderation or administrative reason..."
+                    className="w-full px-3.5 py-2.5 rounded-[12px] bg-slate-950 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400 resize-none"
+                  />
+                </div>
+              )}
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-1">
+                <AdminActionButton
+                  variant="secondary"
+                  disabled={confirmBusy}
+                  onClick={() => setConfirmReq(null)}
+                >
+                  Cancel
+                </AdminActionButton>
+                <AdminActionButton
+                  variant={confirmReq.destructive ? 'danger' : 'primary'}
+                  loading={confirmBusy}
+                  success={confirmSuccess}
+                  disabled={confirmBusy || (confirmReq.requireReason && !confirmReason.trim())}
+                  onClick={async () => {
+                    setConfirmBusy(true);
+                    try {
+                      await confirmReq.onConfirm(confirmReason.trim() || 'Confirmed by staff');
+                      setConfirmBusy(false);
+                      setConfirmSuccess(true);
+                      window.setTimeout(() => {
+                        setConfirmReq(null);
+                        setConfirmSuccess(false);
+                      }, 450);
+                    } catch (err) {
+                      setConfirmBusy(false);
+                      console.error('Admin confirmation action failed:', err);
+                      pushToast({
+                        type: 'error',
+                        title: 'Action failed',
+                        message: getFriendlyProfileErrorMessage(err),
+                      });
+                    }
+                  }}
+                >
+                  {confirmBusy ? 'Applying...' : confirmReq.confirmLabel}
+                </AdminActionButton>
+              </div>
+            </div>
+          )}
+        </AdminBottomSheet>
+      </div>
+    </MotionConfig>
   );
 }

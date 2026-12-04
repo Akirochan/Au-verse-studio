@@ -22,6 +22,7 @@ import {
   AccountStatus,
   AdminNotificationRecord,
   AdminNotificationType,
+  AnnouncementRecord,
   AppealRecord,
   AppealStatus,
   AuditLogRecord,
@@ -46,6 +47,7 @@ import {
   SocialLinks,
   StatsPrivacySettings,
   ThemePreference,
+  isStaffRole,
   UserBanRecord,
   UserNotificationRecord,
   UserNotificationType,
@@ -1338,6 +1340,13 @@ export async function updateReportAdmin(
   const clean = cleanId(reportId);
   const path = `reports/${clean}`;
   try {
+    let reportedUserIdToPenalize: string | null = null;
+    if (patch.status === 'resolved') {
+      const existingSnap = await getDoc(doc(db, 'reports', clean)).catch(() => null);
+      if (existingSnap?.exists() && existingSnap.data()?.status !== 'resolved') {
+        reportedUserIdToPenalize = String(existingSnap.data()?.reportedUserId || '');
+      }
+    }
     await updateDoc(
       doc(db, 'reports', clean),
       stripUndefinedDeep({
@@ -1355,6 +1364,13 @@ export async function updateReportAdmin(
         updatedAt: serverTimestamp(),
       })
     );
+    if (reportedUserIdToPenalize) {
+      import('./leaderboardSync')
+        .then(({ incrementValidReportPenalty }) =>
+          incrementValidReportPenalty(reportedUserIdToPenalize!, 1)
+        )
+        .catch(() => undefined);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1444,6 +1460,9 @@ export async function issueWarning(input: {
       targetType: 'appeal',
       targetId: warningId,
     }).catch(() => undefined);
+    import('./leaderboardSync')
+      .then(({ incrementValidReportPenalty }) => incrementValidReportPenalty(input.userId, 1))
+      .catch(() => undefined);
     return warningId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1547,6 +1566,9 @@ export async function issueBan(input: {
         updatedAt: serverTimestamp(),
       }).catch(() => undefined);
     }
+    import('./leaderboardSync')
+      .then(({ incrementValidReportPenalty }) => incrementValidReportPenalty(input.userId, 2))
+      .catch(() => undefined);
 
     return banId;
   } catch (error) {
@@ -1813,6 +1835,183 @@ export async function markUserNotification(
 ): Promise<void> {
   const clean = cleanId(notifId);
   await updateDoc(doc(db, 'notifications', clean), stripUndefinedDeep(patch));
+}
+
+export function isAnnouncementDueAndActive(
+  ann: AnnouncementRecord,
+  nowMs: number = Date.now()
+): boolean {
+  if (ann.active === false) return false;
+  if (ann.scheduledFor) {
+    const sched = new Date(ann.scheduledFor).getTime();
+    if (!Number.isNaN(sched) && sched > nowMs) return false;
+  }
+  return true;
+}
+
+export function doesAnnouncementMatchUser(
+  ann: AnnouncementRecord,
+  user: { uid: string; role?: UserRole | string | null; verifiedCreator?: boolean },
+  nowMs: number = Date.now()
+): boolean {
+  if (!isAnnouncementDueAndActive(ann, nowMs)) return false;
+  if (
+    ann.targetAudience === 'verified_creators' &&
+    !user.verifiedCreator &&
+    !isStaffRole(user.role)
+  ) {
+    return false;
+  }
+  if (ann.targetAudience === 'moderators' && !isStaffRole(user.role)) {
+    return false;
+  }
+  if (
+    ann.targetAudience === 'selected_users' &&
+    !ann.targetUserIds.includes(user.uid) &&
+    !isStaffRole(user.role)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function buildAnnouncementNotificationId(announcementId: string, uid: string): string {
+  return cleanId(`ann_${cleanId(announcementId)}_${cleanId(uid)}`).slice(0, 128);
+}
+
+function buildAnnouncementNotificationData(ann: AnnouncementRecord, userId: string) {
+  const notifType: UserNotificationType =
+    ann.category === 'Maintenance Notice' ? 'maintenance' : 'announcement';
+  const isEmergency = Boolean(ann.emergency || ann.category === 'Emergency Notice');
+  const prefix = isEmergency ? '🚨 Emergency Notice: ' : '📢 Important: ';
+  const title = `${prefix}${ann.title.trim()}`.slice(0, 140);
+  const bodyPrefix =
+    ann.category && ann.category !== 'Announcement' ? `[${ann.category}] ` : '';
+  const message = `${bodyPrefix}${ann.body.trim()}`.slice(0, 500);
+  const notifId = buildAnnouncementNotificationId(ann.id, userId);
+
+  return {
+    notifId,
+    notifType,
+    title,
+    message,
+    payload: stripUndefinedDeep({
+      id: notifId,
+      userId: cleanId(userId),
+      type: notifType,
+      actorId: ann.authorId ? cleanId(ann.authorId) : undefined,
+      actorName: ann.authorName ? ann.authorName.slice(0, 100) : undefined,
+      actorPhotoUrl: ann.authorPhotoUrl ? ann.authorPhotoUrl.slice(0, 200000) : undefined,
+      title,
+      message,
+      targetType: 'announcement' as const,
+      targetId: cleanId(ann.id),
+      read: false,
+      archived: false,
+      createdAt: serverTimestamp(),
+    }),
+  };
+}
+
+export async function broadcastAnnouncementNotifications(input: {
+  announcement: AnnouncementRecord;
+  recipients: Array<{ uid: string; role?: UserRole | string; verifiedCreator?: boolean }>;
+}): Promise<number> {
+  const { announcement, recipients } = input;
+  if (!isAnnouncementDueAndActive(announcement)) return 0;
+
+  const eligible = recipients.filter((u) =>
+    doesAnnouncementMatchUser(announcement, {
+      uid: u.uid,
+      role: u.role,
+      verifiedCreator: u.verifiedCreator,
+    })
+  );
+  if (eligible.length === 0) return 0;
+
+  let createdCount = 0;
+  const chunkSize = 25;
+  for (let i = 0; i < eligible.length; i += chunkSize) {
+    const chunk = eligible.slice(i, i + chunkSize);
+    const results = await Promise.allSettled(
+      chunk.map(async (recipient) => {
+        const { notifId, payload } = buildAnnouncementNotificationData(
+          announcement,
+          recipient.uid
+        );
+        await setDoc(doc(db, 'notifications', notifId), payload);
+        return notifId;
+      })
+    );
+    createdCount += results.filter((r) => r.status === 'fulfilled').length;
+  }
+  return createdCount;
+}
+
+export async function reconcileAnnouncementNotificationsForUser(input: {
+  uid: string;
+  role: UserRole;
+  verifiedCreator?: boolean;
+  announcements: AnnouncementRecord[];
+  existingNotifications: UserNotificationRecord[];
+}): Promise<UserNotificationRecord[]> {
+  const cleanUid = cleanId(input.uid);
+  const existingById = new Set(input.existingNotifications.map((n) => n.id));
+  const existingByAnnId = new Set(
+    input.existingNotifications
+      .filter((n) => n.targetType === 'announcement' && n.targetId)
+      .map((n) => String(n.targetId))
+  );
+
+  const missing = input.announcements.filter((ann) => {
+    if (
+      !doesAnnouncementMatchUser(ann, {
+        uid: cleanUid,
+        role: input.role,
+        verifiedCreator: input.verifiedCreator,
+      })
+    ) {
+      return false;
+    }
+    const detId = buildAnnouncementNotificationId(ann.id, cleanUid);
+    return !existingById.has(detId) && !existingByAnnId.has(cleanId(ann.id));
+  });
+
+  if (missing.length === 0) return input.existingNotifications;
+
+  const createdRecords: UserNotificationRecord[] = [];
+  await Promise.allSettled(
+    missing.map(async (ann) => {
+      const { notifId, notifType, title, message, payload } =
+        buildAnnouncementNotificationData(ann, cleanUid);
+      try {
+        await setDoc(doc(db, 'notifications', notifId), payload);
+      } catch {
+        // Ignore duplicate/race if admin fan-out just wrote the deterministic doc
+      }
+      createdRecords.push({
+        id: notifId,
+        userId: cleanUid,
+        type: notifType,
+        actorId: ann.authorId ? cleanId(ann.authorId) : undefined,
+        actorName: ann.authorName,
+        actorPhotoUrl: ann.authorPhotoUrl,
+        title,
+        message,
+        targetType: 'announcement',
+        targetId: cleanId(ann.id),
+        read: false,
+        archived: false,
+        createdAt: ann.createdAt || new Date().toISOString(),
+      });
+    })
+  );
+
+  const seen = new Set(input.existingNotifications.map((n) => n.id));
+  const merged = [...createdRecords.filter((c) => !seen.has(c.id)), ...input.existingNotifications];
+  return merged.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
 }
 
 export async function createAdminNotification(input: {

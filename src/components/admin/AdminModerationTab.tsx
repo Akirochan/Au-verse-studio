@@ -3,15 +3,16 @@ import {
   Archive,
   BookOpen,
   EyeOff,
+  FileText,
   Lock,
   MessageSquare,
   RotateCcw,
-  Search,
   Slash,
   Star,
   Tag,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import {
   deletePublishedAu,
@@ -31,6 +32,16 @@ import { useStudioStore } from '../../store/useStudioStore';
 import { ModerationContentStatus } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
 import { RoleTag } from '../RoleTag';
+import {
+  AdminActionButton,
+  AdminBottomSheet,
+  AdminCard,
+  AdminEmptyState,
+  AdminFilterChips,
+  AdminSearchInput,
+  AdminSkeleton,
+  useSuccessPulse,
+} from './AdminPrimitives';
 
 export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const { pushToast } = useStudioStore();
@@ -42,6 +53,8 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   const [editCat, setEditCat] = useState('');
   const [editTags, setEditTags] = useState('');
+  const [savingMeta, setSavingMeta] = useState(false);
+  const metaPulse = useSuccessPulse();
 
   const filteredAus = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -186,168 +199,191 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const handleSaveTagsCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inspectAu) return;
-    const tags = editTags
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean)
-      .slice(0, 15);
-    await moderatePublishedAu(inspectAu.id, {
-      category: editCat.trim() || inspectAu.category,
-      tags,
-    });
-    await writeAuditLog({
-      actorId: ctx.authUser.uid,
-      actorName: ctx.authUser.displayName || 'Staff',
-      actorRole: ctx.userRole,
-      action: 'edit_au_tags_category',
-      targetType: 'au',
-      targetId: inspectAu.id,
-      targetLabel: inspectAu.title,
-      reason: `Updated category to ${editCat} and normalized tags`,
-    });
-    pushToast({ type: 'success', title: 'Updated AU category & tags' });
-    ctx.onPublishedChanged?.();
-    await ctx.refreshAll();
+    setSavingMeta(true);
+    try {
+      const tags = editTags
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 15);
+      await moderatePublishedAu(inspectAu.id, {
+        category: editCat.trim() || inspectAu.category,
+        tags,
+      });
+      await writeAuditLog({
+        actorId: ctx.authUser.uid,
+        actorName: ctx.authUser.displayName || 'Staff',
+        actorRole: ctx.userRole,
+        action: 'edit_au_tags_category',
+        targetType: 'au',
+        targetId: inspectAu.id,
+        targetLabel: inspectAu.title,
+        reason: `Updated category to ${editCat} and normalized tags`,
+      });
+      pushToast({ type: 'success', title: 'Updated AU category & tags' });
+      metaPulse.triggerSuccess();
+      ctx.onPublishedChanged?.();
+      await ctx.refreshAll();
+    } finally {
+      setSavingMeta(false);
+    }
   };
+
+  if (ctx.loading) {
+    return <AdminSkeleton variant="list" count={5} />;
+  }
 
   return (
     <div className="space-y-5">
       {/* Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[240px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search published AUs by title, author, category, or tags..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0D162B]/85 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
-          />
-        </div>
-        <div className="flex items-center gap-1.5 text-xs">
-          {(['all', 'active', 'hidden', 'removed', 'archived'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-xl border font-semibold capitalize ${
-                statusFilter === st
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'bg-[#0D162B]/85 border-white/10 text-slate-300 hover:border-sky-400'
-              }`}
+      <div className="space-y-3">
+        <AdminSearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search published AUs by title, author, category, or tags..."
+        />
+        <AdminFilterChips
+          layoutId="adminModStatusChips"
+          value={statusFilter}
+          onChange={setStatusFilter}
+          options={[
+            { value: 'all', label: 'All', count: ctx.publishedAus.length },
+            {
+              value: 'active',
+              label: 'Active',
+              count: ctx.publishedAus.filter((a) => a.moderationStatus === 'active').length,
+            },
+            {
+              value: 'hidden',
+              label: 'Hidden',
+              count: ctx.publishedAus.filter((a) => a.moderationStatus === 'hidden').length,
+            },
+            {
+              value: 'removed',
+              label: 'Removed',
+              count: ctx.publishedAus.filter((a) => a.moderationStatus === 'removed').length,
+            },
+            {
+              value: 'archived',
+              label: 'Archived',
+              count: ctx.publishedAus.filter((a) => a.moderationStatus === 'archived').length,
+            },
+          ]}
+        />
+      </div>
+
+      {/* AU List / Cards */}
+      {filteredAus.length === 0 ? (
+        <AdminEmptyState
+          Icon={FileText}
+          title="No AUs match this filter"
+          description="Try resetting your search keywords or switching the moderation status chip."
+          actionLabel="Reset Filters"
+          onAction={() => {
+            setSearch('');
+            setStatusFilter('all');
+          }}
+        />
+      ) : (
+        <div className="space-y-3">
+          {filteredAus.map((au) => (
+            <AdminCard
+              key={au.id}
+              className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
             >
-              {st}
-            </button>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
+                  <span className="truncate">{au.title}</span>
+                  {au.featured && (
+                    <span className="text-[10px] text-amber-300 font-semibold">★ Featured</span>
+                  )}
+                  {au.moderationStatus !== 'active' && (
+                    <span className="text-[10px] uppercase font-bold text-rose-400">
+                      · {au.moderationStatus}
+                    </span>
+                  )}
+                  {au.commentsLocked && (
+                    <span className="text-[10px] text-amber-300">· Comments Locked</span>
+                  )}
+                  {au.interactionsDisabled && (
+                    <span className="text-[10px] text-amber-300">· Interactions Off</span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                  <span>By {au.authorName}</span>
+                  <RoleTag role={au.authorRole} compact />
+                  <span>·</span>
+                  <span>{au.category}</span>
+                  <span>·</span>
+                  <span className="font-mono-nums">{au.panelCount} panels</span>
+                  <span>·</span>
+                  <span className="font-mono-nums">{au.viewsCount} views</span>
+                  <span>·</span>
+                  <span className="font-mono-nums">{au.likesCount} likes</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+                <AdminActionButton
+                  variant="secondary"
+                  onClick={() => ctx.onOpenAuReader?.(au)}
+                >
+                  <BookOpen className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span>Read</span>
+                </AdminActionButton>
+                <AdminActionButton
+                  variant="secondary"
+                  iconOnly
+                  onClick={() => handleToggleFeatured(au)}
+                  aria-label={au.featured ? 'Unfeature AU' : 'Feature AU'}
+                  className={au.featured ? 'border-amber-400/55 text-amber-300' : ''}
+                >
+                  <Star
+                    className="w-4 h-4"
+                    fill={au.featured ? 'currentColor' : 'none'}
+                  />
+                </AdminActionButton>
+                <AdminActionButton variant="primary" onClick={() => openInspector(au)}>
+                  Moderate
+                </AdminActionButton>
+              </div>
+            </AdminCard>
           ))}
         </div>
-      </div>
+      )}
 
-      {/* AU List */}
-      <div className="divide-y divide-white/10 rounded-2xl border border-white/10 overflow-hidden bg-[#0D162B]/85">
-        {filteredAus.map((au) => (
-          <div
-            key={au.id}
-            className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.02]"
-          >
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
-                <span className="truncate">{au.title}</span>
-                {au.featured && (
-                  <span className="text-[10px] text-amber-300 font-semibold">★ Featured</span>
-                )}
-                {au.moderationStatus !== 'active' && (
-                  <span className="text-[10px] uppercase font-bold text-rose-400">
-                    · {au.moderationStatus}
-                  </span>
-                )}
-                {au.commentsLocked && (
-                  <span className="text-[10px] text-amber-300">· Comments Locked</span>
-                )}
-                {au.interactionsDisabled && (
-                  <span className="text-[10px] text-amber-300">· Interactions Off</span>
-                )}
-              </div>
-              <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
-                <span>By {au.authorName}</span>
-                <RoleTag role={au.authorRole} compact />
-                <span>·</span>
-                <span>{au.category}</span>
-                <span>·</span>
-                <span className="font-mono-nums">{au.panelCount} panels</span>
-                <span>·</span>
-                <span className="font-mono-nums">{au.viewsCount} views</span>
-                <span>·</span>
-                <span className="font-mono-nums">{au.likesCount} likes</span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => ctx.onOpenAuReader?.(au)}
-                className="px-2.5 py-1.5 rounded-xl border border-white/15 hover:border-sky-400 text-xs text-slate-200 flex items-center gap-1"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-sky-400" /> Read
-              </button>
-              <button
-                type="button"
-                onClick={() => handleToggleFeatured(au)}
-                className={`px-2.5 py-1.5 rounded-xl border text-xs flex items-center gap-1 ${
-                  au.featured
-                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
-                    : 'border-white/15 text-slate-300 hover:border-amber-400'
-                }`}
-              >
-                <Star className="w-3.5 h-3.5" fill={au.featured ? 'currentColor' : 'none'} />
-              </button>
-              <button
-                type="button"
-                onClick={() => openInspector(au)}
-                className="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-400/35 text-sky-300 text-xs font-semibold hover:bg-sky-500/25"
-              >
-                Moderate
-              </button>
-            </div>
-          </div>
-        ))}
-        {filteredAus.length === 0 && (
-          <div className="p-10 text-center text-xs text-slate-400">
-            No published AUs match your current moderation filter.
-          </div>
-        )}
-      </div>
-
-      {/* AU Moderation Modal */}
-      {inspectAu && (
-        <div
-          className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setInspectAu(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-w-2xl w-full max-h-[88vh] rounded-2xl bg-[#091224] border border-white/15 flex flex-col overflow-hidden shadow-2xl"
-          >
-            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-white">{inspectAu.title}</h3>
+      {/* AU Moderation Bottom Sheet / Modal */}
+      <AdminBottomSheet
+        open={Boolean(inspectAu)}
+        onClose={() => setInspectAu(null)}
+        maxWidthClass="sm:max-w-2xl"
+        zIndexClass="z-[85]"
+      >
+        {inspectAu && (
+          <>
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white truncate">{inspectAu.title}</h3>
                 <div className="text-[11px] text-slate-400">
                   Author: {inspectAu.authorName} · Status: {inspectAu.moderationStatus}
                 </div>
               </div>
-              <button
-                type="button"
+              <AdminActionButton
+                variant="secondary"
+                iconOnly
                 onClick={() => setInspectAu(null)}
-                className="text-xs text-slate-400 hover:text-white px-2 py-1"
+                aria-label="Close moderation sheet"
               >
-                Close
-              </button>
+                <X className="w-4 h-4" />
+              </AdminActionButton>
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {/* Quick Moderation Actions */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {inspectAu.moderationStatus !== 'hidden' ? (
-                  <button
-                    type="button"
+                  <AdminActionButton
+                    variant="secondary"
                     onClick={() =>
                       runAuModAction(inspectAu, {
                         title: 'Hide AU from Discovery',
@@ -359,13 +395,12 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         notifyAuthor: true,
                       })
                     }
-                    className="px-3 py-2 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <EyeOff className="w-3.5 h-3.5" /> Hide / Unlist
-                  </button>
+                    <EyeOff className="w-4 h-4 text-amber-300" /> Hide / Unlist
+                  </AdminActionButton>
                 ) : (
-                  <button
-                    type="button"
+                  <AdminActionButton
+                    variant="primary"
                     onClick={() =>
                       runAuModAction(inspectAu, {
                         title: 'Restore AU Visibility',
@@ -376,14 +411,13 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         notifyAuthor: true,
                       })
                     }
-                    className="px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" /> Restore Active
-                  </button>
+                    <RotateCcw className="w-4 h-4" /> Restore Active
+                  </AdminActionButton>
                 )}
 
-                <button
-                  type="button"
+                <AdminActionButton
+                  variant="secondary"
                   onClick={() =>
                     runAuModAction(inspectAu, {
                       title: inspectAu.commentsLocked ? 'Unlock Comments' : 'Lock Comments',
@@ -395,21 +429,20 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       auditAction: inspectAu.commentsLocked ? 'unlock_comments' : 'lock_comments',
                     })
                   }
-                  className="px-3 py-2 rounded-xl border border-white/15 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:border-sky-400"
                 >
                   {inspectAu.commentsLocked ? (
                     <>
-                      <Unlock className="w-3.5 h-3.5 text-emerald-400" /> Unlock Comments
+                      <Unlock className="w-4 h-4 text-emerald-400" /> Unlock Comments
                     </>
                   ) : (
                     <>
-                      <Lock className="w-3.5 h-3.5 text-amber-400" /> Lock Comments
+                      <Lock className="w-4 h-4 text-amber-400" /> Lock Comments
                     </>
                   )}
-                </button>
+                </AdminActionButton>
 
-                <button
-                  type="button"
+                <AdminActionButton
+                  variant="secondary"
                   onClick={() =>
                     runAuModAction(inspectAu, {
                       title: inspectAu.interactionsDisabled
@@ -423,14 +456,13 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         : 'disable_interactions',
                     })
                   }
-                  className="px-3 py-2 rounded-xl border border-white/15 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:border-sky-400"
                 >
-                  <Slash className="w-3.5 h-3.5 text-sky-400" />
-                  {inspectAu.interactionsDisabled ? 'Enable Likes/Reposts' : 'Disable Interactions'}
-                </button>
+                  <Slash className="w-4 h-4 text-sky-400" />
+                  {inspectAu.interactionsDisabled ? 'Enable Interactions' : 'Disable Interactions'}
+                </AdminActionButton>
 
-                <button
-                  type="button"
+                <AdminActionButton
+                  variant="secondary"
                   onClick={() =>
                     runAuModAction(inspectAu, {
                       title: 'Archive AU',
@@ -440,13 +472,12 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       auditAction: 'archive_au',
                     })
                   }
-                  className="px-3 py-2 rounded-xl border border-white/15 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 hover:border-sky-400"
                 >
-                  <Archive className="w-3.5 h-3.5" /> Archive AU
-                </button>
+                  <Archive className="w-4 h-4" /> Archive AU
+                </AdminActionButton>
 
-                <button
-                  type="button"
+                <AdminActionButton
+                  variant="danger"
                   onClick={() =>
                     runAuModAction(inspectAu, {
                       title: 'Soft Remove AU',
@@ -458,19 +489,17 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       notifyAuthor: true,
                     })
                   }
-                  className="px-3 py-2 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 text-xs font-semibold flex items-center justify-center gap-1.5"
                 >
-                  <Trash2 className="w-3.5 h-3.5" /> Soft Remove
-                </button>
+                  <Trash2 className="w-4 h-4" /> Soft Remove
+                </AdminActionButton>
 
                 {ctx.can('delete_content') && (
-                  <button
-                    type="button"
+                  <AdminActionButton
+                    variant="danger"
                     onClick={() => handlePermanentDelete(inspectAu)}
-                    className="px-3 py-2 rounded-xl border border-rose-500/50 bg-rose-500/20 text-rose-200 text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <Trash2 className="w-3.5 h-3.5" /> Permanent Delete
-                  </button>
+                    <Trash2 className="w-4 h-4" /> Permanent Delete
+                  </AdminActionButton>
                 )}
               </div>
 
@@ -482,27 +511,29 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 <div className="text-xs font-bold text-white flex items-center gap-1.5">
                   <Tag className="w-3.5 h-3.5 text-sky-400" /> Edit Category & Tags
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     value={editCat}
                     onChange={(e) => setEditCat(e.target.value)}
                     placeholder="Category"
-                    className="px-3 py-1.5 rounded-lg bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
+                    className="min-h-[44px] px-3 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
                   />
                   <input
                     value={editTags}
                     onChange={(e) => setEditTags(e.target.value)}
                     placeholder="Comma-separated tags"
-                    className="px-3 py-1.5 rounded-lg bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
+                    className="min-h-[44px] px-3 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
                   />
                 </div>
                 <div className="flex justify-end">
-                  <button
+                  <AdminActionButton
                     type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-xs font-semibold"
+                    variant="primary"
+                    loading={savingMeta}
+                    success={metaPulse.success}
                   >
                     Update Metadata
-                  </button>
+                  </AdminActionButton>
                 </div>
               </form>
 
@@ -513,14 +544,16 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                   Comments on this AU ({inspectComments.length})
                 </div>
                 {loadingComments ? (
-                  <div className="text-xs text-slate-400">Loading comments...</div>
+                  <AdminSkeleton variant="list" count={2} />
                 ) : inspectComments.length === 0 ? (
-                  <div className="text-xs text-slate-500">No comments posted on this AU.</div>
+                  <div className="text-xs text-slate-500 py-3">
+                    No comments posted on this AU.
+                  </div>
                 ) : (
                   inspectComments.map((c) => (
                     <div
                       key={c.id}
-                      className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-start justify-between gap-3"
+                      className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5"
                     >
                       <div className="min-w-0">
                         <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
@@ -530,9 +563,9 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         </div>
                         <p className="text-xs text-slate-300 mt-1">{c.text}</p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
+                      <div className="flex items-center gap-2 shrink-0">
+                        <AdminActionButton
+                          variant="secondary"
                           onClick={async () => {
                             await pinPublishedAuComment(inspectAu.id, c.id, !c.pinned);
                             setInspectComments((prev) =>
@@ -541,12 +574,12 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                               )
                             );
                           }}
-                          className="text-[11px] text-sky-300 hover:underline px-1.5 py-1"
                         >
                           {c.pinned ? 'Unpin' : 'Pin'}
-                        </button>
-                        <button
-                          type="button"
+                        </AdminActionButton>
+                        <AdminActionButton
+                          variant="danger"
+                          iconOnly
                           onClick={async () => {
                             await deletePublishedAuComment(inspectAu.id, c.id);
                             await writeAuditLog({
@@ -562,20 +595,19 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                             setInspectComments((prev) => prev.filter((item) => item.id !== c.id));
                             pushToast({ type: 'info', title: 'Comment deleted' });
                           }}
-                          className="p-1 text-slate-400 hover:text-rose-400"
-                          title="Delete comment"
+                          aria-label="Delete comment"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                          <Trash2 className="w-4 h-4" />
+                        </AdminActionButton>
                       </div>
                     </div>
                   ))
                 )}
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AdminBottomSheet>
     </div>
   );
 }

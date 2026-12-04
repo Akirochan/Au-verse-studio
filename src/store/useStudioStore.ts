@@ -13,6 +13,11 @@ import {
   ToastItem,
 } from '../types/studio';
 import {
+  cleanUserScope,
+  createStarterProjectsForUser,
+  FIXED_SEED_PROJECT_IDS,
+  isUntouchedStarterProject,
+  remapProjectWithUniqueIds,
   SEED_ASSETS,
   SEED_FOLDERS,
   SEED_PROJECTS,
@@ -23,19 +28,37 @@ import {
   TEMPLATE_CATALOG,
 } from '../data/templateCatalog';
 
-const STORAGE_KEY = 'auverse_studio_workspace_v1';
+const LEGACY_STORAGE_KEY = 'auverse_studio_workspace_v1';
+const GUEST_STORAGE_KEY = 'auverse_studio_workspace_v1_guest';
+const LEGACY_MIGRATION_KEY = 'auverse_studio_workspace_v1_migrated_to';
+
+function getStorageKeyForUid(uid: string | null): string {
+  return uid ? `auverse_studio_workspace_v1_${uid}` : GUEST_STORAGE_KEY;
+}
 
 interface HistorySnapshot {
   panels: Panel[];
   characters: Character[];
 }
 
+export type DashboardFilter =
+  | 'all'
+  | 'recent'
+  | 'favorites'
+  | 'archived'
+  | 'explore'
+  | 'analytics'
+  | 'leaderboards';
+
 interface StudioState {
   uiTheme: 'dark' | 'light';
   viewMode: 'dashboard' | 'editor' | 'admin';
+  dashboardFilter: DashboardFilter;
   editorLayout: 'canvas' | 'storyboard';
   leftTab: 'panels' | 'cast' | 'templates' | 'assets' | 'versions';
   rightTab: 'content' | 'style' | 'layout';
+  hideAllProfileEffects: boolean;
+  isReadingAu: boolean;
 
   projects: Project[];
   folders: ProjectFolder[];
@@ -59,6 +82,10 @@ interface StudioState {
   lastSavedAt: string;
   toasts: ToastItem[];
   userUid: string | null;
+  dirtyProjectIds: string[];
+  pendingDeleteProjectIds: string[];
+  lastSyncedAtByProjectId: Record<string, string>;
+  startersInitialized: boolean;
 
   // Modals & Docks
   isStyleModalOpen: boolean;
@@ -89,11 +116,17 @@ interface StudioState {
   // Actions
   setUiTheme: (theme: 'dark' | 'light') => void;
   setViewMode: (mode: 'dashboard' | 'editor' | 'admin') => void;
+  setDashboardFilter: (filter: DashboardFilter) => void;
   setEditorLayout: (layout: 'canvas' | 'storyboard') => void;
   setLeftTab: (tab: StudioState['leftTab']) => void;
   setRightTab: (tab: StudioState['rightTab']) => void;
+  setHideAllProfileEffects: (hide: boolean) => void;
+  setIsReadingAu: (reading: boolean) => void;
   setUserUid: (uid: string | null) => void;
   setSaveStatus: (status: SaveStatus) => void;
+  markProjectDirty: (projectId: string) => void;
+  clearProjectDirty: (projectId: string, syncedUpdatedAt: string) => void;
+  clearPendingDeleteProject: (projectId: string) => void;
   hydrateFromStorage: () => void;
   mergeCloudProjects: (cloudProjects: Project[]) => void;
 
@@ -185,9 +218,85 @@ function isDesktopViewport(): boolean {
   return typeof window === 'undefined' ? true : window.innerWidth >= 1024;
 }
 
+function addUnique(list: string[], id: string): string[] {
+  if (!id || list.includes(id)) return list;
+  return [...list, id];
+}
+
+function nextTimestampAfter(prevIso?: string): string {
+  const prevMs = prevIso ? Date.parse(prevIso) : 0;
+  const nowMs = Date.now();
+  return new Date(Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs).toISOString();
+}
+
+function normalizePanelForCompare(panel: Panel) {
+  return {
+    id: panel.id,
+    title: panel.title,
+    category: panel.category,
+    skin: panel.skin,
+    order: panel.order,
+    x: panel.x,
+    y: panel.y,
+    width: panel.width,
+    locked: panel.locked,
+    hidden: panel.hidden,
+    appearance: panel.appearance,
+    payload: panel.payload,
+    style: panel.style,
+  };
+}
+
+function normalizeCharacterForCompare(char: Character) {
+  return {
+    id: char.id,
+    name: char.name,
+    nickname: char.nickname,
+    username: char.username,
+    platformUsernames: char.platformUsernames || {},
+    displayName: char.displayName,
+    bio: char.bio,
+    avatarUrl: char.avatarUrl,
+    coverUrl: char.coverUrl,
+    status: char.status,
+    pronouns: char.pronouns,
+    colorTheme: char.colorTheme,
+    role: char.role,
+    verified: char.verified,
+    isPrivate: char.isPrivate,
+    isFavorite: char.isFavorite,
+    isArchived: char.isArchived,
+    order: char.order,
+    tags: char.tags,
+    notes: char.notes,
+    relationships: char.relationships,
+  };
+}
+
+function areProjectsContentEqual(a: Project, b: Project): boolean {
+  const norm = (p: Project) => ({
+    name: p.name,
+    description: p.description,
+    category: p.category,
+    folderId: p.folderId,
+    tags: p.tags || [],
+    isFavorite: Boolean(p.isFavorite),
+    isArchived: Boolean(p.isArchived),
+    coverColor: p.coverColor,
+    panels: [...(p.panels || [])]
+      .sort((x, y) => x.order - y.order)
+      .map(normalizePanelForCompare),
+    characters: [...(p.characters || [])]
+      .sort((x, y) => x.order - y.order)
+      .map(normalizeCharacterForCompare),
+  });
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
 function persistLocal(
   state: Pick<
     StudioState,
+    | 'userUid'
     | 'projects'
     | 'folders'
     | 'assets'
@@ -199,11 +308,16 @@ function persistLocal(
     | 'leftTab'
     | 'rightTab'
     | 'canvasBlur'
+    | 'hideAllProfileEffects'
+    | 'dirtyProjectIds'
+    | 'pendingDeleteProjectIds'
+    | 'lastSyncedAtByProjectId'
+    | 'startersInitialized'
   >
 ) {
   try {
     localStorage.setItem(
-      STORAGE_KEY,
+      getStorageKeyForUid(state.userUid),
       JSON.stringify({
         projects: state.projects,
         folders: state.folders,
@@ -216,6 +330,11 @@ function persistLocal(
         leftTab: state.leftTab,
         rightTab: state.rightTab,
         canvasBlur: state.canvasBlur,
+        hideAllProfileEffects: state.hideAllProfileEffects,
+        dirtyProjectIds: state.dirtyProjectIds,
+        pendingDeleteProjectIds: state.pendingDeleteProjectIds,
+        lastSyncedAtByProjectId: state.lastSyncedAtByProjectId,
+        startersInitialized: state.startersInitialized,
       })
     );
   } catch {
@@ -223,12 +342,96 @@ function persistLocal(
   }
 }
 
+interface ParsedWorkspaceBlob {
+  projects: Project[];
+  folders: ProjectFolder[];
+  assets: MediaAsset[];
+  activeProjectId: string;
+  selectedPanelIds: string[];
+  viewMode: 'dashboard' | 'editor' | 'admin';
+  editorLayout: 'canvas' | 'storyboard';
+  leftTab: StudioState['leftTab'];
+  rightTab: StudioState['rightTab'];
+  uiTheme: 'dark' | 'light';
+  canvasBlur: number;
+  hideAllProfileEffects: boolean;
+  dirtyProjectIds: string[];
+  pendingDeleteProjectIds: string[];
+  lastSyncedAtByProjectId: Record<string, string>;
+  startersInitialized: boolean;
+}
+
+function parseWorkspaceBlob(raw: string | null): ParsedWorkspaceBlob | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const projects: Project[] = Array.isArray(parsed.projects) ? parsed.projects : [];
+    const savedProj =
+      projects.find((p) => p.id === parsed.activeProjectId) || projects[0];
+    const savedPanels: Panel[] = Array.isArray(savedProj?.panels) ? savedProj.panels : [];
+    const validSelected = Array.isArray(parsed.selectedPanelIds)
+      ? parsed.selectedPanelIds.filter((id: string) => savedPanels.some((p) => p.id === id))
+      : [];
+    const resolvedSelected =
+      validSelected.length > 0
+        ? validSelected
+        : savedPanels[0]?.id
+          ? [savedPanels[0].id]
+          : [];
+
+    return {
+      projects,
+      folders: Array.isArray(parsed.folders) ? parsed.folders : SEED_FOLDERS,
+      assets: Array.isArray(parsed.assets) ? parsed.assets : SEED_ASSETS,
+      activeProjectId: savedProj?.id || '',
+      selectedPanelIds: resolvedSelected,
+      viewMode:
+        parsed.viewMode === 'editor' || parsed.viewMode === 'admin'
+          ? parsed.viewMode
+          : 'dashboard',
+      editorLayout: parsed.editorLayout === 'storyboard' ? 'storyboard' : 'canvas',
+      leftTab:
+        parsed.leftTab &&
+        ['panels', 'cast', 'templates', 'assets', 'versions'].includes(parsed.leftTab)
+          ? parsed.leftTab
+          : 'panels',
+      rightTab:
+        parsed.rightTab && ['content', 'style', 'layout'].includes(parsed.rightTab)
+          ? parsed.rightTab
+          : 'content',
+      uiTheme: parsed.uiTheme === 'light' ? 'light' : 'dark',
+      canvasBlur:
+        typeof parsed.canvasBlur === 'number'
+          ? Math.min(48, Math.max(0, parsed.canvasBlur))
+          : 24,
+      hideAllProfileEffects: Boolean(parsed.hideAllProfileEffects),
+      dirtyProjectIds: Array.isArray(parsed.dirtyProjectIds)
+        ? parsed.dirtyProjectIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [],
+      pendingDeleteProjectIds: Array.isArray(parsed.pendingDeleteProjectIds)
+        ? parsed.pendingDeleteProjectIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [],
+      lastSyncedAtByProjectId:
+        parsed.lastSyncedAtByProjectId && typeof parsed.lastSyncedAtByProjectId === 'object'
+          ? (parsed.lastSyncedAtByProjectId as Record<string, string>)
+          : {},
+      startersInitialized: Boolean(parsed.startersInitialized),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
   uiTheme: 'dark',
   viewMode: 'dashboard',
+  dashboardFilter: 'all',
   editorLayout: 'canvas',
   leftTab: 'panels',
   rightTab: 'content',
+  hideAllProfileEffects: false,
+  isReadingAu: false,
 
   projects: SEED_PROJECTS,
   folders: SEED_FOLDERS,
@@ -249,6 +452,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   lastSavedAt: new Date().toISOString(),
   toasts: [],
   userUid: null,
+  dirtyProjectIds: [],
+  pendingDeleteProjectIds: [],
+  lastSyncedAtByProjectId: {},
+  startersInitialized: false,
 
   isStyleModalOpen: false,
   isExportModalOpen: false,
@@ -287,6 +494,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       persistLocal({ ...s, viewMode });
       return { viewMode };
     }),
+  setDashboardFilter: (dashboardFilter) => set({ dashboardFilter }),
   setEditorLayout: (editorLayout) =>
     set((s) => {
       persistLocal({ ...s, editorLayout });
@@ -302,94 +510,397 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       persistLocal({ ...s, rightTab });
       return { rightTab };
     }),
-  setUserUid: (userUid) => set({ userUid }),
-  setSaveStatus: (saveStatus) => set({ saveStatus }),
+  setHideAllProfileEffects: (hideAllProfileEffects) =>
+    set((s) => {
+      persistLocal({ ...s, hideAllProfileEffects });
+      return { hideAllProfileEffects };
+    }),
+  setIsReadingAu: (isReadingAu) => set({ isReadingAu }),
+  setUserUid: (nextUid) => {
+    const currentState = get();
+    if (nextUid === currentState.userUid) return;
 
-  hydrateFromStorage: () => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed.projects) && parsed.projects.length > 0) {
-        const savedProj =
-          parsed.projects.find((p: Project) => p.id === parsed.activeProjectId) ||
-          parsed.projects[0];
-        const savedPanels: Panel[] = Array.isArray(savedProj.panels) ? savedProj.panels : [];
-        const validSelected = Array.isArray(parsed.selectedPanelIds)
-          ? parsed.selectedPanelIds.filter((id: string) => savedPanels.some((p) => p.id === id))
-          : [];
-        const resolvedSelected =
-          validSelected.length > 0
-            ? validSelected
-            : savedPanels[0]?.id
-              ? [savedPanels[0].id]
-              : [];
+    if (!nextUid) {
+      // Signed out: keep Account A's per-UID storage untouched on disk, but reset in-memory workspace cleanly to guest
+      const guestParsed = parseWorkspaceBlob(localStorage.getItem(GUEST_STORAGE_KEY));
+      const nextProjects =
+        guestParsed && guestParsed.projects.length > 0 ? guestParsed.projects : SEED_PROJECTS;
+      const nextActive =
+        nextProjects.find((p) => p.id === guestParsed?.activeProjectId)?.id ||
+        nextProjects[0]?.id ||
+        '';
+      const activePanels = nextProjects.find((p) => p.id === nextActive)?.panels || [];
+      set({
+        userUid: null,
+        projects: nextProjects,
+        folders: guestParsed?.folders || SEED_FOLDERS,
+        assets: guestParsed?.assets || SEED_ASSETS,
+        activeProjectId: nextActive,
+        selectedPanelIds: activePanels[0]?.id ? [activePanels[0].id] : [],
+        dirtyProjectIds: [],
+        pendingDeleteProjectIds: [],
+        lastSyncedAtByProjectId: {},
+        startersInitialized: false,
+        past: [],
+        future: [],
+        editingCharacterId: null,
+        viewMode: 'dashboard',
+      });
+      return;
+    }
 
-        set({
-          projects: parsed.projects,
-          folders: Array.isArray(parsed.folders) ? parsed.folders : SEED_FOLDERS,
-          assets: Array.isArray(parsed.assets) ? parsed.assets : SEED_ASSETS,
-          activeProjectId: savedProj.id,
-          selectedPanelIds: resolvedSelected,
-          viewMode:
-            parsed.viewMode === 'editor' || parsed.viewMode === 'admin'
-              ? parsed.viewMode
-              : 'dashboard',
-          editorLayout: parsed.editorLayout === 'storyboard' ? 'storyboard' : 'canvas',
-          leftTab:
-            parsed.leftTab &&
-            ['panels', 'cast', 'templates', 'assets', 'versions'].includes(parsed.leftTab)
-              ? parsed.leftTab
-              : 'panels',
-          rightTab:
-            parsed.rightTab && ['content', 'style', 'layout'].includes(parsed.rightTab)
-              ? parsed.rightTab
-              : 'content',
-          uiTheme: parsed.uiTheme === 'light' ? 'light' : 'dark',
-          canvasBlur:
-            typeof parsed.canvasBlur === 'number'
-              ? Math.min(48, Math.max(0, parsed.canvasBlur))
-              : 24,
-        });
-        if (parsed.uiTheme === 'light') {
-          document.documentElement.classList.remove('dark');
-        } else {
-          document.documentElement.classList.add('dark');
+    const userKey = getStorageKeyForUid(nextUid);
+    const existingUserBlob = parseWorkspaceBlob(localStorage.getItem(userKey));
+    if (existingUserBlob) {
+      const nextActive =
+        existingUserBlob.projects.find((p) => p.id === existingUserBlob.activeProjectId)?.id ||
+        existingUserBlob.projects[0]?.id ||
+        '';
+      set({
+        userUid: nextUid,
+        projects: existingUserBlob.projects,
+        folders: existingUserBlob.folders,
+        assets: existingUserBlob.assets,
+        activeProjectId: nextActive,
+        selectedPanelIds: existingUserBlob.selectedPanelIds,
+        viewMode: existingUserBlob.viewMode,
+        editorLayout: existingUserBlob.editorLayout,
+        leftTab: existingUserBlob.leftTab,
+        rightTab: existingUserBlob.rightTab,
+        uiTheme: existingUserBlob.uiTheme,
+        canvasBlur: existingUserBlob.canvasBlur,
+        hideAllProfileEffects: existingUserBlob.hideAllProfileEffects,
+        dirtyProjectIds: existingUserBlob.dirtyProjectIds,
+        pendingDeleteProjectIds: existingUserBlob.pendingDeleteProjectIds,
+        lastSyncedAtByProjectId: existingUserBlob.lastSyncedAtByProjectId,
+        startersInitialized: existingUserBlob.startersInitialized,
+        past: [],
+        future: [],
+        editingCharacterId: null,
+      });
+      if (existingUserBlob.uiTheme === 'light') {
+        document.documentElement.classList.remove('dark');
+      } else {
+        document.documentElement.classList.add('dark');
+      }
+      return;
+    }
+
+    // First sign-in on this device for nextUid under per-UID storage
+    const scope = cleanUserScope(nextUid);
+    const scopedStarters = createStarterProjectsForUser(nextUid);
+    let initialProjects = scopedStarters;
+    let initialFolders = SEED_FOLDERS;
+    let initialAssets = SEED_ASSETS;
+    let initialDirtyIds: string[] = [];
+    let migratedFromLegacy = false;
+
+    const alreadyMigratedTo = localStorage.getItem(LEGACY_MIGRATION_KEY);
+    if (!alreadyMigratedTo) {
+      const legacyBlob = parseWorkspaceBlob(localStorage.getItem(LEGACY_STORAGE_KEY));
+      if (legacyBlob && legacyBlob.projects.length > 0) {
+        const hasModifiedOrCustom = legacyBlob.projects.some(
+          (p) => !FIXED_SEED_PROJECT_IDS.has(p.id) || !isUntouchedStarterProject(p)
+        );
+        if (hasModifiedOrCustom) {
+          initialProjects = legacyBlob.projects.map((p) => {
+            if (FIXED_SEED_PROJECT_IDS.has(p.id) && isUntouchedStarterProject(p)) {
+              return remapProjectWithUniqueIds(p, {
+                mode: 'scope',
+                scope,
+                touchTimestamps: true,
+              });
+            }
+            return p;
+          });
+          initialDirtyIds = initialProjects
+            .filter((p) => !isUntouchedStarterProject(p))
+            .map((p) => p.id);
+          initialFolders = legacyBlob.folders;
+          initialAssets = legacyBlob.assets;
+        }
+        migratedFromLegacy = true;
+      }
+      localStorage.setItem(LEGACY_MIGRATION_KEY, nextUid);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
+
+    if (!migratedFromLegacy) {
+      const guestBlob = parseWorkspaceBlob(localStorage.getItem(GUEST_STORAGE_KEY));
+      if (guestBlob && guestBlob.projects.length > 0) {
+        const guestEdits = guestBlob.projects.filter(
+          (p) => !FIXED_SEED_PROJECT_IDS.has(p.id) || !isUntouchedStarterProject(p)
+        );
+        if (guestEdits.length > 0) {
+          const migratedGuestEdits = guestEdits.map((p) =>
+            FIXED_SEED_PROJECT_IDS.has(p.id)
+              ? remapProjectWithUniqueIds(p, {
+                  mode: 'scope',
+                  scope,
+                  touchTimestamps: true,
+                })
+              : p
+          );
+          const migratedIds = new Set(migratedGuestEdits.map((p) => p.id));
+          initialProjects = [
+            ...migratedGuestEdits,
+            ...scopedStarters.filter((sp) => !migratedIds.has(sp.id)),
+          ];
+          initialDirtyIds = migratedGuestEdits.map((p) => p.id);
+          localStorage.removeItem(GUEST_STORAGE_KEY);
         }
       }
-    } catch {
-      // Fallback to seed data
+    }
+
+    const firstProj = initialProjects[0];
+    set((s) => {
+      const nextState = {
+        ...s,
+        userUid: nextUid,
+        projects: initialProjects,
+        folders: initialFolders,
+        assets: initialAssets,
+        activeProjectId: firstProj?.id || '',
+        selectedPanelIds: firstProj?.panels?.[0]?.id ? [firstProj.panels[0].id] : [],
+        dirtyProjectIds: initialDirtyIds,
+        pendingDeleteProjectIds: [],
+        lastSyncedAtByProjectId: {},
+        startersInitialized: true,
+        past: [],
+        future: [],
+        editingCharacterId: null,
+      };
+      persistLocal(nextState);
+      return {
+        userUid: nextUid,
+        projects: initialProjects,
+        folders: initialFolders,
+        assets: initialAssets,
+        activeProjectId: firstProj?.id || '',
+        selectedPanelIds: firstProj?.panels?.[0]?.id ? [firstProj.panels[0].id] : [],
+        dirtyProjectIds: initialDirtyIds,
+        pendingDeleteProjectIds: [],
+        lastSyncedAtByProjectId: {},
+        startersInitialized: true,
+        past: [],
+        future: [],
+        editingCharacterId: null,
+      };
+    });
+  },
+  setSaveStatus: (saveStatus) => set({ saveStatus }),
+  markProjectDirty: (projectId) =>
+    set((s) => {
+      if (!projectId) return s;
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, projectId);
+      persistLocal({ ...s, dirtyProjectIds });
+      return { dirtyProjectIds };
+    }),
+  clearProjectDirty: (projectId, syncedUpdatedAt) =>
+    set((s) => {
+      const current = s.projects.find((p) => p.id === projectId);
+      // Do not clear dirty if user made another edit while the upload was in-flight
+      if (current && current.updatedAt !== syncedUpdatedAt) {
+        const lastSyncedAtByProjectId = {
+          ...s.lastSyncedAtByProjectId,
+          [projectId]: syncedUpdatedAt,
+        };
+        persistLocal({ ...s, lastSyncedAtByProjectId });
+        return { lastSyncedAtByProjectId };
+      }
+      const dirtyProjectIds = s.dirtyProjectIds.filter((id) => id !== projectId);
+      const lastSyncedAtByProjectId = {
+        ...s.lastSyncedAtByProjectId,
+        [projectId]: syncedUpdatedAt,
+      };
+      persistLocal({ ...s, dirtyProjectIds, lastSyncedAtByProjectId });
+      return { dirtyProjectIds, lastSyncedAtByProjectId };
+    }),
+  clearPendingDeleteProject: (projectId) =>
+    set((s) => {
+      const pendingDeleteProjectIds = s.pendingDeleteProjectIds.filter((id) => id !== projectId);
+      persistLocal({ ...s, pendingDeleteProjectIds });
+      return { pendingDeleteProjectIds };
+    }),
+
+  hydrateFromStorage: () => {
+    const uid = get().userUid;
+    const parsed = parseWorkspaceBlob(localStorage.getItem(getStorageKeyForUid(uid)));
+    if (!parsed) return;
+    if (parsed.projects.length > 0 || parsed.startersInitialized) {
+      set({
+        projects: parsed.projects,
+        folders: parsed.folders,
+        assets: parsed.assets,
+        activeProjectId: parsed.activeProjectId,
+        selectedPanelIds: parsed.selectedPanelIds,
+        viewMode: parsed.viewMode,
+        editorLayout: parsed.editorLayout,
+        leftTab: parsed.leftTab,
+        rightTab: parsed.rightTab,
+        uiTheme: parsed.uiTheme,
+        canvasBlur: parsed.canvasBlur,
+        hideAllProfileEffects: parsed.hideAllProfileEffects,
+        dirtyProjectIds: parsed.dirtyProjectIds,
+        pendingDeleteProjectIds: parsed.pendingDeleteProjectIds,
+        lastSyncedAtByProjectId: parsed.lastSyncedAtByProjectId,
+        startersInitialized: parsed.startersInitialized,
+      });
+      if (parsed.uiTheme === 'light') {
+        document.documentElement.classList.remove('dark');
+      } else {
+        document.documentElement.classList.add('dark');
+      }
     }
   },
 
   mergeCloudProjects: (cloudProjects) => {
-    if (!cloudProjects.length) return;
+    let conflictCount = 0;
     set((s) => {
-      const byId = new Map(s.projects.map((p) => [p.id, p]));
+      const pendingDeleteSet = new Set(s.pendingDeleteProjectIds);
+      const cloudById = new Map<string, Project>();
       for (const cp of cloudProjects) {
-        byId.set(cp.id, cp);
+        if (!pendingDeleteSet.has(cp.id)) {
+          cloudById.set(cp.id, cp);
+        }
       }
+
+      const nextDirty = new Set(s.dirtyProjectIds);
+      const nextLastSynced = { ...s.lastSyncedAtByProjectId };
+      const byId = new Map<string, Project>();
+
+      // Process existing local projects carefully without blindly overwriting
+      for (const local of s.projects) {
+        if (pendingDeleteSet.has(local.id)) continue;
+
+        // Replace untouched fixed-ID starter projects if not owned in cloud so they don't collide across accounts
+        if (
+          s.userUid &&
+          FIXED_SEED_PROJECT_IDS.has(local.id) &&
+          isUntouchedStarterProject(local) &&
+          !cloudById.has(local.id)
+        ) {
+          if (cloudById.size === 0 || !s.startersInitialized) {
+            const scoped = remapProjectWithUniqueIds(local, {
+              mode: 'scope',
+              scope: cleanUserScope(s.userUid),
+            });
+            if (!cloudById.has(scoped.id) && !byId.has(scoped.id)) {
+              byId.set(scoped.id, scoped);
+            }
+          }
+          nextDirty.delete(local.id);
+          continue;
+        }
+
+        const cp = cloudById.get(local.id);
+        if (!cp) {
+          // Local-only project (either unsaved draft or legacy modified starter): preserve!
+          if (
+            s.userUid &&
+            FIXED_SEED_PROJECT_IDS.has(local.id) &&
+            !isUntouchedStarterProject(local)
+          ) {
+            // Re-scope modified legacy fixed-ID starter not yet in user's cloud so saving won't collide
+            const scoped = remapProjectWithUniqueIds(local, {
+              mode: 'scope',
+              scope: cleanUserScope(s.userUid),
+            });
+            byId.set(scoped.id, scoped);
+            nextDirty.delete(local.id);
+            nextDirty.add(scoped.id);
+          } else {
+            byId.set(local.id, local);
+          }
+          continue;
+        }
+
+        // Both local and cloud exist for this project ID
+        cloudById.delete(local.id);
+        const isDirty = nextDirty.has(local.id);
+        const localTs = Date.parse(local.updatedAt) || 0;
+        const cloudTs = Date.parse(cp.updatedAt) || 0;
+        const lastSyncedTs = Date.parse(nextLastSynced[local.id] || '') || 0;
+        const untouchedLocal = isUntouchedStarterProject(local);
+        const contentEqual = areProjectsContentEqual(local, cp);
+
+        if (contentEqual) {
+          byId.set(cp.id, cp);
+          nextDirty.delete(cp.id);
+          nextLastSynced[cp.id] = cp.updatedAt;
+        } else if (untouchedLocal || (!isDirty && cloudTs >= localTs)) {
+          byId.set(cp.id, cp);
+          nextDirty.delete(cp.id);
+          nextLastSynced[cp.id] = cp.updatedAt;
+        } else if (lastSyncedTs > 0 && cloudTs <= lastSyncedTs && (isDirty || localTs > cloudTs)) {
+          // Only local changed since last sync
+          byId.set(local.id, local);
+          nextDirty.add(local.id);
+        } else {
+          // Conflict: both local and cloud have distinct unmerged edits -> keep BOTH!
+          byId.set(cp.id, cp);
+          nextDirty.delete(cp.id);
+          nextLastSynced[cp.id] = cp.updatedAt;
+
+          const conflictCopy = remapProjectWithUniqueIds(local, {
+            mode: 'unique',
+            nameOverride: local.name.endsWith('(Conflict Copy)')
+              ? local.name
+              : `${local.name} (Conflict Copy)`,
+          });
+          byId.set(conflictCopy.id, conflictCopy);
+          nextDirty.add(conflictCopy.id);
+          conflictCount += 1;
+        }
+      }
+
+      // Add remaining cloud projects not present locally
+      for (const cp of cloudById.values()) {
+        byId.set(cp.id, cp);
+        nextDirty.delete(cp.id);
+        nextLastSynced[cp.id] = cp.updatedAt;
+      }
+
       const merged = Array.from(byId.values());
       const activeProj = merged.find((p) => p.id === s.activeProjectId) || merged[0];
-      const nextActiveId = activeProj ? activeProj.id : s.activeProjectId;
+      const nextActiveId = activeProj ? activeProj.id : '';
+      const activePanelIds = new Set((activeProj?.panels || []).map((p) => p.id));
+      const keptSelected = s.selectedPanelIds.filter((id) => activePanelIds.has(id));
       const nextSelected =
-        s.selectedPanelIds.length > 0
-          ? s.selectedPanelIds
+        keptSelected.length > 0
+          ? keptSelected
           : activeProj?.panels?.[0]?.id
             ? [activeProj.panels[0].id]
             : [];
+      const dirtyProjectIds = Array.from(nextDirty);
+
       persistLocal({
         ...s,
         projects: merged,
         activeProjectId: nextActiveId,
         selectedPanelIds: nextSelected,
+        dirtyProjectIds,
+        lastSyncedAtByProjectId: nextLastSynced,
+        startersInitialized: true,
       });
+
       return {
         projects: merged,
         activeProjectId: nextActiveId,
         selectedPanelIds: nextSelected,
+        dirtyProjectIds,
+        lastSyncedAtByProjectId: nextLastSynced,
+        startersInitialized: true,
       };
     });
+
+    if (conflictCount > 0) {
+      get().pushToast({
+        type: 'warning',
+        title: 'Sync conflict preserved both versions',
+        message: `Created ${conflictCount} "(Conflict Copy)" project${conflictCount > 1 ? 's' : ''} so no edits were lost.`,
+      });
+    }
   },
 
   setStyleModalOpen: (isStyleModalOpen) => set({ isStyleModalOpen }),
@@ -553,12 +1064,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((s) => {
       const projects = [newProj, ...s.projects];
       const nextSelected = [firstPanel.id];
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, id);
       persistLocal({
         ...s,
         projects,
         activeProjectId: id,
         selectedPanelIds: nextSelected,
         viewMode: 'editor',
+        dirtyProjectIds,
       });
       return {
         projects,
@@ -568,6 +1081,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         past: [],
         future: [],
         viewMode: 'editor',
+        dirtyProjectIds,
+        lastSavedAt: now,
       };
     });
     return id;
@@ -575,30 +1090,30 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   updateProjectMeta: (projectId, patch) => {
     set((s) => {
+      const target = s.projects.find((p) => p.id === projectId);
+      const now = nextTimestampAfter(target?.updatedAt);
       const projects = s.projects.map((p) =>
-        p.id === projectId ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
+        p.id === projectId ? { ...p, ...patch, updatedAt: now } : p
       );
-      persistLocal({ ...s, projects });
-      return { projects, lastSavedAt: new Date().toISOString() };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, projectId);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: now };
     });
   },
 
   duplicateProject: (projectId) => {
     const source = get().projects.find((p) => p.id === projectId);
     if (!source) return;
-    const newId = uid('proj');
-    const now = new Date().toISOString();
-    const clone: Project = {
-      ...JSON.parse(JSON.stringify(source)),
-      id: newId,
-      name: `${source.name} (Copy)`,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const clone = remapProjectWithUniqueIds(source, {
+      mode: 'unique',
+      nameOverride: `${source.name} (Copy)`,
+      touchTimestamps: true,
+    });
     set((s) => {
       const projects = [clone, ...s.projects];
-      persistLocal({ ...s, projects });
-      return { projects };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, clone.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: clone.updatedAt };
     });
     get().pushToast({ type: 'success', title: 'Project duplicated' });
   },
@@ -609,30 +1124,53 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const nextActive =
         s.activeProjectId === projectId ? projects[0]?.id ?? '' : s.activeProjectId;
       const nextViewMode = projects.length === 0 ? 'dashboard' : s.viewMode;
-      persistLocal({ ...s, projects, activeProjectId: nextActive, viewMode: nextViewMode });
+      const dirtyProjectIds = s.dirtyProjectIds.filter((id) => id !== projectId);
+      const pendingDeleteProjectIds = addUnique(s.pendingDeleteProjectIds, projectId);
+      persistLocal({
+        ...s,
+        projects,
+        activeProjectId: nextActive,
+        viewMode: nextViewMode,
+        dirtyProjectIds,
+        pendingDeleteProjectIds,
+      });
       return {
         projects,
         activeProjectId: nextActive,
         viewMode: nextViewMode,
+        dirtyProjectIds,
+        pendingDeleteProjectIds,
       };
     });
     get().pushToast({ type: 'info', title: 'Project removed' });
   },
 
   importProjectJson: (project) => {
-    const newId = uid('proj');
-    const now = new Date().toISOString();
-    const imported: Project = {
-      ...project,
-      id: newId,
-      name: project.name || 'Imported AU Project',
-      createdAt: now,
-      updatedAt: now,
-    };
+    const imported = remapProjectWithUniqueIds(project, {
+      mode: 'unique',
+      nameOverride: project.name || 'Imported AU Project',
+      touchTimestamps: true,
+    });
     set((s) => {
       const projects = [imported, ...s.projects];
-      persistLocal({ ...s, projects, activeProjectId: newId, viewMode: 'editor' });
-      return { projects, activeProjectId: newId, viewMode: 'editor' };
+      const nextSelected = imported.panels?.[0]?.id ? [imported.panels[0].id] : [];
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, imported.id);
+      persistLocal({
+        ...s,
+        projects,
+        activeProjectId: imported.id,
+        selectedPanelIds: nextSelected,
+        viewMode: 'editor',
+        dirtyProjectIds,
+      });
+      return {
+        projects,
+        activeProjectId: imported.id,
+        selectedPanelIds: nextSelected,
+        viewMode: 'editor',
+        dirtyProjectIds,
+        lastSavedAt: imported.updatedAt,
+      };
     });
     get().pushToast({ type: 'success', title: 'Project imported', message: imported.name });
   },
@@ -667,11 +1205,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   deleteFolder: (folderId) => {
     set((s) => {
       const folders = s.folders.filter((f) => f.id !== folderId);
-      const projects = s.projects.map((p) =>
-        p.folderId === folderId ? { ...p, folderId: '' } : p
-      );
-      persistLocal({ ...s, folders, projects });
-      return { folders, projects };
+      let dirtyProjectIds = s.dirtyProjectIds;
+      const projects = s.projects.map((p) => {
+        if (p.folderId !== folderId) return p;
+        dirtyProjectIds = addUnique(dirtyProjectIds, p.id);
+        return { ...p, folderId: '', updatedAt: nextTimestampAfter(p.updatedAt) };
+      });
+      persistLocal({ ...s, folders, projects, dirtyProjectIds });
+      return { folders, projects, dirtyProjectIds };
     });
   },
 
@@ -692,7 +1233,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const proj = s.projects.find((p) => p.id === s.activeProjectId);
     if (!proj) return '';
     const tmpl = TEMPLATE_CATALOG.find((t) => t.skin === skin) || TEMPLATE_CATALOG[0];
-    const now = new Date().toISOString();
+    const now = nextTimestampAfter(proj.updatedAt);
     const idx = proj.panels.length;
     const col = idx % 3;
     const row = Math.floor(idx / 3);
@@ -732,10 +1273,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           : p
       );
       const nextSelected = [newPanel.id];
-      persistLocal({ ...state, projects, selectedPanelIds: nextSelected });
+      const dirtyProjectIds = addUnique(state.dirtyProjectIds, proj.id);
+      persistLocal({ ...state, projects, selectedPanelIds: nextSelected, dirtyProjectIds });
       return {
         projects,
         selectedPanelIds: nextSelected,
+        dirtyProjectIds,
         past: [...state.past.slice(-24), snapshot],
         future: [],
         lastSavedAt: now,
@@ -756,7 +1299,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           }
         : null;
 
-      const now = new Date().toISOString();
+      const now = nextTimestampAfter(proj.updatedAt);
       const projects = state.projects.map((p) => {
         if (p.id !== proj.id) return p;
         return {
@@ -767,9 +1310,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ),
         };
       });
-      persistLocal({ ...state, projects });
+      const dirtyProjectIds = addUnique(state.dirtyProjectIds, proj.id);
+      persistLocal({ ...state, projects, dirtyProjectIds });
       return {
         projects,
+        dirtyProjectIds,
         past: snapshot ? [...state.past.slice(-24), snapshot] : state.past,
         future: snapshot ? [] : state.future,
         lastSavedAt: now,
@@ -805,7 +1350,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const target = proj?.panels.find((pan) => pan.id === panelId);
     if (!proj || !target) return;
 
-    const now = new Date().toISOString();
+    const now = nextTimestampAfter(proj.updatedAt);
     const clone: Panel = {
       ...JSON.parse(JSON.stringify(target)),
       id: uid('panel'),
@@ -828,12 +1373,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ? { ...p, panels: [...p.panels, clone], updatedAt: now }
           : p
       );
-      persistLocal({ ...s, projects });
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
       return {
         projects,
+        dirtyProjectIds,
         selectedPanelIds: [clone.id],
         past: [...s.past.slice(-24), snapshot],
         future: [],
+        lastSavedAt: now,
       };
     });
     get().pushToast({ type: 'success', title: 'Panel duplicated' });
@@ -849,7 +1397,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       characters: JSON.parse(JSON.stringify(proj.characters)),
     };
 
-    const now = new Date().toISOString();
+    const now = nextTimestampAfter(proj.updatedAt);
     const nextPanels = proj.panels
       .filter((pan) => pan.id !== panelId)
       .map((pan, idx) => ({ ...pan, order: idx }));
@@ -858,12 +1406,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const projects = s.projects.map((p) =>
         p.id === proj.id ? { ...p, panels: nextPanels, updatedAt: now } : p
       );
-      persistLocal({ ...s, projects });
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
       return {
         projects,
+        dirtyProjectIds,
         selectedPanelIds: nextPanels[0]?.id ? [nextPanels[0].id] : [],
         past: [...s.past.slice(-24), snapshot],
         future: [],
+        lastSavedAt: now,
       };
     });
     get().pushToast({ type: 'info', title: 'Panel deleted' });
@@ -880,14 +1431,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     if (fromIdx < 0 || toIdx < 0) return;
     const [moved] = list.splice(fromIdx, 1);
     list.splice(toIdx, 0, moved);
+    const now = nextTimestampAfter(proj.updatedAt);
     const reordered = list.map((p, idx) => ({ ...p, order: idx }));
 
     set((s) => {
       const projects = s.projects.map((p) =>
-        p.id === proj.id ? { ...p, panels: reordered } : p
+        p.id === proj.id ? { ...p, panels: reordered, updatedAt: now } : p
       );
-      persistLocal({ ...s, projects });
-      return { projects };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: now };
     });
   },
 
@@ -895,7 +1448,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const state = get();
     const proj = state.projects.find((p) => p.id === state.activeProjectId);
     if (!proj) return '';
-    const now = new Date().toISOString();
+    const now = nextTimestampAfter(proj.updatedAt);
     const newChar: Character = {
       id: uid('char'),
       projectId: proj.id,
@@ -928,15 +1481,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ? { ...p, characters: [...p.characters, newChar], updatedAt: now }
           : p
       );
-      persistLocal({ ...s, projects });
-      return { projects };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: now };
     });
     return newChar.id;
   },
 
   updateCharacter: (charId, patch) => {
     set((s) => {
-      const now = new Date().toISOString();
+      const proj = s.projects.find((p) => p.id === s.activeProjectId);
+      if (!proj) return s;
+      const now = nextTimestampAfter(proj.updatedAt);
       const projects = s.projects.map((p) => {
         if (p.id !== s.activeProjectId) return p;
         return {
@@ -947,8 +1503,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ),
         };
       });
-      persistLocal({ ...s, projects });
-      return { projects, lastSavedAt: now };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, s.activeProjectId);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: now };
     });
   },
 
@@ -965,17 +1522,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   deleteCharacter: (charId) => {
     set((s) => {
+      const proj = s.projects.find((p) => p.id === s.activeProjectId);
+      if (!proj) return s;
+      const now = nextTimestampAfter(proj.updatedAt);
       const projects = s.projects.map((p) =>
         p.id === s.activeProjectId
           ? {
               ...p,
               characters: p.characters.filter((c) => c.id !== charId),
-              updatedAt: new Date().toISOString(),
+              updatedAt: now,
             }
           : p
       );
-      persistLocal({ ...s, projects });
-      return { projects };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, s.activeProjectId);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: now };
     });
   },
 
@@ -990,12 +1551,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (targetIdx < 0 || targetIdx >= list.length) return s;
       const [item] = list.splice(idx, 1);
       list.splice(targetIdx, 0, item);
+      const now = nextTimestampAfter(proj.updatedAt);
       const updated = list.map((c, i) => ({ ...c, order: i }));
       const projects = s.projects.map((p) =>
-        p.id === proj.id ? { ...p, characters: updated } : p
+        p.id === proj.id ? { ...p, characters: updated, updatedAt: now } : p
       );
-      persistLocal({ ...s, projects });
-      return { projects };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: now };
     });
   },
 
@@ -1037,6 +1600,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const proj = state.projects.find((p) => p.id === state.activeProjectId);
     if (!proj) return;
     const nextVersionNum = proj.version + 1;
+    const now = nextTimestampAfter(proj.updatedAt);
     const ver: ProjectVersion = {
       id: uid('ver'),
       projectId: proj.id,
@@ -1045,7 +1609,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       panelCount: proj.panels.length,
       panels: JSON.parse(JSON.stringify(proj.panels)),
       characters: JSON.parse(JSON.stringify(proj.characters)),
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     };
 
     set((s) => {
@@ -1059,8 +1623,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             }
           : p
       );
-      persistLocal({ ...s, projects });
-      return { projects };
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return { projects, dirtyProjectIds, lastSavedAt: ver.createdAt };
     });
     get().pushToast({
       type: 'success',
@@ -1079,6 +1644,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       panels: JSON.parse(JSON.stringify(proj.panels)),
       characters: JSON.parse(JSON.stringify(proj.characters)),
     };
+    const now = nextTimestampAfter(proj.updatedAt);
 
     set((s) => {
       const projects = s.projects.map((p) =>
@@ -1087,15 +1653,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
               ...p,
               panels: JSON.parse(JSON.stringify(ver.panels)),
               characters: JSON.parse(JSON.stringify(ver.characters)),
-              updatedAt: new Date().toISOString(),
+              updatedAt: now,
             }
           : p
       );
-      persistLocal({ ...s, projects });
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
       return {
         projects,
+        dirtyProjectIds,
         past: [...s.past.slice(-24), snapshot],
         future: [],
+        lastSavedAt: now,
       };
     });
     get().pushToast({
@@ -1114,17 +1683,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       panels: JSON.parse(JSON.stringify(proj.panels)),
       characters: JSON.parse(JSON.stringify(proj.characters)),
     };
+    const now = nextTimestampAfter(proj.updatedAt);
     set((s) => {
       const projects = s.projects.map((p) =>
         p.id === proj.id
-          ? { ...p, panels: previous.panels, characters: previous.characters }
+          ? { ...p, panels: previous.panels, characters: previous.characters, updatedAt: now }
           : p
       );
-      persistLocal({ ...s, projects });
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
       return {
         projects,
+        dirtyProjectIds,
         past: s.past.slice(0, -1),
         future: [currentSnapshot, ...s.future],
+        lastSavedAt: now,
       };
     });
   },
@@ -1139,17 +1712,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       panels: JSON.parse(JSON.stringify(proj.panels)),
       characters: JSON.parse(JSON.stringify(proj.characters)),
     };
+    const now = nextTimestampAfter(proj.updatedAt);
     set((s) => {
       const projects = s.projects.map((p) =>
         p.id === proj.id
-          ? { ...p, panels: next.panels, characters: next.characters }
+          ? { ...p, panels: next.panels, characters: next.characters, updatedAt: now }
           : p
       );
-      persistLocal({ ...s, projects });
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
       return {
         projects,
+        dirtyProjectIds,
         past: [...s.past, currentSnapshot],
         future: s.future.slice(1),
+        lastSavedAt: now,
       };
     });
   },

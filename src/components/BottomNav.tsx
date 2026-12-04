@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Home,
   PlusSquare,
+  Trophy,
   UserPlus,
   Users,
   X,
@@ -28,6 +29,8 @@ export function BottomNav({
     setRightInspectorOpen,
     setEditingCharacterId,
     setNotificationsModalOpen,
+    dashboardFilter,
+    setDashboardFilter,
   } = useStudioStore();
 
   const [storyPickerMounted, setStoryPickerMounted] = useState(false);
@@ -111,11 +114,23 @@ export function BottomNav({
   const handleHome = () => {
     closeStoryPicker(true);
     if (viewMode === 'dashboard') {
+      if (dashboardFilter === 'leaderboards') {
+        setDashboardFilter('all');
+      }
       window.dispatchEvent(new CustomEvent('auverse:scroll-home-top'));
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    setDashboardFilter('all');
     setViewMode('dashboard');
+  };
+
+  const handleRanks = () => {
+    closeStoryPicker(true);
+    setDashboardFilter('leaderboards');
+    setViewMode('dashboard');
+    window.dispatchEvent(new CustomEvent('auverse:scroll-home-top'));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleNotifications = () => {
@@ -151,7 +166,8 @@ export function BottomNav({
     }, 600);
   };
 
-  const isHomeActive = viewMode === 'dashboard';
+  const isLeaderboardActive = viewMode === 'dashboard' && dashboardFilter === 'leaderboards';
+  const isHomeActive = viewMode === 'dashboard' && dashboardFilter !== 'leaderboards';
   const badgeLabel =
     unreadNotificationsCount > 9 ? '9+' : String(unreadNotificationsCount);
 
@@ -268,7 +284,7 @@ export function BottomNav({
           aria-hidden="true"
           className="pointer-events-none absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-sky-400/45 dark:via-sky-400/35 to-transparent"
         />
-        <div className="grid grid-cols-4 w-full px-1.5 py-1 gap-1">
+        <div className="grid grid-cols-5 w-full px-1 py-1 gap-1">
           <button
             type="button"
             onClick={handleHome}
@@ -293,6 +309,32 @@ export function BottomNav({
               }`}
             />
             <span className="truncate max-w-full leading-none">Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRanks}
+            aria-current={isLeaderboardActive ? 'page' : undefined}
+            className={`group relative min-h-[50px] py-1 px-1 rounded-2xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-all duration-200 ease-out active:scale-95 select-none ${
+              isLeaderboardActive
+                ? 'bg-amber-500/12 dark:bg-amber-400/15 text-amber-600 dark:text-amber-300 font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.45)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-900/5 dark:hover:bg-white/5'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute top-0.5 left-1/2 -translate-x-1/2 h-0.5 rounded-full bg-amber-500 transition-all duration-200 ${
+                isLeaderboardActive ? 'w-6 opacity-100' : 'w-0 opacity-0'
+              }`}
+            />
+            <Trophy
+              className={`w-5 h-5 shrink-0 transition-transform duration-200 ${
+                isLeaderboardActive
+                  ? 'scale-105'
+                  : 'group-hover:-translate-y-0.5 group-active:scale-90'
+              }`}
+            />
+            <span className="truncate max-w-full leading-none">Ranks</span>
           </button>
 
           <button

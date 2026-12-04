@@ -52,8 +52,14 @@ import {
   togglePublishedAuRepost,
 } from '../../lib/moderationSync';
 import { recordStoryAnalyticsEvent } from '../../lib/writerStatsSync';
+import {
+  listAuReviews,
+  recordReaderAction,
+  recordReaderCompletion,
+  submitAuReview,
+} from '../../lib/leaderboardSync';
 import { useStudioStore } from '../../store/useStudioStore';
-import { isStaffRole, PublicProfileRecord } from '../../types/moderation';
+import { AuReviewRecord, isStaffRole, PublicProfileRecord } from '../../types/moderation';
 import { PanelRenderer } from '../templates/PanelRenderer';
 import { RoleTag } from '../RoleTag';
 
@@ -105,7 +111,7 @@ export function OnlineAuReaderModal({
   onDeleted: (publishId: string) => void;
   onUpdated?: () => void;
 }) {
-  const { pushToast, setReportModalTarget } = useStudioStore();
+  const { pushToast, setReportModalTarget, setIsReadingAu } = useStudioStore();
 
   const [readerMode, setReaderMode] = useState<'scroll' | 'slides'>('scroll');
   const [slideIdx, setSlideIdx] = useState(0);
@@ -134,13 +140,24 @@ export function OnlineAuReaderModal({
   const [postingComment, setPostingComment] = useState(false);
   const [deletingAu, setDeletingAu] = useState(false);
 
+  const [reviews, setReviews] = useState<AuReviewRecord[]>([]);
+  const [showReviewPanel, setShowReviewPanel] = useState(false);
+  const [myRating, setMyRating] = useState(5);
+  const [myReviewText, setMyReviewText] = useState('');
+  const [savingReview, setSavingReview] = useState(false);
+
   const readTrackedRef = useRef<string>('');
   const completedTrackedRef = useRef<string>('');
+
+  useEffect(() => {
+    setIsReadingAu(Boolean(au));
+    return () => setIsReadingAu(false);
+  }, [au, setIsReadingAu]);
 
   const loadInteractions = useCallback(async () => {
     if (!au) return;
     try {
-      const [likeInfo, engInfo, commentList, myBookmarks, followInfo] = await Promise.all([
+      const [likeInfo, engInfo, commentList, myBookmarks, followInfo, reviewList] = await Promise.all([
         fetchPublishedAuLikes(au.id, authUser.uid),
         fetchAuEngagements(au.id, authUser.uid),
         listPublishedAuComments(au.id),
@@ -149,6 +166,7 @@ export function OnlineAuReaderModal({
           isFollowing: false,
           isRequested: false,
         })),
+        listAuReviews(au.id).catch(() => []),
       ]);
       setLikesCount(likeInfo.count);
       setLikedByMe(likeInfo.likedByMe);
@@ -160,6 +178,15 @@ export function OnlineAuReaderModal({
       setFollowingAuthor(followInfo.isFollowing);
       setRequestedAuthor(followInfo.isRequested);
       setComments(commentList);
+      setReviews(reviewList);
+      const mine = reviewList.find((r) => r.userId === authUser.uid);
+      if (mine) {
+        setMyRating(mine.rating);
+        setMyReviewText(mine.reviewText);
+      } else {
+        setMyRating(5);
+        setMyReviewText('');
+      }
 
       const likeEntries = await Promise.all(
         commentList.slice(0, 40).map(async (c) => {
@@ -287,6 +314,7 @@ export function OnlineAuReaderModal({
         auTitle: au.title,
         event: 'like',
       }).catch(() => undefined);
+      recordReaderAction(authUser.uid, 'like').catch(() => undefined);
     }
     if (nowLiked && au.authorId !== authUser.uid) {
       createUserNotification({
@@ -490,6 +518,7 @@ export function OnlineAuReaderModal({
         auTitle: au.title,
         event: 'comment',
       }).catch(() => undefined);
+      recordReaderAction(authUser.uid, 'comment').catch(() => undefined);
       if (replyTo && replyTo.authorId !== authUser.uid) {
         createUserNotification({
           userId: replyTo.authorId,
@@ -588,6 +617,42 @@ export function OnlineAuReaderModal({
       setDeletingAu(false);
     }
   };
+
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (au.authorId === authUser.uid) {
+      pushToast({ type: 'warning', title: 'Authors cannot rate their own AU' });
+      return;
+    }
+    setSavingReview(true);
+    try {
+      const res = await submitAuReview({
+        publishId: au.id,
+        userId: authUser.uid,
+        authorName: myProfile?.displayName || authUser.displayName || 'Reader',
+        authorUsername: myProfile?.username,
+        authorPhotoUrl: myProfile?.photoURL || authUser.photoURL,
+        rating: myRating,
+        reviewText: myReviewText,
+      });
+      setReviews(res.reviews);
+      setShowReviewPanel(false);
+      pushToast({ type: 'success', title: 'Review & rating published!' });
+      onUpdated?.();
+    } catch {
+      pushToast({ type: 'error', title: 'Could not save review' });
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
+  const averageRating =
+    reviews.length > 0
+      ? (reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)
+      : au.ratingCount && au.ratingCount > 0 && au.ratingSum
+        ? (au.ratingSum / au.ratingCount).toFixed(1)
+        : null;
+  const ratingCountDisplay = reviews.length || au.ratingCount || 0;
 
   const renderCommentCard = (c: PublishedAuCommentRecord, isReply = false) => {
     const cProfile = publicProfiles[c.authorId];
@@ -999,6 +1064,9 @@ export function OnlineAuReaderModal({
                 auTitle: au.title,
                 event: 'complete',
               }).catch(() => undefined);
+              recordReaderCompletion(authUser.uid, au.id, au.chapterCount || 1).catch(
+                () => undefined
+              );
             }
           }}
           className="flex-1 overflow-y-auto p-4 sm:p-8 flex flex-col items-center"
@@ -1087,6 +1155,9 @@ export function OnlineAuReaderModal({
                       auTitle: au.title,
                       event: 'complete',
                     }).catch(() => undefined);
+                    recordReaderCompletion(authUser.uid, au.id, au.chapterCount || 1).catch(
+                      () => undefined
+                    );
                   }
                 }}
                 className="p-2.5 sm:p-3 rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-30 shrink-0"
@@ -1124,6 +1195,80 @@ export function OnlineAuReaderModal({
                 {au.tags.map((t) => `#${t}`).join('  ')}
               </div>
             )}
+
+            {/* AU Rating & Reader Review Box */}
+            <div className="pt-2 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                  <Star className="w-3.5 h-3.5 fill-current" />
+                  <span className="font-mono-nums">
+                    {averageRating ? `${averageRating} / 5 (${ratingCountDisplay})` : 'No ratings yet'}
+                  </span>
+                </span>
+                {au.authorId !== authUser.uid && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReviewPanel((v) => !v)}
+                    className="text-sky-400 hover:underline font-semibold"
+                  >
+                    {showReviewPanel ? 'Hide Review' : 'Rate & Review'}
+                  </button>
+                )}
+              </div>
+
+              {showReviewPanel && au.authorId !== authUser.uid && (
+                <form
+                  onSubmit={handleSubmitReview}
+                  className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 space-y-2"
+                >
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5].map((starVal) => (
+                      <button
+                        key={starVal}
+                        type="button"
+                        onClick={() => setMyRating(starVal)}
+                        className={`p-0.5 ${
+                          starVal <= myRating ? 'text-amber-400' : 'text-slate-600'
+                        }`}
+                        aria-label={`Rate ${starVal} stars`}
+                      >
+                        <Star
+                          className="w-4 h-4"
+                          fill={starVal <= myRating ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                    ))}
+                    <span className="text-[11px] font-mono-nums text-slate-300 ml-1">
+                      {myRating}/5
+                    </span>
+                  </div>
+                  <textarea
+                    rows={2}
+                    maxLength={1200}
+                    value={myReviewText}
+                    onChange={(e) => setMyReviewText(e.target.value)}
+                    placeholder="Write a helpful review for other readers..."
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/15 text-xs outline-none focus:border-sky-400"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingReview}
+                      className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold disabled:opacity-50"
+                    >
+                      {savingReview ? 'Saving...' : 'Submit Review'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {reviews.length > 0 && !showReviewPanel && (
+                <div className="text-[11px] text-slate-400 line-clamp-2 italic">
+                  &ldquo;{reviews[0].reviewText || `${reviews[0].rating}/5 rating`}&rdquo; —{' '}
+                  {reviews[0].authorName}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Comment Header & Sort */}

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Activity,
   BadgeCheck,
@@ -9,6 +10,7 @@ import {
   Eye,
   Flag,
   Heart,
+  History,
   MessageSquare,
   Repeat2,
   Server,
@@ -20,6 +22,15 @@ import {
 } from 'lucide-react';
 import { AdminTabKey, AdminWorkspaceContext } from './adminTypes';
 import { RoleTag } from '../RoleTag';
+import {
+  ADMIN_EASE,
+  AdminActionButton,
+  AdminCard,
+  AdminEmptyState,
+  AdminSkeleton,
+  AdminSlidingTabs,
+  AdminStatCard,
+} from './AdminPrimitives';
 
 export function AdminOverviewTab({
   ctx,
@@ -128,12 +139,23 @@ export function AdminOverviewTab({
     ...trafficSeries.map((d) => Math.max(d.requests, d.pageViews))
   );
 
+  if (ctx.loading) {
+    return (
+      <div className="space-y-6">
+        <AdminSkeleton variant="kpi" count={8} />
+        <AdminSkeleton variant="cards" count={2} />
+        <AdminSkeleton variant="list" count={4} />
+      </div>
+    );
+  }
+
   const primaryCards: {
     label: string;
     value: string | number;
     sub: string;
     Icon: React.ComponentType<{ className?: string }>;
     tab?: AdminTabKey;
+    tone: 'sky' | 'amber' | 'rose' | 'emerald';
   }[] = [
     {
       label: 'Total Users',
@@ -141,6 +163,7 @@ export function AdminOverviewTab({
       sub: `${stats.newUsersToday} new today · ${stats.onlineUsers} online now`,
       Icon: Users,
       tab: 'users',
+      tone: 'sky',
     },
     {
       label: 'Active Users (7d)',
@@ -148,6 +171,7 @@ export function AdminOverviewTab({
       sub: `${stats.verifiedCreators} verified creators`,
       Icon: Activity,
       tab: 'users',
+      tone: 'emerald',
     },
     {
       label: 'Published AUs',
@@ -155,6 +179,7 @@ export function AdminOverviewTab({
       sub: `${stats.ausToday} published today · ${ctx.projects.length} studio projects`,
       Icon: BookOpen,
       tab: 'moderation',
+      tone: 'sky',
     },
     {
       label: 'Total Views',
@@ -162,6 +187,7 @@ export function AdminOverviewTab({
       sub: `${stats.totalLikes} likes · ${stats.totalFavorites} favs · ${stats.totalReposts} reposts`,
       Icon: Eye,
       tab: 'moderation',
+      tone: 'sky',
     },
     {
       label: 'Reports Queue',
@@ -169,6 +195,7 @@ export function AdminOverviewTab({
       sub: `${stats.resolvedReports} resolved · ${stats.totalReports} total reports`,
       Icon: Flag,
       tab: 'reports',
+      tone: stats.pendingReports > 0 ? 'amber' : 'emerald',
     },
     {
       label: 'Restricted Accounts',
@@ -176,18 +203,21 @@ export function AdminOverviewTab({
       sub: `${ctx.appeals.filter((a) => a.status === 'pending').length} pending appeals`,
       Icon: Ban,
       tab: 'users',
+      tone: stats.bannedUsers > 0 ? 'rose' : 'sky',
     },
     {
       label: 'Live Traffic',
       value: ctx.serverMetrics?.totalRequests ?? 0,
       sub: `${ctx.serverMetrics?.apiRequests ?? 0} API calls · ${ctx.serverMetrics?.blockedRequests ?? 0} rate-limited`,
       Icon: TrendingUp,
+      tone: 'sky',
     },
     {
       label: 'Cloud Payload',
       value: `${stats.storageMb} MB`,
       sub: `${ctx.serverMetrics?.status === 'healthy' ? 'Server healthy' : 'Checking'} · ${ctx.serverMetrics?.memoryMb ?? 0} MB RSS`,
       Icon: Database,
+      tone: 'emerald',
     },
   ];
 
@@ -204,29 +234,24 @@ export function AdminOverviewTab({
     <div className="space-y-6">
       {/* KPI Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {primaryCards.map(({ label, value, sub, Icon, tab }) => (
-          <button
+        {primaryCards.map(({ label, value, sub, Icon, tab, tone }, idx) => (
+          <AdminStatCard
             key={label}
-            type="button"
-            onClick={() => tab && onNavigate(tab)}
-            className="text-left p-4 rounded-2xl bg-[#0D162B]/85 border border-white/10 hover:border-sky-400/50 transition-all group"
-          >
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span className="font-medium">{label}</span>
-              <Icon className="w-4 h-4 text-sky-400 group-hover:scale-110 transition-transform" />
-            </div>
-            <div className="text-2xl font-bold font-display text-white mt-2 font-mono-nums">
-              {value}
-            </div>
-            <div className="text-[11px] text-slate-400 mt-1 truncate">{sub}</div>
-          </button>
+            label={label}
+            value={value}
+            sub={sub}
+            Icon={Icon}
+            tone={tone}
+            delay={idx * 0.025}
+            onClick={tab ? () => onNavigate(tab) : undefined}
+          />
         ))}
       </div>
 
       {/* Interactive Analytics + Server Health */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        <div className="xl:col-span-2 p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <AdminCard className="xl:col-span-2 p-5 space-y-4" delay={0.08}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold font-display text-white">
                 Platform Traffic & Engagement Analytics
@@ -235,49 +260,40 @@ export function AdminOverviewTab({
                 Real-time telemetry from Express server & Firestore collections
               </p>
             </div>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-white/5 border border-white/10 text-xs">
-              <button
-                type="button"
-                onClick={() => setChartMode('traffic')}
-                className={`px-3 py-1 rounded-lg font-medium transition-colors ${
-                  chartMode === 'traffic'
-                    ? 'bg-sky-500 text-slate-950 font-semibold'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Daily Traffic
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartMode('engagement')}
-                className={`px-3 py-1 rounded-lg font-medium transition-colors ${
-                  chartMode === 'engagement'
-                    ? 'bg-sky-500 text-slate-950 font-semibold'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Community Engagement
-              </button>
-            </div>
+            <AdminSlidingTabs
+              layoutId="adminOverviewChartMode"
+              value={chartMode}
+              onChange={setChartMode}
+              items={[
+                { key: 'traffic', label: 'Daily Traffic' },
+                { key: 'engagement', label: 'Community Engagement' },
+              ]}
+            />
           </div>
 
           {chartMode === 'traffic' ? (
             <div className="space-y-3 pt-2">
               <div className="h-44 flex items-end gap-3 px-2">
                 {trafficSeries.map((day) => {
-                  const reqPct = Math.max(8, Math.round((day.requests / maxTrafficVal) * 100));
-                  const pvPct = Math.max(4, Math.round((day.pageViews / maxTrafficVal) * 100));
+                  const reqScale = Math.max(0.08, day.requests / maxTrafficVal);
+                  const pvScale = Math.max(0.05, day.pageViews / maxTrafficVal);
                   return (
                     <div key={day.date} className="flex-1 flex flex-col items-center gap-2 h-full justify-end">
                       <div className="w-full flex items-end justify-center gap-1.5 h-32">
-                        <div
-                          className="w-3.5 sm:w-5 rounded-t-md bg-sky-500/80 hover:bg-sky-400 transition-all"
-                          style={{ height: `${reqPct}%` }}
+                        <motion.div
+                          initial={{ scaleY: 0 }}
+                          animate={{ scaleY: reqScale }}
+                          transition={{ duration: 0.25, ease: ADMIN_EASE }}
+                          style={{ transformOrigin: 'bottom' }}
+                          className="w-3.5 sm:w-5 h-full rounded-t-md bg-gradient-to-t from-blue-600 to-sky-400"
                           title={`${day.date}: ${day.requests} requests`}
                         />
-                        <div
-                          className="w-3.5 sm:w-5 rounded-t-md bg-indigo-400/75 hover:bg-indigo-300 transition-all"
-                          style={{ height: `${pvPct}%` }}
+                        <motion.div
+                          initial={{ scaleY: 0 }}
+                          animate={{ scaleY: pvScale }}
+                          transition={{ duration: 0.25, ease: ADMIN_EASE }}
+                          style={{ transformOrigin: 'bottom' }}
+                          className="w-3.5 sm:w-5 h-full rounded-t-md bg-indigo-400/80"
                           title={`${day.date}: ${day.pageViews} page views`}
                         />
                       </div>
@@ -288,7 +304,7 @@ export function AdminOverviewTab({
                   );
                 })}
               </div>
-              <div className="flex items-center gap-5 text-[11px] text-slate-400 pt-2 border-t border-white/10">
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-400 pt-2 border-t border-white/10">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" /> HTTP Requests ({ctx.serverMetrics?.totalRequests ?? 0})
                 </span>
@@ -303,28 +319,34 @@ export function AdminOverviewTab({
             </div>
           ) : (
             <div className="space-y-3 pt-2">
-              {engagementBars.map((bar) => (
-                <div key={bar.label} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300 font-medium">{bar.label}</span>
-                    <span className="font-mono-nums text-white font-semibold">
-                      {bar.value.toLocaleString()}
-                    </span>
+              {engagementBars.map((bar) => {
+                const ratio = Math.max(0.04, bar.value / maxEng);
+                return (
+                  <div key={bar.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300 font-medium">{bar.label}</span>
+                      <span className="font-mono-nums text-white font-semibold">
+                        {bar.value.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-white/5 overflow-hidden">
+                      <motion.div
+                        initial={{ scaleX: 0 }}
+                        animate={{ scaleX: ratio }}
+                        transition={{ duration: 0.25, ease: ADMIN_EASE }}
+                        style={{ transformOrigin: 'left' }}
+                        className={`h-full w-full rounded-full ${bar.color}`}
+                      />
+                    </div>
                   </div>
-                  <div className="h-2.5 rounded-full bg-white/5 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${bar.color} transition-all duration-500`}
-                      style={{ width: `${Math.max(4, Math.round((bar.value / maxEng) * 100))}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
-        </div>
+        </AdminCard>
 
         {/* System Status & Quick Actions */}
-        <div className="p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-4">
+        <AdminCard className="p-5 space-y-4" delay={0.12}>
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold font-display text-white flex items-center gap-2">
               <Server className="w-4 h-4 text-emerald-400" />
@@ -370,55 +392,57 @@ export function AdminOverviewTab({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 pt-2">
-            <button
-              type="button"
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            <AdminActionButton
+              variant="primary"
               onClick={() => onNavigate('reports')}
-              className="px-3 py-2 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-300 text-xs font-semibold hover:bg-sky-500/25 flex items-center justify-center gap-1.5"
+              className="w-full"
             >
-              <ShieldAlert className="w-3.5 h-3.5" /> Review Reports
-            </button>
-            <button
-              type="button"
+              <ShieldAlert className="w-4 h-4 shrink-0" /> Review Reports
+            </AdminActionButton>
+            <AdminActionButton
+              variant="secondary"
               onClick={() => onNavigate('announcements')}
-              className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-slate-200 text-xs font-semibold hover:border-sky-400 flex items-center justify-center gap-1.5"
+              className="w-full"
             >
-              <UserPlus className="w-3.5 h-3.5" /> Broadcast
-            </button>
+              <UserPlus className="w-4 h-4 text-sky-400 shrink-0" /> Broadcast
+            </AdminActionButton>
           </div>
-        </div>
+        </AdminCard>
       </div>
 
       {/* Trending AUs & Recent Audit Trail */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-3">
-          <div className="flex items-center justify-between">
+        <AdminCard className="p-5 space-y-3" delay={0.14}>
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold font-display text-white">
               Top Trending Published AUs
             </h3>
-            <button
-              type="button"
+            <AdminActionButton
+              variant="secondary"
               onClick={() => onNavigate('moderation')}
-              className="text-xs text-sky-400 hover:underline"
+              className="px-3"
             >
               Manage All
-            </button>
+            </AdminActionButton>
           </div>
           {topTrendingAus.length === 0 ? (
-            <div className="text-xs text-slate-400 py-8 text-center">
-              No published AUs yet.
-            </div>
+            <AdminEmptyState
+              Icon={BookOpen}
+              title="No published AUs yet"
+              description="Once creators publish AUs online, top-performing stories appear here."
+            />
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {topTrendingAus.map((au) => (
                 <div
                   key={au.id}
-                  className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-3"
+                  className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                 >
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
-                      <span>{au.title}</span>
-                      {au.featured && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
+                      <span className="truncate">{au.title}</span>
+                      {au.featured && <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />}
                     </div>
                     <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5 flex-wrap">
                       <span>by {au.authorName}</span>
@@ -445,27 +469,29 @@ export function AdminOverviewTab({
               ))}
             </div>
           )}
-        </div>
+        </AdminCard>
 
-        <div className="p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-3">
-          <div className="flex items-center justify-between">
+        <AdminCard className="p-5 space-y-3" delay={0.16}>
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold font-display text-white">
               Recent Staff & Security Activity
             </h3>
-            <button
-              type="button"
+            <AdminActionButton
+              variant="secondary"
               onClick={() => onNavigate('audit')}
-              className="text-xs text-sky-400 hover:underline"
+              className="px-3"
             >
-              View Full Audit Logs
-            </button>
+              Audit Logs
+            </AdminActionButton>
           </div>
           {ctx.auditLogs.length === 0 ? (
-            <div className="text-xs text-slate-400 py-8 text-center">
-              No administrative actions recorded yet.
-            </div>
+            <AdminEmptyState
+              Icon={History}
+              title="No audit activity yet"
+              description="Administrative actions and enforcement reviews are logged here automatically."
+            />
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {ctx.auditLogs.slice(0, 6).map((log) => (
                 <div
                   key={log.id}
@@ -491,26 +517,22 @@ export function AdminOverviewTab({
               ))}
             </div>
           )}
-        </div>
+        </AdminCard>
       </div>
 
       {/* Verified Creator Highlight Strip */}
-      <div className="p-4 rounded-2xl bg-[#0D162B]/85 border border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <AdminCard className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs" delay={0.18}>
         <div className="flex items-center gap-2 text-slate-300">
-          <BadgeCheck className="w-4 h-4 text-sky-400" />
+          <BadgeCheck className="w-4 h-4 text-sky-400 shrink-0" />
           <span>
             {stats.verifiedCreators} Verified Creators · {ctx.invites.length} Pre-Authorized Staff Invites ·{' '}
             {ctx.announcements.filter((a) => a.active).length} Active Announcements
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('roles')}
-          className="text-sky-400 hover:underline font-semibold"
-        >
-          Configure Roles & Verification →
-        </button>
-      </div>
+        <AdminActionButton variant="secondary" onClick={() => onNavigate('roles')}>
+          Configure Roles & Verification
+        </AdminActionButton>
+      </AdminCard>
     </div>
   );
 }

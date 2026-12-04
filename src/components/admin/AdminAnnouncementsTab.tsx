@@ -6,11 +6,22 @@ import {
   publishAnnouncement,
   updateAnnouncement,
 } from '../../lib/firestoreSync';
-import { writeAuditLog } from '../../lib/moderationSync';
+import {
+  broadcastAnnouncementNotifications,
+  writeAuditLog,
+} from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import { AnnouncementRecord } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
 import { RoleTag } from '../RoleTag';
+import {
+  AdminActionButton,
+  AdminCard,
+  AdminEmptyState,
+  AdminSkeleton,
+  AdminToggle,
+  useSuccessPulse,
+} from './AdminPrimitives';
 
 const CATEGORIES: AnnouncementCategory[] = [
   'Announcement',
@@ -36,6 +47,7 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const [actionLabel, setActionLabel] = useState('');
   const [actionUrl, setActionUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const publishPulse = useSuccessPulse();
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,15 +55,20 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     setSubmitting(true);
     try {
       const me = ctx.users.find((u) => u.uid === ctx.authUser.uid);
+      const authorName = me?.displayName || ctx.authUser.displayName || 'arce';
+      const authorUsername = me?.username || 'arce';
+      const authorPhotoUrl = me?.photoURL || ctx.authUser.photoURL || undefined;
+      const nowIso = new Date().toISOString();
+
       const id = await publishAnnouncement({
         title: title.trim(),
         body: body.trim(),
         category,
         authorId: ctx.authUser.uid,
-        authorName: me?.displayName || ctx.authUser.displayName || 'arce',
-        authorUsername: me?.username || 'arce',
+        authorName,
+        authorUsername,
         authorRole: ctx.userRole,
-        authorPhotoUrl: me?.photoURL || ctx.authUser.photoURL || undefined,
+        authorPhotoUrl,
         pinned,
         emergency,
         active: true,
@@ -60,6 +77,34 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         actionLabel: actionLabel.trim() || undefined,
         actionUrl: actionUrl.trim() || undefined,
       });
+
+      const publishedRecord: AnnouncementRecord = {
+        id,
+        title: title.trim(),
+        body: body.trim(),
+        category,
+        authorId: ctx.authUser.uid,
+        authorName,
+        authorUsername,
+        authorRole: ctx.userRole,
+        authorPhotoUrl,
+        pinned,
+        emergency,
+        active: true,
+        targetAudience,
+        targetUserIds: [],
+        scheduledFor: scheduledFor || undefined,
+        actionLabel: actionLabel.trim() || undefined,
+        actionUrl: actionUrl.trim() || undefined,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const sentCount = await broadcastAnnouncementNotifications({
+        announcement: publishedRecord,
+        recipients: ctx.users,
+      }).catch(() => 0);
+
       await writeAuditLog({
         actorId: ctx.authUser.uid,
         actorName: ctx.authUser.displayName || 'Staff',
@@ -68,8 +113,9 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         targetType: 'announcement',
         targetId: id,
         targetLabel: title.trim(),
-        reason: `Broadcast ${category} to ${targetAudience}`,
+        reason: `Broadcast ${category} to ${targetAudience} (notified ${sentCount} users)`,
       });
+
       setTitle('');
       setBody('');
       setPinned(false);
@@ -77,7 +123,15 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       setScheduledFor('');
       setActionLabel('');
       setActionUrl('');
-      pushToast({ type: 'success', title: 'Announcement published' });
+      publishPulse.triggerSuccess();
+      pushToast({
+        type: 'success',
+        title: 'Announcement published',
+        message:
+          sentCount > 0
+            ? `Delivered as an important notification to ${sentCount} accounts.`
+            : 'Added to Notification Center & global banner queue.',
+      });
       ctx.onAnnouncementChanged?.();
       await ctx.refreshAll();
     } catch (err) {
@@ -91,141 +145,148 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     }
   };
 
+  if (ctx.loading) {
+    return <AdminSkeleton variant="cards" count={3} />;
+  }
+
   return (
     <div className="space-y-6">
-      <form
-        onSubmit={handlePublish}
-        className="p-5 rounded-2xl bg-[#0D162B]/85 border border-white/10 space-y-4"
-      >
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <h3 className="text-sm font-bold font-display text-white flex items-center gap-2">
-            <Megaphone className="w-4 h-4 text-sky-400" />
-            Create or Schedule Global Announcement Banner
-          </h3>
-          <span className="text-[11px] text-slate-400">
-            Slides down cleanly for 10s with glassmorphism banner + automatic queue
-          </span>
-        </div>
+      <AdminCard className="p-4 sm:p-5">
+        <form onSubmit={handlePublish} className="space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h3 className="text-sm font-bold font-display text-white flex items-center gap-2">
+              <Megaphone className="w-4 h-4 text-sky-400" />
+              Create or Schedule Global Announcement
+            </h3>
+            <span className="text-[11px] text-slate-400">
+              Publishes banner + delivers Important Notification to Notification Center
+            </span>
+          </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <input
-            required
-            maxLength={140}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Announcement headline..."
-            className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400"
-          />
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value as AnnouncementCategory)}
-            className="px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
-          >
-            {CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <textarea
-          required
-          rows={3}
-          maxLength={1200}
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder="Write the message shown inside the floating announcement banner..."
-          className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none focus:border-sky-400 resize-none"
-        />
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Target Audience</label>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              required
+              maxLength={140}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Announcement headline..."
+              className="sm:col-span-2 min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
+            />
             <select
-              value={targetAudience}
-              onChange={(e) =>
-                setTargetAudience(e.target.value as AnnouncementRecord['targetAudience'])
-              }
-              className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-white outline-none"
+              value={category}
+              onChange={(e) => setCategory(e.target.value as AnnouncementCategory)}
+              className="min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
             >
-              <option value="everyone">All Signed-in Users</option>
-              <option value="verified_creators">Verified Creators Only</option>
-              <option value="moderators">Moderators & Staff Only</option>
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
             </select>
           </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">
-              Schedule Publish (Optional)
-            </label>
+
+          <textarea
+            required
+            rows={3}
+            maxLength={1200}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Write the message shown inside the floating announcement banner & important notifications..."
+            className="w-full px-3.5 py-2.5 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400 resize-none"
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Target Audience</label>
+              <select
+                value={targetAudience}
+                onChange={(e) =>
+                  setTargetAudience(e.target.value as AnnouncementRecord['targetAudience'])
+                }
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-white outline-none focus:border-sky-400"
+              >
+                <option value="everyone">All Signed-in Users</option>
+                <option value="verified_creators">Verified Creators Only</option>
+                <option value="moderators">Moderators & Staff Only</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Schedule Publish (Optional)
+              </label>
+              <input
+                type="datetime-local"
+                value={scheduledFor}
+                onChange={(e) => setScheduledFor(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-white outline-none focus:border-sky-400"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <AdminToggle
+                checked={pinned}
+                onChange={setPinned}
+                label="Pin"
+              />
+              <AdminToggle
+                checked={emergency}
+                onChange={setEmergency}
+                accentDanger
+                label="Emergency"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <input
-              type="datetime-local"
-              value={scheduledFor}
-              onChange={(e) => setScheduledFor(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-white outline-none"
+              value={actionLabel}
+              onChange={(e) => setActionLabel(e.target.value)}
+              placeholder="Optional CTA Label (e.g. Read Patch Notes)"
+              className="min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
+            />
+            <input
+              value={actionUrl}
+              onChange={(e) => setActionUrl(e.target.value)}
+              placeholder="Optional CTA URL (https://...)"
+              className="min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
             />
           </div>
-          <div className="flex items-end gap-4 pb-2">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-200">
-              <input
-                type="checkbox"
-                checked={pinned}
-                onChange={(e) => setPinned(e.target.checked)}
-              />
-              <Pin className="w-3.5 h-3.5 text-amber-300" /> Pin
-            </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer text-rose-300">
-              <input
-                type="checkbox"
-                checked={emergency}
-                onChange={(e) => setEmergency(e.target.checked)}
-              />
-              <AlertTriangle className="w-3.5 h-3.5" /> Emergency
-            </label>
+
+          <div className="flex justify-end">
+            <AdminActionButton
+              type="submit"
+              variant="primary"
+              loading={submitting}
+              success={publishPulse.success}
+            >
+              <Plus className="w-4 h-4" />
+              {submitting ? 'Broadcasting...' : 'Publish Announcement'}
+            </AdminActionButton>
           </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input
-            value={actionLabel}
-            onChange={(e) => setActionLabel(e.target.value)}
-            placeholder="Optional CTA Label (e.g. Read Patch Notes)"
-            className="px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
-          />
-          <input
-            value={actionUrl}
-            onChange={(e) => setActionUrl(e.target.value)}
-            placeholder="Optional CTA URL (https://...)"
-            className="px-3 py-2 rounded-xl bg-slate-950/70 border border-white/15 text-xs text-white outline-none"
-          />
-        </div>
-
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={submitting}
-            className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {submitting ? 'Broadcasting...' : 'Publish Announcement'}
-          </button>
-        </div>
-      </form>
+        </form>
+      </AdminCard>
 
       {/* Active & Scheduled Announcements List */}
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         {ctx.announcements.map((ann) => (
-          <div
+          <AdminCard
             key={ann.id}
-            className="p-4 rounded-2xl bg-[#0D162B]/85 border border-white/10 flex items-start justify-between gap-3"
+            className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
           >
-            <div className="space-y-1 min-w-0">
+            <div className="space-y-1 min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap text-xs">
                 <span className="font-bold text-sky-300 uppercase text-[10px]">
                   {ann.category}
                 </span>
-                {ann.pinned && <span className="text-[10px] text-amber-300">★ Pinned</span>}
-                {ann.emergency && <span className="text-[10px] text-rose-400">! Emergency</span>}
+                {ann.pinned && (
+                  <span className="text-[10px] text-amber-300 inline-flex items-center gap-1">
+                    <Pin className="w-3 h-3" /> Pinned
+                  </span>
+                )}
+                {ann.emergency && (
+                  <span className="text-[10px] text-rose-400 inline-flex items-center gap-1 font-semibold">
+                    <AlertTriangle className="w-3 h-3" /> Emergency Important
+                  </span>
+                )}
                 {!ann.active && <span className="text-[10px] text-slate-400">Paused</span>}
                 <span className="text-[10px] text-slate-400">· Audience: {ann.targetAudience}</span>
               </div>
@@ -239,36 +300,40 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
+            <div className="flex items-center gap-2 shrink-0">
+              <AdminActionButton
+                variant="secondary"
+                iconOnly
                 onClick={async () => {
                   await updateAnnouncement(ann.id, { pinned: !ann.pinned });
                   ctx.onAnnouncementChanged?.();
                   await ctx.refreshAll();
                 }}
-                className={`p-1.5 rounded-lg border text-xs ${
-                  ann.pinned
-                    ? 'border-amber-400/50 text-amber-300'
-                    : 'border-white/10 text-slate-400 hover:text-white'
-                }`}
-                title="Toggle pin"
+                className={ann.pinned ? 'border-amber-400/55 text-amber-300' : ''}
+                aria-label="Toggle pin announcement"
               >
-                <Pin className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
+                <Pin className="w-4 h-4" />
+              </AdminActionButton>
+              <AdminActionButton
+                variant="secondary"
                 onClick={async () => {
-                  await updateAnnouncement(ann.id, { active: !ann.active });
+                  const nextActive = !ann.active;
+                  await updateAnnouncement(ann.id, { active: nextActive });
+                  if (nextActive) {
+                    await broadcastAnnouncementNotifications({
+                      announcement: { ...ann, active: true },
+                      recipients: ctx.users,
+                    }).catch(() => undefined);
+                  }
                   ctx.onAnnouncementChanged?.();
                   await ctx.refreshAll();
                 }}
-                className="px-2.5 py-1 rounded-lg border border-white/10 text-[11px] text-slate-300 hover:border-sky-400"
               >
                 {ann.active ? 'Pause' : 'Resume'}
-              </button>
-              <button
-                type="button"
+              </AdminActionButton>
+              <AdminActionButton
+                variant="danger"
+                iconOnly
                 onClick={async () => {
                   await deleteAnnouncement(ann.id);
                   await writeAuditLog({
@@ -285,18 +350,19 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                   await ctx.refreshAll();
                   pushToast({ type: 'info', title: 'Announcement deleted' });
                 }}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400"
-                title="Delete announcement"
+                aria-label="Delete announcement"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+                <Trash2 className="w-4 h-4" />
+              </AdminActionButton>
             </div>
-          </div>
+          </AdminCard>
         ))}
         {ctx.announcements.length === 0 && (
-          <div className="p-10 rounded-2xl border border-dashed border-white/15 text-center text-xs text-slate-400">
-            No announcements published yet.
-          </div>
+          <AdminEmptyState
+            Icon={Megaphone}
+            title="No announcements published yet"
+            description="Announcements you create above appear as top banners and important notifications for users."
+          />
         )}
       </div>
     </div>
