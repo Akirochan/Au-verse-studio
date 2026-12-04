@@ -22,7 +22,6 @@ import {
   isOwnerEmail,
   PRIMARY_OWNER_EMAIL,
   removeAdminInvite,
-  updateUserRoleAdmin,
 } from '../../lib/firestoreSync';
 import {
   adminUpdateUser,
@@ -37,6 +36,7 @@ import {
   AccountStatus,
   CONFIGURABLE_ROLES,
   isFullAdminRole,
+  isStaffRole,
   UserRole,
 } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
@@ -165,6 +165,14 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     e.preventDefault();
     if (!selectedUser) return;
     const isTargetOwner = isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner';
+    if (isTargetOwner && !isActorOwner) {
+      pushToast({
+        type: 'error',
+        title: 'Protected Owner Account',
+        message: 'Only Studio Owners can edit Studio Owner profiles.',
+      });
+      return;
+    }
     setSavingDetail(true);
     try {
       const staffPatch = isFullAdmin
@@ -185,17 +193,21 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
           }
         : {};
 
+      const roleChanged = !isTargetOwner && editRole !== selectedUser.role;
+      const nextVerifiedCreator = roleChanged
+        ? editRole === 'verified_creator' || isStaffRole(editRole)
+        : selectedUser.verifiedCreator;
+      const trimmedPhoto = editPhoto.trim().slice(0, 240000);
+      const photoChanged = trimmedPhoto !== (selectedUser.photoURL || '');
+
       await adminUpdateUser(selectedUser.uid, {
         displayName: editName.trim().slice(0, 100) || selectedUser.displayName,
         username: editUsername.trim().toLowerCase().slice(0, 64) || selectedUser.username,
         bio: editBio.slice(0, 600),
-        ...(editPhoto.trim() ? { photoURL: editPhoto.trim().slice(0, 240000) } : {}),
-        ...(!isTargetOwner ? { role: editRole } : {}),
+        ...(photoChanged ? { photoURL: trimmedPhoto } : {}),
+        ...(roleChanged ? { role: editRole, verifiedCreator: nextVerifiedCreator } : {}),
         ...staffPatch,
       });
-      if (!isTargetOwner && editRole !== selectedUser.role) {
-        await updateUserRoleAdmin(selectedUser.uid, editRole);
-      }
       await writeAuditLog({
         actorId: ctx.authUser.uid,
         actorName: ctx.authUser.displayName || 'Staff',
@@ -215,8 +227,9 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               displayName: editName.trim() || prev.displayName,
               username: editUsername.trim() || prev.username,
               bio: editBio,
-              photoURL: editPhoto.trim() || prev.photoURL,
+              photoURL: photoChanged ? trimmedPhoto || undefined : prev.photoURL,
               role: isTargetOwner ? prev.role : editRole,
+              verifiedCreator: nextVerifiedCreator,
               ...(isFullAdmin
                 ? {
                     staffStatus: editStaffStatus.trim(),
@@ -288,6 +301,12 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   const handleToggleVerify = (user: AdminUserRecord) => {
     const next = !user.verifiedCreator;
+    const nextRole: UserRole =
+      user.role === 'creator' && next
+        ? 'verified_creator'
+        : user.role === 'verified_creator' && !next
+          ? 'creator'
+          : user.role;
     ctx.requestConfirm({
       title: next ? `Verify Creator: ${user.displayName}` : `Remove Verification: ${user.displayName}`,
       description: next
@@ -299,8 +318,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       onConfirm: async (reason) => {
         await adminUpdateUser(user.uid, {
           verifiedCreator: next,
-          ...(user.role === 'creator' && next ? { role: 'verified_creator' } : {}),
-          ...(user.role === 'verified_creator' && !next ? { role: 'creator' } : {}),
+          ...(nextRole !== user.role ? { role: nextRole } : {}),
         });
         await writeAuditLog({
           actorId: ctx.authUser.uid,
@@ -314,6 +332,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         });
         pushToast({ type: 'success', title: next ? 'Creator verified' : 'Verification removed' });
         await ctx.refreshAll();
+        setSelectedUser((prev) =>
+          prev && prev.uid === user.uid
+            ? { ...prev, verifiedCreator: next, role: nextRole }
+            : prev
+        );
       },
     });
   };
@@ -898,6 +921,13 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                     </div>
                   )}
 
+                  {(isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner') &&
+                    !isActorOwner && (
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-xs text-amber-200">
+                        Studio Owner accounts are protected and can only be edited by a Studio Owner.
+                      </div>
+                    )}
+
                   <div className="flex items-center justify-between pt-2">
                     <button
                       type="button"
@@ -908,7 +938,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                     </button>
                     <button
                       type="submit"
-                      disabled={savingDetail}
+                      disabled={
+                        savingDetail ||
+                        ((isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner') &&
+                          !isActorOwner)
+                      }
                       className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold"
                     >
                       {savingDetail ? 'Saving...' : 'Save Profile & Role'}

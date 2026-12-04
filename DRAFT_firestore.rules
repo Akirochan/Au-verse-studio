@@ -381,7 +381,7 @@ service cloud.firestore {
         && data.version is number && data.version >= 1
         && data.panelCount is number && data.panelCount >= 0
         && data.characterCount is number && data.characterCount >= 0
-        && (!('coverColor' in data) || (data.coverColor is string && data.coverColor.size() <= 40))
+        && (!('coverColor' in data) || (data.coverColor is string && data.coverColor.size() <= 80))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -824,9 +824,10 @@ service cloud.firestore {
             ]))
           || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
           || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'updatedAt']))
-          || (isAdmin() && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
+          || (isAdmin() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
             && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
             && (!('role' in incoming()) || ('role' in existing() && incoming().role == existing().role) || incoming().role != 'owner' || isOwnerAccount())
+            && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']) || incoming().role == 'owner')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
               'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
@@ -842,11 +843,18 @@ service cloud.firestore {
               'publishingRestricted', 'commentingRestricted', 'messagingRestricted', 'shadowBanned',
               'sessionEpoch', 'forceLogoutAt', 'updatedAt'
             ]))
-          || (isStaff() && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])) && incoming().diff(existing()).affectedKeys().hasOnly([
+          || (isStaff()
+            && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
+            && (!('role' in existing()) || existing().role in ['creator', 'verified_creator', 'user', 'reader'])
+            && incoming().role in ['creator', 'verified_creator']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'verifiedCreator', 'updatedAt'
+            ]))
+          || (isStaff() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])) && incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'verifiedCreator', 'forceLogoutAt', 'updatedAt'
           ]))
         );
-      allow delete: if isValidId(userId) && (isOwner(userId) || (isAdmin() && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))));
+      allow delete: if isValidId(userId) && (isOwner(userId) || (isAdmin() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))));
 
       match /folders/{folderId} {
         allow get: if isValidId(userId) && isValidId(folderId) && isOwner(userId);

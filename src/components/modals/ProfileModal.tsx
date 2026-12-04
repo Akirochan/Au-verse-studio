@@ -331,6 +331,17 @@ export function ProfileModal({
   }, [authUser.uid, isProfileModalOpen, targetUid]);
 
   useEffect(() => {
+    if (!isProfileModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProfileModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isProfileModalOpen, setProfileModalOpen]);
+
+  useEffect(() => {
     if (isProfileModalOpen) {
       setTab('aus');
       setEditing(false);
@@ -786,111 +797,112 @@ export function ProfileModal({
         onClick={(e) => e.stopPropagation()}
         className="max-w-4xl w-full max-h-[92vh] rounded-[26px] bg-white dark:bg-[#0A101F] border border-slate-200 dark:border-white/15 shadow-2xl flex flex-col overflow-hidden"
       >
-        {/* Banner Header */}
-        <div
-          className="relative h-36 sm:h-44 bg-gradient-to-br from-sky-600 via-indigo-700 to-slate-900 shrink-0 transition-all"
-          style={
-            activeBannerUrl
-              ? {
-                  backgroundImage: `url(${activeBannerUrl})`,
-                  backgroundSize: 'cover',
-                  backgroundPosition: activeBannerPos,
-                }
-              : undefined
-          }
-        >
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0A101F]/90 via-[#0A101F]/30 to-black/20" />
-          <div className="relative z-10 p-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/85">
-                {editing && previewChanges
-                  ? 'Live Preview · Unsaved Changes'
-                  : isOwnProfile
-                    ? 'Your Creator Profile'
-                    : 'Creator Profile'}
-              </span>
-              {displayedProfile?.writingStatus && (
-                <span className="px-2 py-0.5 rounded-md bg-black/45 border border-white/15 text-[10px] font-semibold text-sky-300">
-                  {displayedProfile.writingStatus}
+        {/* Single Scrollable Container (Banner + Profile Content so -mt-11 avatar is never clipped) */}
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          {/* Banner Header */}
+          <div
+            className="relative h-36 sm:h-44 bg-gradient-to-br from-sky-600 via-indigo-700 to-slate-900 transition-all"
+            style={
+              activeBannerUrl
+                ? {
+                    backgroundImage: `url(${activeBannerUrl})`,
+                    backgroundSize: 'cover',
+                    backgroundPosition: activeBannerPos,
+                  }
+                : undefined
+            }
+          >
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0A101F]/90 via-[#0A101F]/30 to-black/20" />
+            <div className="relative z-10 p-4 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-white/85">
+                  {editing && previewChanges
+                    ? 'Live Preview · Unsaved Changes'
+                    : isOwnProfile
+                      ? 'Your Creator Profile'
+                      : 'Creator Profile'}
                 </span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setProfileModalOpen(false)}
-              className="p-1.5 rounded-xl bg-black/45 text-white hover:bg-black/65 transition-colors"
-              aria-label="Close Profile"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-5 sm:px-6 pb-6">
-          {/* Avatar + Identity Bar */}
-          <div className="-mt-11 relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-white/10">
-            <div className="flex items-end gap-4">
-              <div
-                className="w-22 h-22 rounded-2xl border-4 border-white dark:border-[#0A101F] bg-slate-800 overflow-hidden flex items-center justify-center text-2xl font-bold text-white shadow-lg shrink-0"
-                style={{ outline: `2px solid ${activeAccent}` }}
-              >
-                {displayedProfile?.photoURL ? (
-                  <img
-                    src={displayedProfile.photoURL}
-                    alt={displayedProfile.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  (displayedProfile?.displayName || authUser.displayName || 'A')[0]?.toUpperCase()
+                {displayedProfile?.writingStatus && (
+                  <span className="px-2 py-0.5 rounded-md bg-black/45 border border-white/15 text-[10px] font-semibold text-sky-300">
+                    {displayedProfile.writingStatus}
+                  </span>
                 )}
               </div>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                className="p-1.5 rounded-xl bg-black/45 text-white hover:bg-black/65 transition-colors"
+                aria-label="Close Profile"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
 
-              <div className="min-w-0 pt-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white truncate">
-                    {displayedProfile?.displayName || authUser.displayName || 'AU Creator'}
-                  </h2>
-                  <RoleTag
-                    role={displayedProfile?.role || (isOwnProfile ? userRole : 'creator')}
-                    verifiedCreator={displayedProfile?.verifiedCreator}
-                    verifiedAdminBadge={displayedProfile?.verifiedAdminBadge}
-                    ownerBadge={displayedProfile?.ownerBadge}
-                    moderatorBadge={displayedProfile?.moderatorBadge}
-                    roleBadge={displayedProfile?.roleBadge}
-                  />
-                  {displayedProfile?.online &&
-                    displayedProfile?.privacy?.showOnlineStatus !== false && (
-                      <span className="text-[11px] text-emerald-500 dark:text-emerald-400 font-medium">
-                        ● Online
-                      </span>
-                    )}
+          <div className="px-5 sm:px-6 pb-6">
+            {/* Avatar + Identity Bar */}
+            <div className="-mt-11 relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-white/10">
+              <div className="flex items-start gap-4 min-w-0">
+                <div
+                  className="w-[88px] h-[88px] rounded-2xl border-4 border-white dark:border-[#0A101F] bg-slate-800 overflow-hidden flex items-center justify-center text-2xl font-bold text-white shadow-lg shrink-0"
+                  style={{ boxShadow: `0 0 0 2px ${activeAccent}, 0 10px 15px -3px rgba(0,0,0,0.25)` }}
+                >
+                  {displayedProfile?.photoURL ? (
+                    <img
+                      src={displayedProfile.photoURL}
+                      alt={displayedProfile.displayName}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    (displayedProfile?.displayName || authUser.displayName || 'A')[0]?.toUpperCase()
+                  )}
                 </div>
-                <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  <span className="font-mono-nums">
-                    @{displayedProfile?.username || 'creator'}
-                  </span>
-                  {displayedProfile?.pronouns && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{displayedProfile.pronouns}</span>
-                    </>
-                  )}
-                  {displayedProfile?.staffStatus && isStaffRole(displayedProfile.role) && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className="font-semibold"
-                        style={{ color: displayedProfile.staffAccentColor || '#38BDF8' }}
-                      >
-                        {displayedProfile.staffStatus}
-                      </span>
-                    </>
-                  )}
+
+                <div className="min-w-0 flex-1 pt-12">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-xl font-bold font-display text-slate-900 dark:text-white truncate">
+                      {displayedProfile?.displayName || authUser.displayName || 'AU Creator'}
+                    </h2>
+                    <RoleTag
+                      role={displayedProfile?.role || (isOwnProfile ? userRole : 'creator')}
+                      verifiedCreator={displayedProfile?.verifiedCreator}
+                      verifiedAdminBadge={displayedProfile?.verifiedAdminBadge}
+                      ownerBadge={displayedProfile?.ownerBadge}
+                      moderatorBadge={displayedProfile?.moderatorBadge}
+                      roleBadge={displayedProfile?.roleBadge}
+                    />
+                    {displayedProfile?.online &&
+                      displayedProfile?.privacy?.showOnlineStatus !== false && (
+                        <span className="text-[11px] text-emerald-500 dark:text-emerald-400 font-medium">
+                          ● Online
+                        </span>
+                      )}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    <span className="font-mono-nums">
+                      @{displayedProfile?.username || 'creator'}
+                    </span>
+                    {displayedProfile?.pronouns && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{displayedProfile.pronouns}</span>
+                      </>
+                    )}
+                    {displayedProfile?.staffStatus && isStaffRole(displayedProfile.role) && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className="font-semibold"
+                          style={{ color: displayedProfile.staffAccentColor || '#38BDF8' }}
+                        >
+                          {displayedProfile.staffStatus}
+                        </span>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               {isOwnProfile ? (
@@ -2437,6 +2449,7 @@ export function ProfileModal({
               )}
             </div>
           )}
+          </div>
         </div>
       </div>
 

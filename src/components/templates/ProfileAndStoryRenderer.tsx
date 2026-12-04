@@ -150,7 +150,7 @@ export function ProfileRenderer({
         }}
       />
       <div className="px-4 pb-4">
-        <div className="flex items-end justify-between -mt-10 mb-2.5">
+        <div className="relative z-10 flex items-end justify-between -mt-10 mb-2.5">
           <div className={`p-1 rounded-full ${isDark ? 'bg-black' : 'bg-white'}`}>
             <AvatarCircle character={char} size={74} />
           </div>

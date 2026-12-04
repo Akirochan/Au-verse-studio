@@ -368,7 +368,7 @@ export async function syncUserProfileToCloud(user: {
           ? existingData.displayName
           : resolvedDisplayName;
       resolvedPhoto =
-        typeof existingData.photoURL === 'string' && existingData.photoURL
+        typeof existingData.photoURL === 'string'
           ? existingData.photoURL
           : resolvedPhoto;
       resolvedVerifiedCreator = ownerAccount || Boolean(existingData.verifiedCreator);
@@ -387,7 +387,7 @@ export async function syncUserProfileToCloud(user: {
       const baseUpdate: Record<string, unknown> = {
         displayName: resolvedDisplayName,
         email: cleanEmail,
-        ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+        ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
         lastLoginAt: nowIso,
         lastActiveAt: nowIso,
         lastDeviceLabel: deviceInfo.device,
@@ -400,7 +400,7 @@ export async function syncUserProfileToCloud(user: {
         await updateDoc(userRef, {
           displayName: resolvedDisplayName,
           email: cleanEmail,
-          ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+          ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
           role: 'owner',
           verifiedCreator: true,
           updatedAt: serverTimestamp(),
@@ -415,7 +415,7 @@ export async function syncUserProfileToCloud(user: {
           await updateDoc(userRef, {
             displayName: resolvedDisplayName,
             email: cleanEmail,
-            ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+            ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
             role: invitedRole,
             updatedAt: serverTimestamp(),
           });
@@ -616,7 +616,7 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
     version: Math.max(1, Number(project.version || 1)),
     panelCount: project.panels.length,
     characterCount: project.characters.length,
-    coverColor: (project.coverColor || '').slice(0, 40),
+    coverColor: (project.coverColor || '').slice(0, 80),
     updatedAt: serverTimestamp(),
   };
 
@@ -624,6 +624,12 @@ export async function saveProjectToCloud(uid: string, project: Project): Promise
   try {
     const existingProjectSnap = await getDoc(projectRef);
     projectExists = existingProjectSnap.exists();
+    if (projectExists && existingProjectSnap.data()?.ownerId !== uid) {
+      console.warn(
+        `Skipping cloud overwrite for "${projectId}": owned by another account.`
+      );
+      return;
+    }
   } catch (error) {
     const code =
       typeof error === 'object' && error !== null && 'code' in error
@@ -1341,7 +1347,7 @@ export async function publishAnnouncement(input: {
       authorUsername: (input.authorUsername || 'arce').slice(0, 64),
       authorRole: input.authorRole || 'admin',
       authorPhotoUrl: input.authorPhotoUrl
-        ? input.authorPhotoUrl.slice(0, 2000)
+        ? input.authorPhotoUrl.slice(0, 240000)
         : undefined,
       pinned: Boolean(input.pinned),
       emergency: Boolean(input.emergency),
