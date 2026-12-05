@@ -5,10 +5,14 @@ import {
   getDocs,
   increment,
   onSnapshot,
+  query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Unsubscribe,
   updateDoc,
+  where,
+  writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
@@ -19,6 +23,7 @@ import {
   toIso,
 } from './firestoreSync';
 import { listPublicProfiles } from './moderationSync';
+import { mapWriterStats } from './writerStatsSync';
 import {
   AuReviewRecord,
   LeaderboardSnapshot,
@@ -30,6 +35,7 @@ import {
   UserActivityStatsRecord,
   WriterLeaderboardEntry,
   WriterLevel,
+  WriterStatsRecord,
 } from '../types/moderation';
 
 const ACTIVITY_CACHE_TTL_MS = 45_000;
@@ -46,22 +52,22 @@ const leaderboardMemoryCache = new Map<
 >();
 
 export function getDayKey(date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
 export function getPreviousDayKey(dayKey: string): string {
   const parts = dayKey.split('-').map(Number);
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return '';
-  const dt = new Date(parts[0], parts[1] - 1, parts[2]);
-  dt.setDate(dt.getDate() - 1);
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  dt.setUTCDate(dt.getUTCDate() - 1);
   return getDayKey(dt);
 }
 
 export function getWeekKey(date = new Date()): string {
-  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
   const dayNum = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() + 4 - dayNum);
   const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
@@ -70,13 +76,13 @@ export function getWeekKey(date = new Date()): string {
 }
 
 export function getMonthKey(date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
   return `${y}-${m}`;
 }
 
 export function getYearKey(date = new Date()): string {
-  return String(date.getFullYear());
+  return String(date.getUTCFullYear());
 }
 
 export function getPeriodKey(period: LeaderboardTimePeriod, date = new Date()): string {
@@ -107,6 +113,19 @@ export function isIsoInPeriod(
   if (period === 'week') return getWeekKey(dt) === getWeekKey(now);
   if (period === 'month') return getMonthKey(dt) === getMonthKey(now);
   return getYearKey(dt) === getYearKey(now);
+}
+
+export function computeEffectiveStreak(
+  act: Pick<UserActivityStatsRecord, 'dailyStreak' | 'lastActiveDayKey'> | undefined | null,
+  now = new Date()
+): number {
+  if (!act || !act.dailyStreak || !act.lastActiveDayKey) return 0;
+  const today = getDayKey(now);
+  const yesterday = getPreviousDayKey(today);
+  if (act.lastActiveDayKey === today || act.lastActiveDayKey === yesterday) {
+    return Math.max(0, act.dailyStreak);
+  }
+  return 0;
 }
 
 export function computeWriterLevel(score: number, publishedWorks = 0): WriterLevel {
@@ -249,7 +268,10 @@ export function mapActivityStats(
     yearlyBuckets: sanitizeBucketMap(data.yearlyBuckets),
     createdAt: toIso(data.createdAt),
     updatedAt: toIso(data.updatedAt),
-  };
+    ...(typeof data.totalActiveDays === 'number'
+      ? { totalActiveDays: Math.max(0, data.totalActiveDays) }
+      : {}),
+  } as UserActivityStatsRecord & { totalActiveDays?: number };
 }
 
 export async function getActivityStatsCached(
@@ -339,29 +361,18 @@ export async function flushActivityDelta(
   const clean = cleanId(uid);
   if (!clean) return null;
 
-  // Anti-abuse clamp: single client flush can record at most 5 minutes of active time
+  // Strict bounded delta clamps matching Firestore security rules
   const readingMin = Math.max(0, Math.min(5, Math.round(delta.readingMin || 0)));
   const writingMin = Math.max(0, Math.min(5, Math.round(delta.writingMin || 0)));
   const screenMin = Math.max(0, Math.min(5, Math.round(delta.screenMin || 0)));
-  const chapters = Math.max(0, Math.min(50, Math.round(delta.chapters || 0)));
-  const finished = Math.max(0, Math.min(10, Math.round(delta.finished || 0)));
-  const reviews = Math.max(0, Math.min(5, Math.round(delta.reviews || 0)));
-  const helpful = Math.max(0, Math.min(10, Math.round(delta.helpful || 0)));
-  const comments = Math.max(0, Math.min(20, Math.round(delta.comments || 0)));
-  const likes = Math.max(0, Math.min(30, Math.round(delta.likes || 0)));
-  const events = Math.max(0, Math.min(5, Math.round(delta.events || 0)));
+  const chapters = Math.max(0, Math.min(10, Math.round(delta.chapters || 0)));
+  const finished = Math.max(0, Math.min(2, Math.round(delta.finished || 0)));
+  const reviews = Math.max(0, Math.min(2, Math.round(delta.reviews || 0)));
+  const comments = Math.max(0, Math.min(5, Math.round(delta.comments || 0)));
+  const likes = Math.max(0, Math.min(15, Math.round(delta.likes || 0)));
 
   if (
-    readingMin +
-      writingMin +
-      screenMin +
-      chapters +
-      finished +
-      reviews +
-      helpful +
-      comments +
-      likes +
-      events ===
+    readingMin + writingMin + screenMin + chapters + finished + reviews + comments + likes ===
     0
   ) {
     return null;
@@ -376,98 +387,107 @@ export async function flushActivityDelta(
   const yearKey = getYearKey(now);
 
   try {
-    const snap = await getDoc(ref);
-    const curr = snap.exists()
-      ? mapActivityStats(clean, snap.data() as Record<string, unknown>)
-      : emptyActivityStats(clean);
+    const nextRecord = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+      const curr = snap.exists()
+        ? mapActivityStats(clean, existingData)
+        : emptyActivityStats(clean);
 
-    let nextStreak = curr.dailyStreak;
-    if (!curr.lastActiveDayKey) {
-      nextStreak = 1;
-    } else if (curr.lastActiveDayKey === todayKey) {
-      nextStreak = Math.max(1, curr.dailyStreak);
-    } else if (curr.lastActiveDayKey === prevDayKey) {
-      nextStreak = curr.dailyStreak + 1;
-    } else {
-      nextStreak = 1;
-    }
-    const nextLongest = Math.max(curr.longestStreak, nextStreak);
+      let nextStreak = curr.dailyStreak;
+      if (!curr.lastActiveDayKey) {
+        nextStreak = 1;
+      } else if (curr.lastActiveDayKey === todayKey) {
+        nextStreak = Math.max(1, curr.dailyStreak);
+      } else if (curr.lastActiveDayKey === prevDayKey) {
+        nextStreak = curr.dailyStreak + 1;
+      } else {
+        nextStreak = 1;
+      }
+      const nextLongest = Math.max(curr.longestStreak, nextStreak);
+      const isNewActiveDay = curr.lastActiveDayKey !== todayKey && !curr.dailyBuckets[todayKey];
+      const prevTotalActiveDays = Math.max(
+        Object.keys(curr.dailyBuckets).length,
+        typeof existingData.totalActiveDays === 'number' ? existingData.totalActiveDays : 0
+      );
+      const nextTotalActiveDays = isNewActiveDay ? prevTotalActiveDays + 1 : Math.max(1, prevTotalActiveDays);
 
-    const bucketDelta: PeriodBucketCounts = {
-      readingMin,
-      writingMin,
-      screenMin,
-      chapters,
-      finished,
-      reviews,
-      helpful,
-      comments,
-      events,
-    };
+      const bucketDelta: PeriodBucketCounts = {
+        readingMin,
+        writingMin,
+        screenMin,
+        chapters,
+        finished,
+        reviews,
+        comments,
+      };
 
-    const nextDailyBuckets = addBucketDelta(curr.dailyBuckets, todayKey, bucketDelta, 30);
-    const nextWeeklyBuckets = addBucketDelta(curr.weeklyBuckets, weekKey, bucketDelta, 24);
-    const nextMonthlyBuckets = addBucketDelta(curr.monthlyBuckets, monthKey, bucketDelta, 24);
-    const nextYearlyBuckets = addBucketDelta(curr.yearlyBuckets, yearKey, bucketDelta, 10);
+      const nextDailyBuckets = addBucketDelta(curr.dailyBuckets, todayKey, bucketDelta, 30);
+      const nextWeeklyBuckets = addBucketDelta(curr.weeklyBuckets, weekKey, bucketDelta, 24);
+      const nextMonthlyBuckets = addBucketDelta(curr.monthlyBuckets, monthKey, bucketDelta, 24);
+      const nextYearlyBuckets = addBucketDelta(curr.yearlyBuckets, yearKey, bucketDelta, 10);
 
-    const nextRecord: UserActivityStatsRecord = {
-      ...curr,
-      readingTimeMinutes: curr.readingTimeMinutes + readingMin,
-      writingTimeMinutes: curr.writingTimeMinutes + writingMin,
-      screenTimeMinutes: curr.screenTimeMinutes + screenMin,
-      dailyStreak: nextStreak,
-      longestStreak: nextLongest,
-      lastActiveDayKey: todayKey,
-      chaptersRead: curr.chaptersRead + chapters,
-      ausFinished: curr.ausFinished + finished,
-      reviewsWritten: curr.reviewsWritten + reviews,
-      helpfulCommentsCount: curr.helpfulCommentsCount + helpful,
-      commentsPostedCount: curr.commentsPostedCount + comments,
-      likesGivenCount: curr.likesGivenCount + likes,
-      eventParticipation: curr.eventParticipation + events,
-      dailyBuckets: nextDailyBuckets,
-      weeklyBuckets: nextWeeklyBuckets,
-      monthlyBuckets: nextMonthlyBuckets,
-      yearlyBuckets: nextYearlyBuckets,
-      updatedAt: now.toISOString(),
-    };
+      const nextRec: UserActivityStatsRecord & { totalActiveDays?: number } = {
+        ...curr,
+        readingTimeMinutes: curr.readingTimeMinutes + readingMin,
+        writingTimeMinutes: curr.writingTimeMinutes + writingMin,
+        screenTimeMinutes: curr.screenTimeMinutes + screenMin,
+        dailyStreak: nextStreak,
+        longestStreak: nextLongest,
+        lastActiveDayKey: todayKey,
+        chaptersRead: curr.chaptersRead + chapters,
+        ausFinished: curr.ausFinished + finished,
+        reviewsWritten: curr.reviewsWritten + reviews,
+        commentsPostedCount: curr.commentsPostedCount + comments,
+        likesGivenCount: curr.likesGivenCount + likes,
+        dailyBuckets: nextDailyBuckets,
+        weeklyBuckets: nextWeeklyBuckets,
+        monthlyBuckets: nextMonthlyBuckets,
+        yearlyBuckets: nextYearlyBuckets,
+        totalActiveDays: nextTotalActiveDays,
+        updatedAt: now.toISOString(),
+      };
 
-    const payload = {
-      userId: clean,
-      readingTimeMinutes: nextRecord.readingTimeMinutes,
-      writingTimeMinutes: nextRecord.writingTimeMinutes,
-      screenTimeMinutes: nextRecord.screenTimeMinutes,
-      dailyStreak: nextRecord.dailyStreak,
-      longestStreak: nextRecord.longestStreak,
-      lastActiveDayKey: nextRecord.lastActiveDayKey,
-      chaptersRead: nextRecord.chaptersRead,
-      ausFinished: nextRecord.ausFinished,
-      reviewsWritten: nextRecord.reviewsWritten,
-      helpfulCommentsCount: nextRecord.helpfulCommentsCount,
-      commentsPostedCount: nextRecord.commentsPostedCount,
-      likesGivenCount: nextRecord.likesGivenCount,
-      eventParticipation: nextRecord.eventParticipation,
-      dailyBuckets: nextDailyBuckets,
-      weeklyBuckets: nextWeeklyBuckets,
-      monthlyBuckets: nextMonthlyBuckets,
-      yearlyBuckets: nextYearlyBuckets,
-      updatedAt: serverTimestamp(),
-    };
+      const payload = {
+        userId: clean,
+        readingTimeMinutes: nextRec.readingTimeMinutes,
+        writingTimeMinutes: nextRec.writingTimeMinutes,
+        screenTimeMinutes: nextRec.screenTimeMinutes,
+        dailyStreak: nextRec.dailyStreak,
+        longestStreak: nextRec.longestStreak,
+        lastActiveDayKey: nextRec.lastActiveDayKey,
+        totalActiveDays: nextTotalActiveDays,
+        chaptersRead: nextRec.chaptersRead,
+        ausFinished: nextRec.ausFinished,
+        reviewsWritten: nextRec.reviewsWritten,
+        commentsPostedCount: nextRec.commentsPostedCount,
+        likesGivenCount: nextRec.likesGivenCount,
+        dailyBuckets: nextDailyBuckets,
+        weeklyBuckets: nextWeeklyBuckets,
+        monthlyBuckets: nextMonthlyBuckets,
+        yearlyBuckets: nextYearlyBuckets,
+        updatedAt: serverTimestamp(),
+      };
 
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        ...payload,
-        validReportPenalty: 0,
-        createdAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, payload);
-    }
+      if (!snap.exists()) {
+        tx.set(ref, {
+          ...payload,
+          helpfulCommentsCount: 0,
+          eventParticipation: 0,
+          validReportPenalty: 0,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(ref, payload);
+      }
+
+      return nextRec;
+    });
 
     activityMemoryCache.set(clean, { record: nextRecord, fetchedAt: Date.now() });
     return nextRecord;
   } catch (error) {
-    console.warn('[ActivityStats] Flush warning:', error);
+    console.warn('[ActivityStats] Transaction flush warning:', error);
     return null;
   }
 }
@@ -672,50 +692,119 @@ export async function submitAuReview(input: {
   const cleanUid = cleanId(input.userId);
   const path = `published_aus/${cleanPub}/reviews/${cleanUid}`;
   const reviewRef = doc(db, `published_aus/${cleanPub}/reviews`, cleanUid);
+  const auRef = doc(db, 'published_aus', cleanPub);
 
   try {
-    const existing = await getDoc(reviewRef);
-    const isNew = !existing.exists();
     const safeRating = Math.max(1, Math.min(5, Math.round(input.rating)));
-    const payload = stripUndefinedDeep({
-      userId: cleanUid,
-      publishId: cleanPub,
-      authorName: (input.authorName.trim() || 'Reader').slice(0, 100),
-      authorUsername: input.authorUsername
-        ? input.authorUsername.trim().slice(0, 64)
-        : undefined,
-      authorPhotoUrl: input.authorPhotoUrl ? input.authorPhotoUrl.slice(0, 200000) : undefined,
-      rating: safeRating,
-      reviewText: input.reviewText.trim().slice(0, 1200),
-      helpfulCount: existing.exists()
-        ? Math.max(0, Number(existing.data()?.helpfulCount || 0))
-        : 0,
-      updatedAt: serverTimestamp(),
+    const { isNew } = await runTransaction(db, async (tx) => {
+      const existing = await tx.get(reviewRef);
+      const isNewReview = !existing.exists();
+      const prevRating = isNewReview ? 0 : Math.max(1, Math.min(5, Number(existing.data()?.rating || 5)));
+      const ratingDelta = isNewReview ? safeRating : safeRating - prevRating;
+
+      const payload = stripUndefinedDeep({
+        userId: cleanUid,
+        publishId: cleanPub,
+        authorName: (input.authorName.trim() || 'Reader').slice(0, 100),
+        authorUsername: input.authorUsername
+          ? input.authorUsername.trim().slice(0, 64)
+          : undefined,
+        authorPhotoUrl: input.authorPhotoUrl ? input.authorPhotoUrl.slice(0, 200000) : undefined,
+        rating: safeRating,
+        reviewText: input.reviewText.trim().slice(0, 1200),
+        helpfulCount: existing.exists()
+          ? Math.max(0, Number(existing.data()?.helpfulCount || 0))
+          : 0,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (isNewReview) {
+        tx.set(reviewRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(reviewRef, payload);
+      }
+
+      tx.update(auRef, {
+        ...(ratingDelta !== 0 ? { ratingSum: increment(ratingDelta) } : {}),
+        ...(isNewReview ? { ratingCount: increment(1) } : {}),
+      });
+
+      return { isNew: isNewReview };
     });
 
     if (isNew) {
-      await setDoc(reviewRef, {
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
       await flushActivityDelta(cleanUid, { reviews: 1 });
-    } else {
-      await updateDoc(reviewRef, payload);
     }
 
     const reviews = await listAuReviews(cleanPub);
     const ratingCount = reviews.length;
     const ratingSum = reviews.reduce((acc, r) => acc + r.rating, 0);
 
-    await updateDoc(doc(db, 'published_aus', cleanPub), {
-      ratingSum,
-      ratingCount,
-    }).catch(() => undefined);
-
     invalidateLeaderboardCache();
     return { ratingSum, ratingCount, reviews };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchMyHelpfulReviewVotes(
+  publishId: string,
+  voterUid: string,
+  reviewUserIds: string[]
+): Promise<Record<string, boolean>> {
+  const cleanPub = cleanId(publishId);
+  const cleanVoter = cleanId(voterUid);
+  if (!cleanPub || !cleanVoter || reviewUserIds.length === 0) return {};
+  const entries = await Promise.all(
+    reviewUserIds.map(async (rUid) => {
+      const cleanReviewUid = cleanId(rUid);
+      try {
+        const snap = await getDoc(
+          doc(
+            db,
+            `published_aus/${cleanPub}/reviews/${cleanReviewUid}/helpfulVotes`,
+            cleanVoter
+          )
+        );
+        return [cleanReviewUid, snap.exists()] as const;
+      } catch {
+        return [cleanReviewUid, false] as const;
+      }
+    })
+  );
+  return Object.fromEntries(entries);
+}
+
+export async function toggleReviewHelpful(input: {
+  publishId: string;
+  reviewUserId: string;
+  voterUid: string;
+  currentlyVoted: boolean;
+}): Promise<boolean> {
+  const cleanPub = cleanId(input.publishId);
+  const cleanReviewUid = cleanId(input.reviewUserId);
+  const cleanVoter = cleanId(input.voterUid);
+  const voteRef = doc(
+    db,
+    `published_aus/${cleanPub}/reviews/${cleanReviewUid}/helpfulVotes`,
+    cleanVoter
+  );
+  const reviewRef = doc(db, `published_aus/${cleanPub}/reviews`, cleanReviewUid);
+
+  const batch = writeBatch(db);
+  if (input.currentlyVoted) {
+    batch.delete(voteRef);
+    batch.update(reviewRef, { helpfulCount: increment(-1) });
+    await batch.commit();
+    return false;
+  } else {
+    batch.set(voteRef, { userId: cleanVoter, createdAt: serverTimestamp() });
+    batch.update(reviewRef, { helpfulCount: increment(1) });
+    await batch.commit();
+    return true;
   }
 }
 
@@ -761,20 +850,22 @@ function getPeriodBucket(
 }
 
 function countConsistentDaysInPeriod(
-  stats: UserActivityStatsRecord | undefined,
+  stats: (UserActivityStatsRecord & { totalActiveDays?: number }) | undefined,
   period: LeaderboardTimePeriod,
   now: Date
 ): number {
   if (!stats) return 0;
   const keys = Object.keys(stats.dailyBuckets);
-  if (period === 'all_time') return keys.length;
+  if (period === 'all_time') {
+    return Math.max(keys.length, stats.totalActiveDays || 0);
+  }
   const targetWeek = getWeekKey(now);
   const targetMonth = getMonthKey(now);
   const targetYear = getYearKey(now);
   const targetDay = getDayKey(now);
 
   return keys.filter((k) => {
-    const dt = new Date(`${k}T12:00:00`);
+    const dt = new Date(`${k}T12:00:00Z`);
     if (Number.isNaN(dt.getTime())) return false;
     if (period === 'today') return k === targetDay;
     if (period === 'week') return getWeekKey(dt) === targetWeek;
@@ -783,11 +874,69 @@ function countConsistentDaysInPeriod(
   }).length;
 }
 
+function isProfileEligibleForLeaderboard(prof: PublicProfileRecord | undefined): boolean {
+  if (!prof) return true;
+  if (prof.status && prof.status !== 'active') return false;
+  if (prof.privacy?.profileVisibility === 'private') return false;
+  if (prof.statsPrivacy?.overall === 'private') return false;
+  return true;
+}
+
+function getWriterPeriodMetricsFromStats(
+  ws: WriterStatsRecord | undefined,
+  period: LeaderboardTimePeriod,
+  now: Date
+): { views: number; reads: number; likes: number } {
+  if (!ws) return { views: 0, reads: 0, likes: 0 };
+  if (period === 'today') {
+    const k = getDayKey(now);
+    return {
+      views: ws.dailyViews?.[k] || 0,
+      reads: ws.dailyReads?.[k] || 0,
+      likes: ws.dailyLikes?.[k] || 0,
+    };
+  }
+  if (period === 'week') {
+    const k = getWeekKey(now);
+    return {
+      views: ws.weeklyViews?.[k] || 0,
+      reads: ws.weeklyReads?.[k] || 0,
+      likes: ws.weeklyLikes?.[k] || 0,
+    };
+  }
+  if (period === 'month') {
+    const k = getMonthKey(now);
+    return {
+      views: ws.monthlyViews?.[k] || 0,
+      reads: ws.monthlyReads?.[k] || 0,
+      likes: ws.monthlyEngagement?.[k] || 0,
+    };
+  }
+  if (period === 'year') {
+    const y = `${getYearKey(now)}-`;
+    const views = Object.entries(ws.monthlyViews || {}).reduce(
+      (s, [k, v]) => (k.startsWith(y) ? s + v : s),
+      0
+    );
+    const reads = Object.entries(ws.monthlyReads || {}).reduce(
+      (s, [k, v]) => (k.startsWith(y) ? s + v : s),
+      0
+    );
+    const likes = Object.entries(ws.monthlyEngagement || {}).reduce(
+      (s, [k, v]) => (k.startsWith(y) ? s + v : s),
+      0
+    );
+    return { views, reads, likes };
+  }
+  return { views: ws.views || 0, reads: ws.reads || 0, likes: ws.likes || 0 };
+}
+
 export function computeLeaderboardsForPeriod(input: {
   period: LeaderboardTimePeriod;
   aus: PublishedAuRecord[];
   profiles: PublicProfileRecord[];
   activityList: UserActivityStatsRecord[];
+  writerStatsList?: WriterStatsRecord[];
 }): LeaderboardSnapshot {
   const now = new Date();
   const profileMap = new Map<string, PublicProfileRecord>();
@@ -797,6 +946,10 @@ export function computeLeaderboardsForPeriod(input: {
   const activityMap = new Map<string, UserActivityStatsRecord>();
   for (const a of input.activityList) {
     activityMap.set(a.userId, a);
+  }
+  const writerStatsMap = new Map<string, WriterStatsRecord>();
+  for (const ws of input.writerStatsList || []) {
+    writerStatsMap.set(ws.userId, ws);
   }
 
   // Group published AUs by authorId (only public, non-draft, active moderation AUs)
@@ -809,57 +962,96 @@ export function computeLeaderboardsForPeriod(input: {
       au.visibility === 'public'
   );
 
-  const ausByAuthor = new Map<string, PublishedAuRecord[]>();
+  const allAusByAuthor = new Map<string, PublishedAuRecord[]>();
+  const createdInPeriodAusByAuthor = new Map<string, PublishedAuRecord[]>();
   for (const au of publicAus) {
-    const relevantInPeriod =
-      input.period === 'all_time' ||
-      isIsoInPeriod(au.createdAt, input.period, now) ||
-      isIsoInPeriod(au.updatedAt, input.period, now);
-    if (!relevantInPeriod) continue;
-    const arr = ausByAuthor.get(au.authorId) || [];
-    arr.push(au);
-    ausByAuthor.set(au.authorId, arr);
+    const prof = profileMap.get(au.authorId);
+    if (!isProfileEligibleForLeaderboard(prof)) continue;
+
+    const allArr = allAusByAuthor.get(au.authorId) || [];
+    allArr.push(au);
+    allAusByAuthor.set(au.authorId, allArr);
+
+    // Count AU as a period creation ONLY if createdAt falls in this UTC period (never updatedAt)
+    if (input.period === 'all_time' || isIsoInPeriod(au.createdAt, input.period, now)) {
+      const pArr = createdInPeriodAusByAuthor.get(au.authorId) || [];
+      pArr.push(au);
+      createdInPeriodAusByAuthor.set(au.authorId, pArr);
+    }
   }
 
   // Build Writer Leaderboard candidates
   const writerIds = new Set<string>([
-    ...Array.from(ausByAuthor.keys()),
+    ...Array.from(allAusByAuthor.keys()),
     ...input.profiles.map((p) => p.uid),
   ]);
 
   const writerCandidates: WriterLeaderboardEntry[] = [];
   for (const uid of writerIds) {
     const prof = profileMap.get(uid);
+    if (!isProfileEligibleForLeaderboard(prof)) continue;
+
     const act = activityMap.get(uid);
-    const authorAus = ausByAuthor.get(uid) || [];
+    const ws = writerStatsMap.get(uid);
+    const periodAus = createdInPeriodAusByAuthor.get(uid) || [];
+    const lifetimeAus = allAusByAuthor.get(uid) || [];
     const bucket = getPeriodBucket(act, input.period, now);
     const writingMinutes = Number(bucket.writingMin || 0);
+    const wsPeriod = getWriterPeriodMetricsFromStats(ws, input.period, now);
 
-    // Skip inactive non-writers unless they published an AU or spent writing time
-    if (authorAus.length === 0 && writingMinutes === 0) continue;
+    // Skip authors with zero activity and zero creations in this period
+    if (
+      periodAus.length === 0 &&
+      writingMinutes === 0 &&
+      wsPeriod.views === 0 &&
+      wsPeriod.reads === 0 &&
+      wsPeriod.likes === 0
+    ) {
+      continue;
+    }
 
-    const publishedWorksCount = authorAus.length;
-    const publishedChaptersCount = authorAus.reduce(
+    const publishedWorksCount =
+      input.period === 'all_time' ? lifetimeAus.length : periodAus.length;
+    const publishedChaptersCount = (input.period === 'all_time' ? lifetimeAus : periodAus).reduce(
       (sum, a) => sum + Math.max(1, a.chapterCount || 1),
       0
     );
-    const totalViews = authorAus.reduce((sum, a) => sum + Math.max(0, a.viewsCount || 0), 0);
-    const likesCount = authorAus.reduce((sum, a) => sum + Math.max(0, a.likesCount || 0), 0);
-    const favoritesCount = authorAus.reduce(
+
+    const periodAuViews = periodAus.reduce((sum, a) => sum + Math.max(0, a.viewsCount || 0), 0);
+    const periodAuLikes = periodAus.reduce((sum, a) => sum + Math.max(0, a.likesCount || 0), 0);
+    const periodAuFavorites = periodAus.reduce(
       (sum, a) => sum + Math.max(0, a.favoritesCount || 0),
       0
     );
-    const repostsCount = authorAus.reduce((sum, a) => sum + Math.max(0, a.repostsCount || 0), 0);
-    const commentsCount = authorAus.reduce((sum, a) => sum + Math.max(0, a.commentsCount || 0), 0);
-    const completedReads = authorAus.reduce(
+    const periodAuReposts = periodAus.reduce((sum, a) => sum + Math.max(0, a.repostsCount || 0), 0);
+    const periodAuComments = periodAus.reduce((sum, a) => sum + Math.max(0, a.commentsCount || 0), 0);
+    const periodAuCompleted = periodAus.reduce(
       (sum, a) => sum + Math.max(0, a.completedReadsCount || 0),
       0
     );
-    const totalReads = Math.max(completedReads, Math.round(totalViews * 0.62));
+
+    const totalViews =
+      input.period === 'all_time'
+        ? Math.max(periodAuViews, wsPeriod.views)
+        : Math.max(wsPeriod.views, periodAus.length > 0 ? periodAuViews : 0);
+    const totalReads =
+      input.period === 'all_time'
+        ? Math.max(periodAuCompleted, wsPeriod.reads)
+        : Math.max(wsPeriod.reads, periodAus.length > 0 ? periodAuCompleted : 0);
+    const likesCount =
+      input.period === 'all_time'
+        ? Math.max(periodAuLikes, wsPeriod.likes)
+        : Math.max(wsPeriod.likes, periodAus.length > 0 ? periodAuLikes : 0);
+
+    const favoritesCount = input.period === 'all_time' ? periodAuFavorites : periodAuFavorites;
+    const repostsCount = input.period === 'all_time' ? periodAuReposts : periodAuReposts;
+    const commentsCount = input.period === 'all_time' ? periodAuComments : periodAuComments;
+    const completedReads = periodAuCompleted;
     const followersCount = Math.max(0, prof?.followersCount || 0);
 
-    const ratingSum = authorAus.reduce((sum, a) => sum + Math.max(0, a.ratingSum || 0), 0);
-    const ratingCount = authorAus.reduce((sum, a) => sum + Math.max(0, a.ratingCount || 0), 0);
+    const ratingSourceAus = input.period === 'all_time' ? lifetimeAus : periodAus.length > 0 ? periodAus : lifetimeAus;
+    const ratingSum = ratingSourceAus.reduce((sum, a) => sum + Math.max(0, a.ratingSum || 0), 0);
+    const ratingCount = ratingSourceAus.reduce((sum, a) => sum + Math.max(0, a.ratingCount || 0), 0);
     const averageRating =
       ratingCount > 0 ? Number((ratingSum / ratingCount).toFixed(2)) : 0;
 
@@ -875,13 +1067,13 @@ export function computeLeaderboardsForPeriod(input: {
         : 0;
 
     const publishDays = new Set<string>(
-      authorAus.map((a) => getDayKey(new Date(a.createdAt)))
+      periodAus.map((a) => getDayKey(new Date(a.createdAt)))
     );
     const consistentPublishingDays = Math.max(
       publishDays.size,
       countConsistentDaysInPeriod(act, input.period, now)
     );
-    const currentStreak = act?.dailyStreak || 0;
+    const currentStreak = computeEffectiveStreak(act, now);
     const validReportPenalty = act?.validReportPenalty || 0;
 
     const rawScore =
@@ -902,7 +1094,7 @@ export function computeLeaderboardsForPeriod(input: {
       validReportPenalty * 150;
 
     const totalScore = Math.max(0, Math.round(rawScore));
-    const fallbackAu = authorAus[0];
+    const fallbackAu = periodAus[0] || lifetimeAus[0];
 
     writerCandidates.push({
       rank: 0,
@@ -954,6 +1146,9 @@ export function computeLeaderboardsForPeriod(input: {
   const readerCandidates: ReaderLeaderboardEntry[] = [];
   for (const uid of readerIds) {
     const prof = profileMap.get(uid);
+    if (!isProfileEligibleForLeaderboard(prof)) continue;
+    if (prof?.privacy?.showActivity === false) continue;
+
     const act = activityMap.get(uid);
     const bucket = getPeriodBucket(act, input.period, now);
 
@@ -971,7 +1166,7 @@ export function computeLeaderboardsForPeriod(input: {
         ? Math.max(0, (act?.commentsPostedCount || 0) + (act?.likesGivenCount || 0))
         : Math.max(0, Number(bucket.comments || 0));
     const eventParticipation = Math.max(0, Number(bucket.events || 0));
-    const currentStreak = act?.dailyStreak || 0;
+    const currentStreak = computeEffectiveStreak(act, now);
     const readingConsistencyDays = countConsistentDaysInPeriod(act, input.period, now);
 
     if (
@@ -1137,10 +1332,15 @@ export async function fetchLeaderboardsSnapshot(
   }
 
   // 4. Fresh computation from Firestore collections
-  const [aus, profiles, activityList] = await Promise.all([
+  const [aus, profiles, activityList, writerStatsList] = await Promise.all([
     opts?.aus ? Promise.resolve(opts.aus) : listPublishedAus({ uid: opts?.uid, isStaff: opts?.isStaff }),
     opts?.profiles ? Promise.resolve(opts.profiles) : listPublicProfiles(),
     listAllActivityStats(),
+    getDocs(query(collection(db, 'writer_stats'), where('visibility', '==', 'public')))
+      .then((snap) =>
+        snap.docs.map((d) => mapWriterStats(d.id, d.data() as Record<string, unknown>))
+      )
+      .catch(() => [] as WriterStatsRecord[]),
   ]);
 
   const snapshot = computeLeaderboardsForPeriod({
@@ -1148,6 +1348,7 @@ export async function fetchLeaderboardsSnapshot(
     aus,
     profiles,
     activityList,
+    writerStatsList,
   });
 
   leaderboardMemoryCache.set(period, { snapshot, fetchedAt: Date.now() });

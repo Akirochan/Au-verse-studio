@@ -4,14 +4,16 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   cleanId,
   normalizeRole,
@@ -60,6 +62,7 @@ import {
   WRITING_STATUS_OPTIONS,
   WritingStatus,
   WriterStatsPrivacyLevel,
+  isBanRecordActive,
 } from '../types/moderation';
 
 export const DEFAULT_WEBSITE_SETTINGS: WebsiteSettingsRecord = {
@@ -255,6 +258,15 @@ function mapPublicProfile(id: string, data: Record<string, unknown>): PublicProf
     online: Boolean(data.online),
     lastActiveAt:
       typeof data.lastActiveAt === 'string' ? data.lastActiveAt : undefined,
+    status:
+      data.status === 'disabled' ||
+      data.status === 'suspended' ||
+      data.status === 'banned' ||
+      data.status === 'deleted'
+        ? data.status
+        : 'active',
+    totalActiveDays:
+      typeof data.totalActiveDays === 'number' ? data.totalActiveDays : undefined,
     createdAt: toIso(data.createdAt),
     updatedAt: toIso(data.updatedAt),
   };
@@ -620,57 +632,89 @@ export async function updateMyProfile(
   }
 
   if (Object.keys(userPayload).length > 1) {
+    const userRef = doc(db, 'users', clean);
     try {
-      await updateDoc(doc(db, 'users', clean), userPayload);
+      const userSnap = await getDoc(userRef);
+      if (!userSnap.exists()) {
+        const currentUser = auth.currentUser;
+        const fallbackEmail =
+          currentUser?.uid === clean && currentUser?.email
+            ? currentUser.email.trim().slice(0, 200)
+            : `${clean}@auverse.local`;
+        const {
+          staffStatus: _u1,
+          customAdminBanner: _u2,
+          verifiedAdminBadge: _u3,
+          roleBadge: _u4,
+          ownerBadge: _u5,
+          moderatorBadge: _u6,
+          staffAccentColor: _u7,
+          staffDepartment: _u8,
+          staffDescription: _u9,
+          staffRoleTitle: _u10,
+          staffSignature: _u11,
+          ...safeUserCreateFields
+        } = userPayload;
+        await setDoc(userRef, {
+          uid: clean,
+          displayName:
+            (currentUser?.uid === clean && currentUser?.displayName?.trim().slice(0, 100)) ||
+            'AU Creator',
+          username: 'au_creator',
+          email: fallbackEmail,
+          role: 'creator',
+          verifiedCreator: false,
+          status: 'active',
+          ...safeUserCreateFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(userRef, userPayload);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users/${clean}`);
     }
   }
 
   if (Object.keys(pubPayload).length > 1) {
+    const pubRef = doc(db, 'public_profiles', clean);
     try {
-      await updateDoc(doc(db, 'public_profiles', clean), pubPayload);
-    } catch (error) {
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code: unknown }).code)
-          : '';
-      if (code === 'not-found') {
-        try {
-          const {
-            staffStatus: _s1,
-            customAdminBanner: _s2,
-            verifiedAdminBadge: _s3,
-            roleBadge: _s4,
-            ownerBadge: _s5,
-            moderatorBadge: _s6,
-            staffAccentColor: _s7,
-            staffDepartment: _s8,
-            staffDescription: _s9,
-            staffRoleTitle: _s10,
-            staffSignature: _s11,
-            ...safeCreateFields
-          } = pubPayload;
-          await setDoc(doc(db, 'public_profiles', clean), {
-            uid: clean,
-            displayName: 'AU Creator',
-            username: 'au_creator',
-            bio: '',
-            role: 'creator',
-            verifiedCreator: false,
-            followersCount: 0,
-            followingCount: 0,
-            online: true,
-            ...safeCreateFields,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (createErr) {
-          handleFirestoreError(createErr, OperationType.WRITE, `public_profiles/${clean}`);
-        }
+      const pubSnap = await getDoc(pubRef);
+      if (!pubSnap.exists()) {
+        const {
+          staffStatus: _s1,
+          customAdminBanner: _s2,
+          verifiedAdminBadge: _s3,
+          roleBadge: _s4,
+          ownerBadge: _s5,
+          moderatorBadge: _s6,
+          staffAccentColor: _s7,
+          staffDepartment: _s8,
+          staffDescription: _s9,
+          staffRoleTitle: _s10,
+          staffSignature: _s11,
+          ...safeCreateFields
+        } = pubPayload;
+        await setDoc(pubRef, {
+          uid: clean,
+          displayName: 'AU Creator',
+          username: 'au_creator',
+          bio: '',
+          role: 'creator',
+          verifiedCreator: false,
+          followersCount: 0,
+          followingCount: 0,
+          online: true,
+          ...safeCreateFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       } else {
-        handleFirestoreError(error, OperationType.UPDATE, `public_profiles/${clean}`);
+        await updateDoc(pubRef, pubPayload);
       }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `public_profiles/${clean}`);
     }
   }
 
@@ -878,6 +922,12 @@ export async function acceptFollowRequest(input: {
         photoURL: input.targetPhotoUrl,
       })
     );
+    batch.update(doc(db, 'public_profiles', tUid), {
+      followersCount: increment(1),
+    });
+    batch.update(doc(db, 'public_profiles', rUid), {
+      followingCount: increment(1),
+    });
     batch.delete(requestRef);
     await batch.commit();
 
@@ -891,6 +941,7 @@ export async function acceptFollowRequest(input: {
       message: 'You can now view their profile and published AUs.',
       targetType: 'profile',
       targetId: tUid,
+      deterministicId: `ntf_follow_accept_${tUid}_${rUid}`,
     }).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -914,32 +965,41 @@ export async function toggleFollowUser(input: {
 
   const followerRef = doc(db, `public_profiles/${tUid}/followers`, fUid);
   const followingRef = doc(db, `public_profiles/${fUid}/following`, tUid);
+  const targetProfRef = doc(db, 'public_profiles', tUid);
+  const followerProfRef = doc(db, 'public_profiles', fUid);
 
   try {
+    const batch = writeBatch(db);
     if (input.currentlyFollowing) {
-      await Promise.all([deleteDoc(followerRef), deleteDoc(followingRef)]);
+      batch.delete(followerRef);
+      batch.delete(followingRef);
+      batch.update(targetProfRef, { followersCount: increment(-1) });
+      batch.update(followerProfRef, { followingCount: increment(-1) });
+      await batch.commit();
       return false;
     } else {
-      await Promise.all([
-        setDoc(
-          followerRef,
-          buildFollowEdgePayload({
-            uid: fUid,
-            displayName: input.followerName,
-            username: input.followerUsername,
-            photoURL: input.followerPhotoUrl,
-          })
-        ),
-        setDoc(
-          followingRef,
-          buildFollowEdgePayload({
-            uid: tUid,
-            displayName: input.targetName,
-            username: input.targetUsername,
-            photoURL: input.targetPhotoUrl,
-          })
-        ),
-      ]);
+      batch.set(
+        followerRef,
+        buildFollowEdgePayload({
+          uid: fUid,
+          displayName: input.followerName,
+          username: input.followerUsername,
+          photoURL: input.followerPhotoUrl,
+        })
+      );
+      batch.set(
+        followingRef,
+        buildFollowEdgePayload({
+          uid: tUid,
+          displayName: input.targetName,
+          username: input.targetUsername,
+          photoURL: input.targetPhotoUrl,
+        })
+      );
+      batch.update(targetProfRef, { followersCount: increment(1) });
+      batch.update(followerProfRef, { followingCount: increment(1) });
+      await batch.commit();
+
       await createUserNotification({
         userId: tUid,
         type: 'follow',
@@ -950,6 +1010,7 @@ export async function toggleFollowUser(input: {
         message: 'You have a new follower in AUVERSE Studio.',
         targetType: 'profile',
         targetId: fUid,
+        deterministicId: `ntf_follow_${fUid}_${tUid}`,
       }).catch(() => undefined);
       return true;
     }
@@ -1054,26 +1115,22 @@ export async function togglePublishedAuFavorite(
   publishId: string,
   currentUid: string,
   currentlyFavorited: boolean,
-  nextCountHint?: number
+  _nextCountHint?: number
 ): Promise<boolean> {
   const clean = cleanId(publishId);
   const ref = doc(db, `published_aus/${clean}/favorites`, currentUid);
+  const auRef = doc(db, 'published_aus', clean);
   try {
+    const batch = writeBatch(db);
     if (currentlyFavorited) {
-      await deleteDoc(ref);
-      if (typeof nextCountHint === 'number') {
-        await updateDoc(doc(db, 'published_aus', clean), {
-          favoritesCount: Math.max(0, nextCountHint),
-        }).catch(() => undefined);
-      }
+      batch.delete(ref);
+      batch.update(auRef, { favoritesCount: increment(-1) });
+      await batch.commit();
       return false;
     } else {
-      await setDoc(ref, { userId: currentUid, createdAt: serverTimestamp() });
-      if (typeof nextCountHint === 'number') {
-        await updateDoc(doc(db, 'published_aus', clean), {
-          favoritesCount: Math.max(1, nextCountHint),
-        }).catch(() => undefined);
-      }
+      batch.set(ref, { userId: currentUid, createdAt: serverTimestamp() });
+      batch.update(auRef, { favoritesCount: increment(1) });
+      await batch.commit();
       return true;
     }
   } catch (error) {
@@ -1089,26 +1146,22 @@ export async function togglePublishedAuRepost(
   publishId: string,
   currentUid: string,
   currentlyReposted: boolean,
-  nextCountHint?: number
+  _nextCountHint?: number
 ): Promise<boolean> {
   const clean = cleanId(publishId);
   const ref = doc(db, `published_aus/${clean}/reposts`, currentUid);
+  const auRef = doc(db, 'published_aus', clean);
   try {
+    const batch = writeBatch(db);
     if (currentlyReposted) {
-      await deleteDoc(ref);
-      if (typeof nextCountHint === 'number') {
-        await updateDoc(doc(db, 'published_aus', clean), {
-          repostsCount: Math.max(0, nextCountHint),
-        }).catch(() => undefined);
-      }
+      batch.delete(ref);
+      batch.update(auRef, { repostsCount: increment(-1) });
+      await batch.commit();
       return false;
     } else {
-      await setDoc(ref, { userId: currentUid, createdAt: serverTimestamp() });
-      if (typeof nextCountHint === 'number') {
-        await updateDoc(doc(db, 'published_aus', clean), {
-          repostsCount: Math.max(1, nextCountHint),
-        }).catch(() => undefined);
-      }
+      batch.set(ref, { userId: currentUid, createdAt: serverTimestamp() });
+      batch.update(auRef, { repostsCount: increment(1) });
+      await batch.commit();
       return true;
     }
   } catch (error) {
@@ -1123,12 +1176,12 @@ export async function togglePublishedAuRepost(
 export async function bumpAuCounter(
   publishId: string,
   field: 'viewsCount' | 'sharesCount' | 'commentsCount',
-  nextValue: number
+  _nextValue?: number
 ): Promise<void> {
   const clean = cleanId(publishId);
   try {
     await updateDoc(doc(db, 'published_aus', clean), {
-      [field]: Math.max(0, nextValue),
+      [field]: increment(1),
     });
   } catch {
     // Non-blocking counter update
@@ -1191,7 +1244,7 @@ export async function toggleCommentLike(
   commentId: string,
   currentUid: string,
   currentlyLiked: boolean,
-  nextCount: number
+  _nextCount?: number
 ): Promise<boolean> {
   const cleanPub = cleanId(publishId);
   const cleanCmt = cleanId(commentId);
@@ -1201,13 +1254,16 @@ export async function toggleCommentLike(
     currentUid
   );
   const cmtRef = doc(db, `published_aus/${cleanPub}/comments`, cleanCmt);
+  const batch = writeBatch(db);
   if (currentlyLiked) {
-    await deleteDoc(likeRef);
-    await updateDoc(cmtRef, { likesCount: Math.max(0, nextCount) }).catch(() => undefined);
+    batch.delete(likeRef);
+    batch.update(cmtRef, { likesCount: increment(-1) });
+    await batch.commit();
     return false;
   } else {
-    await setDoc(likeRef, { userId: currentUid, createdAt: serverTimestamp() });
-    await updateDoc(cmtRef, { likesCount: Math.max(1, nextCount) }).catch(() => undefined);
+    batch.set(likeRef, { userId: currentUid, createdAt: serverTimestamp() });
+    batch.update(cmtRef, { likesCount: increment(1) });
+    await batch.commit();
     return true;
   }
 }
@@ -1528,20 +1584,24 @@ export async function issueBan(input: {
   const banId = cleanId(
     `ban_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   );
+  const cleanUid = cleanId(input.userId);
   const path = `bans/${banId}`;
-  const expiresAt =
+  const expiresDate =
     input.durationDays && input.durationDays > 0
-      ? new Date(Date.now() + input.durationDays * 86400_000).toISOString()
-      : undefined;
+      ? new Date(Date.now() + input.durationDays * 86400_000)
+      : null;
+  const expiresAt = expiresDate ? expiresDate.toISOString() : undefined;
+  const cleanReason = input.reason.trim().slice(0, 600);
+
   try {
     await setDoc(
       doc(db, 'bans', banId),
       stripUndefinedDeep({
         id: banId,
-        userId: cleanId(input.userId),
+        userId: cleanUid,
         userName: input.userName.trim().slice(0, 100),
         type: input.type,
-        reason: input.reason.trim().slice(0, 600),
+        reason: cleanReason,
         durationDays: input.durationDays,
         expiresAt,
         appealEligible: input.appealEligible,
@@ -1560,18 +1620,54 @@ export async function issueBan(input: {
           ? 'suspended'
           : 'active';
 
+    const userSanctionPatch: Record<string, unknown> = {
+      status: nextStatus,
+      banType: input.type,
+      banReason: cleanReason,
+      suspendedUntil: expiresDate ? Timestamp.fromDate(expiresDate) : null,
+      updatedAt: serverTimestamp(),
+    };
+    if (
+      input.type === 'permanent_ban' ||
+      input.type === 'temporary_ban' ||
+      input.type === 'account_suspension'
+    ) {
+      userSanctionPatch.publishingRestricted = true;
+      userSanctionPatch.commentingRestricted = true;
+    } else if (input.type === 'publishing_restriction') {
+      userSanctionPatch.publishingRestricted = true;
+    } else if (input.type === 'comment_restriction') {
+      userSanctionPatch.commentingRestricted = true;
+    }
+
+    try {
+      await updateDoc(doc(db, 'users', cleanUid), userSanctionPatch);
+    } catch (userErr) {
+      // Roll back active ban record if applying sanction to /users failed so UI & rules never silently drift
+      await updateDoc(doc(db, 'bans', banId), {
+        active: false,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+      const detail = userErr instanceof Error ? userErr.message : String(userErr);
+      throw new Error(`Could not update account sanction status: ${detail}`);
+    }
+
     if (nextStatus !== 'active') {
-      await updateDoc(doc(db, 'users', cleanId(input.userId)), {
+      await updateDoc(doc(db, 'public_profiles', cleanUid), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
       }).catch(() => undefined);
     }
+
     import('./leaderboardSync')
-      .then(({ incrementValidReportPenalty }) => incrementValidReportPenalty(input.userId, 2))
+      .then(({ incrementValidReportPenalty }) => incrementValidReportPenalty(cleanUid, 2))
       .catch(() => undefined);
 
     return banId;
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Could not update account sanction')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -1623,14 +1719,61 @@ export async function listMyBans(uid: string): Promise<UserBanRecord[]> {
 
 export async function revokeBan(banId: string, userId: string): Promise<void> {
   const clean = cleanId(banId);
+  const cleanUid = cleanId(userId);
   await updateDoc(doc(db, 'bans', clean), {
     active: false,
     updatedAt: serverTimestamp(),
   });
-  await updateDoc(doc(db, 'users', cleanId(userId)), {
+  try {
+    await updateDoc(doc(db, 'users', cleanUid), {
+      status: 'active',
+      publishingRestricted: false,
+      commentingRestricted: false,
+      suspendedUntil: null,
+      banType: null,
+      banReason: null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (userErr) {
+    const detail = userErr instanceof Error ? userErr.message : String(userErr);
+    throw new Error(`Ban record revoked, but updating user status failed: ${detail}`);
+  }
+  await updateDoc(doc(db, 'public_profiles', cleanUid), {
     status: 'active',
     updatedAt: serverTimestamp(),
   }).catch(() => undefined);
+}
+
+export async function liftExpiredBansForUser(uid: string): Promise<boolean> {
+  const cleanUid = cleanId(uid);
+  if (!cleanUid) return false;
+  const nowMs = Date.now();
+  try {
+    const myBans = await listMyBans(cleanUid);
+    const expiredStillMarkedActive = myBans.filter(
+      (b) => b.active && !isBanRecordActive(b, nowMs)
+    );
+    const hasRemainingActive = myBans.some((b) => isBanRecordActive(b, nowMs));
+    if (expiredStillMarkedActive.length > 0 && !hasRemainingActive) {
+      await updateDoc(doc(db, 'users', cleanUid), {
+        status: 'active',
+        publishingRestricted: false,
+        commentingRestricted: false,
+        suspendedUntil: null,
+        banType: null,
+        banReason: null,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+      await updateDoc(doc(db, 'public_profiles', cleanUid), {
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+      return true;
+    }
+  } catch {
+    // Non-blocking cleanup
+  }
+  return false;
 }
 
 export async function submitAppeal(input: {
@@ -1767,14 +1910,22 @@ export async function createUserNotification(input: {
   message: string;
   targetType?: UserNotificationRecord['targetType'];
   targetId?: string;
+  deterministicId?: string;
 }): Promise<string> {
-  const notifId = cleanId(
-    `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
-  );
+  const notifId = input.deterministicId
+    ? cleanId(input.deterministicId).slice(0, 128)
+    : cleanId(`ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
   const path = `notifications/${notifId}`;
   try {
+    const ref = doc(db, 'notifications', notifId);
+    if (input.deterministicId) {
+      const existing = await getDoc(ref).catch(() => null);
+      if (existing?.exists()) {
+        return notifId;
+      }
+    }
     await setDoc(
-      doc(db, 'notifications', notifId),
+      ref,
       stripUndefinedDeep({
         id: notifId,
         userId: cleanId(input.userId),
@@ -2427,6 +2578,11 @@ export async function adminUpdateUser(
     staffSignature: string;
     customPermissions: Partial<Record<PermissionKey, boolean>>;
     forceLogoutAt: string;
+    suspendedUntil: string | null;
+    banType: string | null;
+    banReason: string | null;
+    publishingRestricted: boolean;
+    commentingRestricted: boolean;
   }>
 ): Promise<void> {
   const clean = cleanId(uid);
@@ -2445,6 +2601,7 @@ export async function adminUpdateUser(
     'bio',
     'role',
     'verifiedCreator',
+    'status',
     'staffStatus',
     'customAdminBanner',
     'verifiedAdminBadge',
@@ -2478,6 +2635,32 @@ export async function forceLogoutUser(uid: string): Promise<void> {
   });
 }
 
+export async function createModerationLockForRemovedAu(input: {
+  publishId: string;
+  authorId: string;
+  title?: string;
+  reason?: string;
+  moderatorId?: string;
+}): Promise<void> {
+  const cleanPub = cleanId(input.publishId);
+  const cleanAuthor = cleanId(input.authorId);
+  await setDoc(doc(db, 'moderation_locks', cleanPub), {
+    publishId: cleanPub,
+    authorId: cleanAuthor,
+    ...(input.title ? { title: input.title.slice(0, 140) } : {}),
+    locked: true,
+    reason: (input.reason || 'Removed by moderation').slice(0, 400),
+    moderatorId: input.moderatorId || auth.currentUser?.uid || 'staff',
+    updatedAt: serverTimestamp(),
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function clearModerationLockForAu(publishId: string): Promise<void> {
+  const cleanPub = cleanId(publishId);
+  await deleteDoc(doc(db, 'moderation_locks', cleanPub)).catch(() => undefined);
+}
+
 export async function moderatePublishedAu(
   publishId: string,
   patch: Partial<{
@@ -2490,14 +2673,37 @@ export async function moderatePublishedAu(
     interactionsDisabled: boolean;
     shadowHidden: boolean;
     archived: boolean;
+    authorId: string;
   }>
 ): Promise<void> {
   const clean = cleanId(publishId);
+  const { authorId, ...auPatch } = patch;
   await updateDoc(
     doc(db, 'published_aus', clean),
     stripUndefinedDeep({
-      ...patch,
+      ...auPatch,
       updatedAt: serverTimestamp(),
     })
   );
+
+  if (
+    patch.moderationStatus === 'removed' ||
+    patch.moderationStatus === 'hidden' ||
+    patch.shadowHidden === true
+  ) {
+    let resolvedAuthor = authorId || '';
+    if (!resolvedAuthor) {
+      const snap = await getDoc(doc(db, 'published_aus', clean)).catch(() => null);
+      resolvedAuthor = snap?.exists() ? String(snap.data()?.authorId || '') : '';
+    }
+    if (resolvedAuthor) {
+      await createModerationLockForRemovedAu({
+        publishId: clean,
+        authorId: resolvedAuthor,
+        reason: patch.moderationReason || `AU marked as ${patch.moderationStatus || 'hidden'}`,
+      }).catch(() => undefined);
+    }
+  } else if (patch.moderationStatus === 'active') {
+    await clearModerationLockForAu(clean);
+  }
 }

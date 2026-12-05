@@ -15,6 +15,7 @@ import {
 import {
   addReportNote,
   createUserNotification,
+  getFriendlyProfileErrorMessage,
   issueBan,
   issueWarning,
   listReportNotes,
@@ -27,6 +28,8 @@ import {
 import { useStudioStore } from '../../store/useStudioStore';
 import {
   AppealStatus,
+  isFullAdminRole,
+  isStaffRole,
   ModerationReportRecord,
   REPORT_CATEGORIES,
   ReportInternalNote,
@@ -92,56 +95,73 @@ export function AdminReportsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   };
 
   const handleAssignToMe = async (rpt: ModerationReportRecord) => {
-    await updateReportAdmin(rpt.id, {
-      assignedToUid: ctx.authUser.uid,
-      assignedToName: ctx.authUser.displayName || 'Moderator',
-      status: rpt.status === 'pending' ? 'reviewing' : rpt.status,
-    });
-    await writeAuditLog({
-      actorId: ctx.authUser.uid,
-      actorName: ctx.authUser.displayName || 'Staff',
-      actorRole: ctx.userRole,
-      action: 'assign_report',
-      targetType: 'report',
-      targetId: rpt.id,
-      targetLabel: rpt.targetTitle,
-      reason: 'Assigned report for moderation review',
-    });
-    pushToast({ type: 'info', title: 'Report assigned to you' });
-    await ctx.refreshAll();
+    try {
+      await updateReportAdmin(rpt.id, {
+        assignedToUid: ctx.authUser.uid,
+        assignedToName: ctx.authUser.displayName || 'Moderator',
+        status: rpt.status === 'pending' ? 'reviewing' : rpt.status,
+      });
+      await writeAuditLog({
+        actorId: ctx.authUser.uid,
+        actorName: ctx.authUser.displayName || 'Staff',
+        actorRole: ctx.userRole,
+        action: 'assign_report',
+        targetType: 'report',
+        targetId: rpt.id,
+        targetLabel: rpt.targetTitle,
+        reason: 'Assigned report for moderation review',
+      });
+      pushToast({ type: 'info', title: 'Report assigned to you' });
+      await ctx.refreshAll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not assign report',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    }
   };
 
   const handleUpdateReportStatus = async (rpt: ModerationReportRecord, nextStatus: ReportStatus) => {
     const summary = resolutionText.trim() || `Marked as ${nextStatus.replace('_', ' ')}`;
-    await updateReportAdmin(rpt.id, {
-      status: nextStatus,
-      resolutionSummary: summary,
-    });
-    await writeAuditLog({
-      actorId: ctx.authUser.uid,
-      actorName: ctx.authUser.displayName || 'Staff',
-      actorRole: ctx.userRole,
-      action: `report_${nextStatus}`,
-      targetType: 'report',
-      targetId: rpt.id,
-      targetLabel: rpt.targetTitle,
-      reason: summary,
-    });
-    // Notify reporter anonymously without leaking internal notes
-    await createUserNotification({
-      userId: rpt.reporterId,
-      type: 'report_update',
-      title: `Report ${nextStatus.replace('_', ' ')}`,
-      message: `Your confidential report (${rpt.id}) status is now ${nextStatus.replace('_', ' ')}.`,
-      targetType: 'report',
-      targetId: rpt.id,
-    }).catch(() => undefined);
+    try {
+      await updateReportAdmin(rpt.id, {
+        status: nextStatus,
+        resolutionSummary: summary,
+      });
+      await writeAuditLog({
+        actorId: ctx.authUser.uid,
+        actorName: ctx.authUser.displayName || 'Staff',
+        actorRole: ctx.userRole,
+        action: `report_${nextStatus}`,
+        targetType: 'report',
+        targetId: rpt.id,
+        targetLabel: rpt.targetTitle,
+        reason: summary,
+      });
+      // Notify reporter anonymously without leaking internal notes
+      await createUserNotification({
+        userId: rpt.reporterId,
+        type: 'report_update',
+        title: `Report ${nextStatus.replace('_', ' ')}`,
+        message: `Your confidential report (${rpt.id}) status is now ${nextStatus.replace('_', ' ')}.`,
+        targetType: 'report',
+        targetId: rpt.id,
+        deterministicId: `ntf_rpt_${rpt.id}_${nextStatus}`,
+      }).catch(() => undefined);
 
-    pushToast({ type: 'success', title: `Report marked ${nextStatus}` });
-    setActiveReport((prev) =>
-      prev && prev.id === rpt.id ? { ...prev, status: nextStatus, resolutionSummary: summary } : prev
-    );
-    await ctx.refreshAll();
+      pushToast({ type: 'success', title: `Report marked ${nextStatus}` });
+      setActiveReport((prev) =>
+        prev && prev.id === rpt.id ? { ...prev, status: nextStatus, resolutionSummary: summary } : prev
+      );
+      await ctx.refreshAll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update report status',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    }
   };
 
   const handleAddInternalNote = async (e: React.FormEvent) => {
@@ -159,6 +179,12 @@ export function AdminReportsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       setNotes(list);
       notePulse.triggerSuccess();
       pushToast({ type: 'success', title: 'Private staff note added' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not add internal note',
+        message: getFriendlyProfileErrorMessage(err),
+      });
     } finally {
       setAddingNote(false);
     }
@@ -168,6 +194,21 @@ export function AdminReportsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     rpt: ModerationReportRecord,
     action: 'warn' | 'ban7' | 'hide_au'
   ) => {
+    const targetUserRecord = ctx.users.find((u) => u.uid === rpt.reportedUserId);
+    if (
+      (action === 'warn' || action === 'ban7') &&
+      targetUserRecord &&
+      isStaffRole(targetUserRecord.role) &&
+      !isFullAdminRole(ctx.userRole)
+    ) {
+      pushToast({
+        type: 'error',
+        title: 'Escalation required',
+        message: 'Only Admin, Super Admin, or Owner accounts can sanction staff members.',
+      });
+      return;
+    }
+
     ctx.requestConfirm({
       title:
         action === 'warn'
@@ -181,50 +222,59 @@ export function AdminReportsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       requireReason: true,
       defaultReason: `Confirmed violation under ${rpt.category.replace('_', ' ')}.`,
       onConfirm: async (reason) => {
-        if (action === 'warn') {
-          await issueWarning({
-            userId: rpt.reportedUserId,
-            userName: rpt.reportedUserName,
-            level: 'first_warning',
-            reason,
-            moderatorId: ctx.authUser.uid,
-            moderatorName: ctx.authUser.displayName || 'Moderator',
+        try {
+          if (action === 'warn') {
+            await issueWarning({
+              userId: rpt.reportedUserId,
+              userName: rpt.reportedUserName,
+              level: 'first_warning',
+              reason,
+              moderatorId: ctx.authUser.uid,
+              moderatorName: ctx.authUser.displayName || 'Moderator',
+            });
+          } else if (action === 'ban7') {
+            await issueBan({
+              userId: rpt.reportedUserId,
+              userName: rpt.reportedUserName,
+              type: 'temporary_ban',
+              reason,
+              durationDays: 7,
+              appealEligible: true,
+              moderatorId: ctx.authUser.uid,
+              moderatorName: ctx.authUser.displayName || 'Moderator',
+            });
+          } else if (action === 'hide_au' && rpt.targetType === 'au') {
+            await moderatePublishedAu(rpt.targetId, {
+              moderationStatus: 'hidden',
+              moderationReason: reason,
+              shadowHidden: true,
+              authorId: rpt.reportedUserId,
+            });
+          }
+          await updateReportAdmin(rpt.id, {
+            status: 'resolved',
+            resolutionSummary: reason,
           });
-        } else if (action === 'ban7') {
-          await issueBan({
-            userId: rpt.reportedUserId,
-            userName: rpt.reportedUserName,
-            type: 'temporary_ban',
+          await writeAuditLog({
+            actorId: ctx.authUser.uid,
+            actorName: ctx.authUser.displayName || 'Staff',
+            actorRole: ctx.userRole,
+            action: `report_enforce_${action}`,
+            targetType: 'report',
+            targetId: rpt.id,
+            targetLabel: rpt.reportedUserName,
             reason,
-            durationDays: 7,
-            appealEligible: true,
-            moderatorId: ctx.authUser.uid,
-            moderatorName: ctx.authUser.displayName || 'Moderator',
           });
-        } else if (action === 'hide_au' && rpt.targetType === 'au') {
-          await moderatePublishedAu(rpt.targetId, {
-            moderationStatus: 'hidden',
-            moderationReason: reason,
-            shadowHidden: true,
+          pushToast({ type: 'success', title: 'Enforcement action applied & report resolved' });
+          ctx.onPublishedChanged?.();
+          await ctx.refreshAll();
+        } catch (err) {
+          pushToast({
+            type: 'error',
+            title: 'Enforcement failed',
+            message: getFriendlyProfileErrorMessage(err),
           });
         }
-        await updateReportAdmin(rpt.id, {
-          status: 'resolved',
-          resolutionSummary: reason,
-        });
-        await writeAuditLog({
-          actorId: ctx.authUser.uid,
-          actorName: ctx.authUser.displayName || 'Staff',
-          actorRole: ctx.userRole,
-          action: `report_enforce_${action}`,
-          targetType: 'report',
-          targetId: rpt.id,
-          targetLabel: rpt.reportedUserName,
-          reason,
-        });
-        pushToast({ type: 'success', title: 'Enforcement action applied & report resolved' });
-        ctx.onPublishedChanged?.();
-        await ctx.refreshAll();
       },
     });
   };
@@ -243,27 +293,35 @@ export function AdminReportsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
           ? 'Please provide additional clarification or original drafts.'
           : 'Appeal reviewed and original decision upheld.');
 
-    await reviewAppealAdmin(appealId, {
-      status,
-      staffResponse: response,
-      reviewedBy: ctx.authUser.displayName || 'Staff',
-      targetUserId,
-    });
-    if (status === 'approved' && banId) {
-      await revokeBan(banId, targetUserId).catch(() => undefined);
+    try {
+      await reviewAppealAdmin(appealId, {
+        status,
+        staffResponse: response,
+        reviewedBy: ctx.authUser.displayName || 'Staff',
+        targetUserId,
+      });
+      if (status === 'approved' && banId) {
+        await revokeBan(banId, targetUserId).catch(() => undefined);
+      }
+      await writeAuditLog({
+        actorId: ctx.authUser.uid,
+        actorName: ctx.authUser.displayName || 'Staff',
+        actorRole: ctx.userRole,
+        action: `appeal_${status}`,
+        targetType: 'appeal',
+        targetId: appealId,
+        targetLabel: appealId,
+        reason: response,
+      });
+      pushToast({ type: 'success', title: `Appeal marked ${status}` });
+      await ctx.refreshAll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not review appeal',
+        message: getFriendlyProfileErrorMessage(err),
+      });
     }
-    await writeAuditLog({
-      actorId: ctx.authUser.uid,
-      actorName: ctx.authUser.displayName || 'Staff',
-      actorRole: ctx.userRole,
-      action: `appeal_${status}`,
-      targetType: 'appeal',
-      targetId: appealId,
-      targetLabel: appealId,
-      reason: response,
-    });
-    pushToast({ type: 'success', title: `Appeal marked ${status}` });
-    await ctx.refreshAll();
   };
 
   const priorityBadge = (p: ReportPriority) => {

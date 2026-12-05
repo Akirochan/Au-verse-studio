@@ -8,10 +8,11 @@ import {
 } from '../../lib/firestoreSync';
 import {
   broadcastAnnouncementNotifications,
+  getFriendlyProfileErrorMessage,
   writeAuditLog,
 } from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
-import { AnnouncementRecord } from '../../types/moderation';
+import { AnnouncementRecord, isFullAdminRole } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
 import { RoleTag } from '../RoleTag';
 import {
@@ -49,8 +50,20 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const [submitting, setSubmitting] = useState(false);
   const publishPulse = useSuccessPulse();
 
+  const canSendAnnouncements =
+    (isFullAdminRole(ctx.userRole) || ctx.userRole === 'community_manager') &&
+    (ctx.can('send_announcements') || ctx.can('edit_announcements'));
+
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSendAnnouncements) {
+      pushToast({
+        type: 'error',
+        title: 'Insufficient clearance',
+        message: 'Only Admins, Owners, and Community Managers can broadcast announcements.',
+      });
+      return;
+    }
     if (!title.trim() || !body.trim()) return;
     setSubmitting(true);
     try {
@@ -151,6 +164,12 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   return (
     <div className="space-y-6">
+      {!canSendAnnouncements && (
+        <AdminCard className="p-4 border-amber-400/35 bg-amber-500/10 text-xs text-amber-200">
+          Global announcements are managed by Owners, Admins, and Community Managers.
+        </AdminCard>
+      )}
+      {canSendAnnouncements && (
       <AdminCard className="p-4 sm:p-5">
         <form onSubmit={handlePublish} className="space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
@@ -264,6 +283,7 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
           </div>
         </form>
       </AdminCard>
+      )}
 
       {/* Active & Scheduled Announcements List */}
       <div className="space-y-3">
@@ -300,14 +320,23 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               </div>
             </div>
 
+            {canSendAnnouncements && (
             <div className="flex items-center gap-2 shrink-0">
               <AdminActionButton
                 variant="secondary"
                 iconOnly
                 onClick={async () => {
-                  await updateAnnouncement(ann.id, { pinned: !ann.pinned });
-                  ctx.onAnnouncementChanged?.();
-                  await ctx.refreshAll();
+                  try {
+                    await updateAnnouncement(ann.id, { pinned: !ann.pinned });
+                    ctx.onAnnouncementChanged?.();
+                    await ctx.refreshAll();
+                  } catch (err) {
+                    pushToast({
+                      type: 'error',
+                      title: 'Failed to update announcement',
+                      message: getFriendlyProfileErrorMessage(err),
+                    });
+                  }
                 }}
                 className={ann.pinned ? 'border-amber-400/55 text-amber-300' : ''}
                 aria-label="Toggle pin announcement"
@@ -317,16 +346,24 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               <AdminActionButton
                 variant="secondary"
                 onClick={async () => {
-                  const nextActive = !ann.active;
-                  await updateAnnouncement(ann.id, { active: nextActive });
-                  if (nextActive) {
-                    await broadcastAnnouncementNotifications({
-                      announcement: { ...ann, active: true },
-                      recipients: ctx.users,
-                    }).catch(() => undefined);
+                  try {
+                    const nextActive = !ann.active;
+                    await updateAnnouncement(ann.id, { active: nextActive });
+                    if (nextActive) {
+                      await broadcastAnnouncementNotifications({
+                        announcement: { ...ann, active: true },
+                        recipients: ctx.users,
+                      }).catch(() => undefined);
+                    }
+                    ctx.onAnnouncementChanged?.();
+                    await ctx.refreshAll();
+                  } catch (err) {
+                    pushToast({
+                      type: 'error',
+                      title: 'Failed to update announcement',
+                      message: getFriendlyProfileErrorMessage(err),
+                    });
                   }
-                  ctx.onAnnouncementChanged?.();
-                  await ctx.refreshAll();
                 }}
               >
                 {ann.active ? 'Pause' : 'Resume'}
@@ -335,26 +372,35 @@ export function AdminAnnouncementsTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 variant="danger"
                 iconOnly
                 onClick={async () => {
-                  await deleteAnnouncement(ann.id);
-                  await writeAuditLog({
-                    actorId: ctx.authUser.uid,
-                    actorName: ctx.authUser.displayName || 'Staff',
-                    actorRole: ctx.userRole,
-                    action: 'delete_announcement',
-                    targetType: 'announcement',
-                    targetId: ann.id,
-                    targetLabel: ann.title,
-                    reason: 'Deleted announcement banner',
-                  });
-                  ctx.onAnnouncementChanged?.();
-                  await ctx.refreshAll();
-                  pushToast({ type: 'info', title: 'Announcement deleted' });
+                  try {
+                    await deleteAnnouncement(ann.id);
+                    await writeAuditLog({
+                      actorId: ctx.authUser.uid,
+                      actorName: ctx.authUser.displayName || 'Staff',
+                      actorRole: ctx.userRole,
+                      action: 'delete_announcement',
+                      targetType: 'announcement',
+                      targetId: ann.id,
+                      targetLabel: ann.title,
+                      reason: 'Deleted announcement banner',
+                    });
+                    ctx.onAnnouncementChanged?.();
+                    await ctx.refreshAll();
+                    pushToast({ type: 'info', title: 'Announcement deleted' });
+                  } catch (err) {
+                    pushToast({
+                      type: 'error',
+                      title: 'Failed to delete announcement',
+                      message: getFriendlyProfileErrorMessage(err),
+                    });
+                  }
                 }}
                 aria-label="Delete announcement"
               >
                 <Trash2 className="w-4 h-4" />
               </AdminActionButton>
             </div>
+            )}
           </AdminCard>
         ))}
         {ctx.announcements.length === 0 && (

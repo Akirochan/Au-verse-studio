@@ -189,6 +189,9 @@ export function LeaderboardsView({
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
               Live weighted rankings across published works, reader completion & retention, active reading hours, streaks, reviews, and community participation.
             </p>
+            <p className="text-[11px] text-slate-400 dark:text-slate-500">
+              Periods reset at 00:00 UTC · Private profiles &amp; hidden stats excluded
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">

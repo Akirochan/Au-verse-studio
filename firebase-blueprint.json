@@ -401,6 +401,9 @@
         "wordCount": { "type": "number" },
         "readingTimeMinutes": { "type": "number" },
         "chapterCount": { "type": "number" },
+        "seriesId": { "type": "string", "maxLength": 128 },
+        "seriesTitle": { "type": "string", "maxLength": 140 },
+        "chapterNumber": { "type": "number" },
         "panelCount": { "type": "number" },
         "characterCount": { "type": "number" },
         "panelsJson": { "type": "string", "maxLength": 750000 },
@@ -706,6 +709,12 @@
         "monthlyViews": { "type": "object" },
         "monthlyReads": { "type": "object" },
         "monthlyEngagement": { "type": "object" },
+        "dailyViews": { "type": "object" },
+        "dailyReads": { "type": "object" },
+        "dailyLikes": { "type": "object" },
+        "weeklyViews": { "type": "object" },
+        "weeklyReads": { "type": "object" },
+        "weeklyLikes": { "type": "object" },
         "auReads": { "type": "object" },
         "auShares": { "type": "object" },
         "auCompletions": { "type": "object" },
@@ -733,6 +742,7 @@
         "screenTimeMinutes": { "type": "number" },
         "dailyStreak": { "type": "number" },
         "longestStreak": { "type": "number" },
+        "totalActiveDays": { "type": "number" },
         "lastActiveDayKey": { "type": "string", "maxLength": 16 },
         "chaptersRead": { "type": "number" },
         "ausFinished": { "type": "number" },
@@ -764,6 +774,30 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["periodId", "periodKey", "writersJson", "readersJson", "computedAt", "updatedAt"]
+    },
+    "ModerationLock": {
+      "title": "ModerationLock",
+      "description": "Server-enforced moderation lock preventing deleted removed AUs from being republished by their author.",
+      "type": "object",
+      "properties": {
+        "publishId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "lockedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publishId", "authorId", "reason", "lockedBy", "lockedAt"]
+    },
+    "ReviewHelpfulVote": {
+      "title": "ReviewHelpfulVote",
+      "description": "Single helpfulness upvote on an AU review.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
     }
   },
   "firestore": {
@@ -851,6 +885,10 @@
       "schema": { "$ref": "#/entities/PublishedAUReview" },
       "description": "Reader star ratings and reviews on a published AU."
     },
+    "/published_aus/{publishId}/reviews/{userId}/helpfulVotes/{voterUid}": {
+      "schema": { "$ref": "#/entities/ReviewHelpfulVote" },
+      "description": "Helpful votes cast by readers on a review."
+    },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/Report" },
       "description": "Confidential user reports visible only to staff and the reporter."
@@ -906,6 +944,10 @@
     "/leaderboard_cache/{periodId}": {
       "schema": { "$ref": "#/entities/LeaderboardCache" },
       "description": "Cached Top Writers & Top Readers snapshots per leaderboard time period."
+    },
+    "/moderation_locks/{publishId}": {
+      "schema": { "$ref": "#/entities/ModerationLock" },
+      "description": "Persistent moderation lock preventing deleted removed AUs from being republished."
     }
   }
 }

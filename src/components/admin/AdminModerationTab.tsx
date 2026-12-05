@@ -23,7 +23,9 @@ import {
   togglePublishedAuFeatured,
 } from '../../lib/firestoreSync';
 import {
+  createModerationLockForRemovedAu,
   createUserNotification,
+  getFriendlyProfileErrorMessage,
   moderatePublishedAu,
   pinPublishedAuComment,
   writeAuditLog,
@@ -165,12 +167,19 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     ctx.requestConfirm({
       title: `Permanently Delete AU: ${au.title}`,
       description:
-        'Removes this published AU document permanently from Explore AUs and public links. This cannot be undone.',
+        'Removes this published AU document permanently and locks its ID against republishing by the author.',
       confirmLabel: 'Delete Permanently',
       destructive: true,
       requireReason: true,
       defaultReason: 'Severe policy violation or copyright removal.',
       onConfirm: async (reason) => {
+        await createModerationLockForRemovedAu({
+          publishId: au.id,
+          authorId: au.authorId,
+          title: au.title,
+          reason,
+          moderatorId: ctx.authUser.uid,
+        });
         await deletePublishedAu(au.id);
         await writeAuditLog({
           actorId: ctx.authUser.uid,
@@ -224,6 +233,12 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       metaPulse.triggerSuccess();
       ctx.onPublishedChanged?.();
       await ctx.refreshAll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update AU metadata',
+        message: getFriendlyProfileErrorMessage(err),
+      });
     } finally {
       setSavingMeta(false);
     }
@@ -567,12 +582,20 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         <AdminActionButton
                           variant="secondary"
                           onClick={async () => {
-                            await pinPublishedAuComment(inspectAu.id, c.id, !c.pinned);
-                            setInspectComments((prev) =>
-                              prev.map((item) =>
-                                item.id === c.id ? { ...item, pinned: !c.pinned } : item
-                              )
-                            );
+                            try {
+                              await pinPublishedAuComment(inspectAu.id, c.id, !c.pinned);
+                              setInspectComments((prev) =>
+                                prev.map((item) =>
+                                  item.id === c.id ? { ...item, pinned: !c.pinned } : item
+                                )
+                              );
+                            } catch (err) {
+                              pushToast({
+                                type: 'error',
+                                title: 'Failed to update comment pin',
+                                message: getFriendlyProfileErrorMessage(err),
+                              });
+                            }
                           }}
                         >
                           {c.pinned ? 'Unpin' : 'Pin'}
@@ -581,19 +604,27 @@ export function AdminModerationTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                           variant="danger"
                           iconOnly
                           onClick={async () => {
-                            await deletePublishedAuComment(inspectAu.id, c.id);
-                            await writeAuditLog({
-                              actorId: ctx.authUser.uid,
-                              actorName: ctx.authUser.displayName || 'Staff',
-                              actorRole: ctx.userRole,
-                              action: 'delete_comment',
-                              targetType: 'comment',
-                              targetId: c.id,
-                              targetLabel: c.text.slice(0, 60),
-                              reason: 'Comment removed by moderator',
-                            });
-                            setInspectComments((prev) => prev.filter((item) => item.id !== c.id));
-                            pushToast({ type: 'info', title: 'Comment deleted' });
+                            try {
+                              await deletePublishedAuComment(inspectAu.id, c.id);
+                              await writeAuditLog({
+                                actorId: ctx.authUser.uid,
+                                actorName: ctx.authUser.displayName || 'Staff',
+                                actorRole: ctx.userRole,
+                                action: 'delete_comment',
+                                targetType: 'comment',
+                                targetId: c.id,
+                                targetLabel: c.text.slice(0, 60),
+                                reason: 'Comment removed by moderator',
+                              });
+                              setInspectComments((prev) => prev.filter((item) => item.id !== c.id));
+                              pushToast({ type: 'info', title: 'Comment deleted' });
+                            } catch (err) {
+                              pushToast({
+                                type: 'error',
+                                title: 'Failed to delete comment',
+                                message: getFriendlyProfileErrorMessage(err),
+                              });
+                            }
                           }}
                           aria-label="Delete comment"
                         >

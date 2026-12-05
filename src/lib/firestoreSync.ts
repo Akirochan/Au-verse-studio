@@ -5,12 +5,14 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { Character, MediaAsset, Panel, Project, ProjectFolder } from '../types/studio';
@@ -216,6 +218,9 @@ export interface PublishedAuRecord {
   ratingSum?: number;
   ratingCount?: number;
   completedReadsCount?: number;
+  seriesId?: string;
+  seriesTitle?: string;
+  chapterNumber?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -321,6 +326,11 @@ export async function syncUserProfileToCloud(user: {
   role: UserRole;
   status: AccountStatus;
   forceLogoutAt?: string;
+  publishingRestricted?: boolean;
+  commentingRestricted?: boolean;
+  suspendedUntil?: string | null;
+  banType?: string | null;
+  banReason?: string | null;
 } | undefined> {
   if (!user.email) return undefined;
   const userPath = `users/${user.uid}`;
@@ -348,6 +358,12 @@ export async function syncUserProfileToCloud(user: {
   let resolvedRole: UserRole = ownerAccount ? 'owner' : 'creator';
   let resolvedStatus: AccountStatus = 'active';
   let resolvedForceLogoutAt: string | undefined;
+  let resolvedPublishingRestricted = false;
+  let resolvedCommentingRestricted = false;
+  let resolvedSuspendedUntil: string | null = null;
+  let resolvedBanType: string | null = null;
+  let resolvedBanReason: string | null = null;
+  let expiredSanctionLifted = false;
   let resolvedUsername = deriveDefaultUsername(user.displayName || '', cleanEmail);
   let resolvedDisplayName = (user.displayName || 'AU Creator').trim().slice(0, 100) || 'AU Creator';
   let resolvedPhoto = user.photoURL ? user.photoURL.slice(0, 2000) : undefined;
@@ -376,7 +392,43 @@ export async function syncUserProfileToCloud(user: {
     } else {
       const existingData = snap.data() || {};
       const existingRole = normalizeRole(existingData.role, cleanEmail);
-      resolvedStatus = (existingData.status as AccountStatus) || 'active';
+      const rawStatus = (existingData.status as AccountStatus) || 'active';
+      const rawSuspendedUntil = existingData.suspendedUntil;
+      const suspendedUntilIso =
+        rawSuspendedUntil &&
+        typeof rawSuspendedUntil === 'object' &&
+        'toDate' in rawSuspendedUntil &&
+        typeof (rawSuspendedUntil as { toDate: () => Date }).toDate === 'function'
+          ? (rawSuspendedUntil as { toDate: () => Date }).toDate().toISOString()
+          : typeof rawSuspendedUntil === 'string' && rawSuspendedUntil.trim()
+            ? rawSuspendedUntil
+            : null;
+      const suspendedUntilMs = suspendedUntilIso ? Date.parse(suspendedUntilIso) : NaN;
+      const isTemporarySanctionExpired =
+        Number.isFinite(suspendedUntilMs) &&
+        suspendedUntilMs <= Date.now() &&
+        (rawStatus === 'banned' ||
+          rawStatus === 'suspended' ||
+          Boolean(existingData.publishingRestricted) ||
+          Boolean(existingData.commentingRestricted));
+
+      if (isTemporarySanctionExpired) {
+        resolvedStatus = 'active';
+        resolvedPublishingRestricted = false;
+        resolvedCommentingRestricted = false;
+        resolvedSuspendedUntil = null;
+        resolvedBanType = null;
+        resolvedBanReason = null;
+        expiredSanctionLifted = true;
+      } else {
+        resolvedStatus = rawStatus;
+        resolvedPublishingRestricted = Boolean(existingData.publishingRestricted);
+        resolvedCommentingRestricted = Boolean(existingData.commentingRestricted);
+        resolvedSuspendedUntil = suspendedUntilIso;
+        resolvedBanType = typeof existingData.banType === 'string' ? existingData.banType : null;
+        resolvedBanReason = typeof existingData.banReason === 'string' ? existingData.banReason : null;
+      }
+
       resolvedForceLogoutAt =
         typeof existingData.forceLogoutAt === 'string'
           ? existingData.forceLogoutAt
@@ -406,10 +458,22 @@ export async function syncUserProfileToCloud(user: {
         ? [loginEntry, ...prevHistory].slice(0, 15)
         : prevHistory.slice(0, 15);
 
+      const liftFields = isTemporarySanctionExpired
+        ? {
+            status: 'active',
+            publishingRestricted: false,
+            commentingRestricted: false,
+            suspendedUntil: null,
+            banType: null,
+            banReason: null,
+          }
+        : {};
+
       const baseUpdate: Record<string, unknown> = {
         displayName: resolvedDisplayName,
         email: cleanEmail,
         ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
+        ...liftFields,
         lastLoginAt: nowIso,
         lastActiveAt: nowIso,
         lastDeviceLabel: deviceInfo.device,
@@ -423,6 +487,7 @@ export async function syncUserProfileToCloud(user: {
           displayName: resolvedDisplayName,
           email: cleanEmail,
           ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
+          ...liftFields,
           role: 'owner',
           verifiedCreator: true,
           updatedAt: serverTimestamp(),
@@ -438,6 +503,7 @@ export async function syncUserProfileToCloud(user: {
             displayName: resolvedDisplayName,
             email: cleanEmail,
             ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
+            ...liftFields,
             role: invitedRole,
             updatedAt: serverTimestamp(),
           });
@@ -466,6 +532,7 @@ export async function syncUserProfileToCloud(user: {
         bio: '',
         role: resolvedRole,
         verifiedCreator: false,
+        status: resolvedStatus,
         privacy: DEFAULT_PRIVACY_SETTINGS,
         followersCount: 0,
         followingCount: 0,
@@ -478,6 +545,7 @@ export async function syncUserProfileToCloud(user: {
         await updateDoc(publicRef, {
           role: 'owner',
           verifiedCreator: true,
+          status: 'active',
           updatedAt: serverTimestamp(),
         }).catch(() => undefined);
       }
@@ -486,12 +554,14 @@ export async function syncUserProfileToCloud(user: {
       const patch: Record<string, unknown> = {
         lastActiveAt: nowIso,
         online: pubData.privacy?.showOnlineStatus !== false,
+        ...(expiredSanctionLifted ? { status: 'active' } : {}),
         updatedAt: serverTimestamp(),
       };
       if (ownerAccount && (pubData.role !== 'owner' || !pubData.verifiedCreator)) {
         await updateDoc(publicRef, {
           role: 'owner',
           verifiedCreator: true,
+          status: 'active',
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -506,6 +576,11 @@ export async function syncUserProfileToCloud(user: {
     role: resolvedRole,
     status: resolvedStatus,
     forceLogoutAt: resolvedForceLogoutAt,
+    publishingRestricted: resolvedPublishingRestricted,
+    commentingRestricted: resolvedCommentingRestricted,
+    suspendedUntil: resolvedSuspendedUntil,
+    banType: resolvedBanType,
+    banReason: resolvedBanReason,
   };
 }
 
@@ -1593,6 +1668,13 @@ function mapPublishedAu(id: string, data: Record<string, unknown>): PublishedAuR
     ratingSum: Number(data.ratingSum || 0),
     ratingCount: Number(data.ratingCount || 0),
     completedReadsCount: Number(data.completedReadsCount || 0),
+    seriesId: typeof data.seriesId === 'string' && data.seriesId ? data.seriesId : undefined,
+    seriesTitle:
+      typeof data.seriesTitle === 'string' && data.seriesTitle ? data.seriesTitle : undefined,
+    chapterNumber:
+      typeof data.chapterNumber === 'number' && Number.isFinite(data.chapterNumber)
+        ? data.chapterNumber
+        : undefined,
     createdAt: toIso(data.createdAt),
     updatedAt: toIso(data.updatedAt),
   };
@@ -1644,6 +1726,9 @@ export async function publishProjectOnline(input: {
   archived?: boolean;
   scheduledPublishAt?: string;
   publishIdOverride?: string;
+  seriesId?: string;
+  seriesTitle?: string;
+  chapterNumber?: number;
 }): Promise<string> {
   const visiblePanels = input.project.panels
     .filter((p) => !p.hidden)
@@ -1681,6 +1766,58 @@ export async function publishProjectOnline(input: {
   const path = `published_aus/${publishId}`;
   const docRef = doc(db, 'published_aus', publishId);
 
+  // Check moderation lock so removed AUs cannot be deleted & republished as active
+  const lockSnap = await getDoc(doc(db, 'moderation_locks', publishId)).catch(() => null);
+  if (lockSnap?.exists() && !isStaffRole(input.authorRole)) {
+    const lockReason = lockSnap.data()?.reason ? ` (${String(lockSnap.data()?.reason)})` : '';
+    throw new Error(
+      `This project was removed by moderation and cannot be republished${lockReason}. Submit an appeal from Appeals & Safety.`
+    );
+  }
+
+  // Canonicalize author displayName / username / role from author's authoritative profile
+  let canonicalName = input.authorName;
+  let canonicalUsername = input.authorUsername;
+  let canonicalRole: UserRole = input.authorRole;
+  try {
+    const [uSnap, pSnap] = await Promise.all([
+      getDoc(doc(db, 'users', input.authorId)).catch(() => null),
+      getDoc(doc(db, 'public_profiles', input.authorId)).catch(() => null),
+    ]);
+    const uData = uSnap?.exists() ? uSnap.data() : null;
+    const pData = pSnap?.exists() ? pSnap.data() : null;
+    if (uData?.publishingRestricted === true) {
+      const exp = uData.suspendedUntil?.toDate?.()?.getTime?.();
+      if (!exp || exp > Date.now()) {
+        throw new Error('Your publishing privileges are currently restricted.');
+      }
+    }
+    if (typeof uData?.displayName === 'string' && uData.displayName.trim()) {
+      canonicalName = uData.displayName.trim();
+    } else if (typeof pData?.displayName === 'string' && pData.displayName.trim()) {
+      canonicalName = pData.displayName.trim();
+    }
+    if (typeof uData?.username === 'string' && uData.username.trim()) {
+      canonicalUsername = uData.username.trim();
+    } else if (typeof pData?.username === 'string' && pData.username.trim()) {
+      canonicalUsername = pData.username.trim();
+    }
+    if (uData?.role) {
+      const dbRole = normalizeRole(uData.role, typeof uData.email === 'string' ? uData.email : null);
+      if (dbRole !== 'creator' || !uData.verifiedCreator) {
+        canonicalRole = dbRole;
+      } else {
+        canonicalRole = 'verified_creator';
+      }
+    } else if (canonicalRole === 'verified_creator' && !pData?.verifiedCreator) {
+      canonicalRole = 'creator';
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('restricted')) {
+      throw err;
+    }
+  }
+
   let existingSnap;
   try {
     existingSnap = await getDoc(docRef);
@@ -1708,13 +1845,28 @@ export async function publishProjectOnline(input: {
     rawAuthorPhoto && encoder.encode(rawAuthorPhoto).length <= 245000
       ? rawAuthorPhoto
       : undefined;
-  const rawAuthorUsername = input.authorUsername?.trim() || '';
+  const rawAuthorUsername = canonicalUsername?.trim() || '';
   const cleanAuthorUsername = rawAuthorUsername ? clampUtf8(rawAuthorUsername, 64) : undefined;
 
+  const cleanSeriesTitle = input.seriesTitle?.trim()
+    ? clampUtf8(input.seriesTitle.trim(), 120)
+    : undefined;
+  const cleanSeriesId = cleanSeriesTitle
+    ? input.seriesId?.trim()
+      ? cleanId(input.seriesId.trim()).slice(0, 100)
+      : cleanId(`ser_${input.authorId.slice(0, 8)}_${cleanSeriesTitle.toLowerCase()}`).slice(0, 100)
+    : undefined;
+  const cleanChapterNumber =
+    cleanSeriesTitle &&
+    input.chapterNumber !== undefined &&
+    Number.isFinite(Number(input.chapterNumber))
+      ? Math.max(1, Math.min(999, Math.round(Number(input.chapterNumber))))
+      : undefined;
+
   const baseFields = stripUndefinedDeep({
-    authorName: clampUtf8(input.authorName.trim() || 'AU Creator', 100) || 'AU Creator',
+    authorName: clampUtf8(canonicalName.trim() || 'AU Creator', 100) || 'AU Creator',
     authorUsername: cleanAuthorUsername,
-    authorRole: input.authorRole,
+    authorRole: canonicalRole,
     authorPhotoUrl: cleanAuthorPhotoUrl,
     title: clampUtf8(input.title.trim() || input.project.name || 'Untitled AU', 140) || 'Untitled AU',
     subtitle: cleanSubtitle,
@@ -1748,6 +1900,9 @@ export async function publishProjectOnline(input: {
     isDraft: Boolean(input.isDraft),
     archived: Boolean(input.archived),
     scheduledPublishAt: scheduledTimestamp,
+    seriesId: cleanSeriesId,
+    seriesTitle: cleanSeriesTitle,
+    chapterNumber: cleanChapterNumber,
     updatedAt: serverTimestamp(),
   });
 
@@ -1789,6 +1944,15 @@ export async function publishProjectOnline(input: {
       if (!scheduledTimestamp && 'scheduledPublishAt' in existingData) {
         updatePayload.scheduledPublishAt = deleteField();
       }
+      if (!cleanSeriesId && 'seriesId' in existingData) {
+        updatePayload.seriesId = deleteField();
+      }
+      if (!cleanSeriesTitle && 'seriesTitle' in existingData) {
+        updatePayload.seriesTitle = deleteField();
+      }
+      if (!cleanChapterNumber && 'chapterNumber' in existingData) {
+        updatePayload.chapterNumber = deleteField();
+      }
       await updateDoc(docRef, updatePayload);
     }
     return publishId;
@@ -1804,15 +1968,39 @@ export async function listPublishedAus(opts?: {
   const path = 'published_aus';
   try {
     let docsToMap: Array<{ id: string; data: Record<string, unknown> }> = [];
-    if (opts?.isStaff || !opts?.uid) {
+    if (opts?.isStaff) {
       const snap = await getDocs(collection(db, path));
       docsToMap = snap.docs.map((d) => ({
         id: d.id,
         data: d.data() as Record<string, unknown>,
       }));
+    } else if (!opts?.uid) {
+      const pubSnap = await getDocs(
+        query(
+          collection(db, path),
+          where('visibility', '==', 'public'),
+          where('isDraft', '==', false),
+          where('archived', '==', false),
+          where('shadowHidden', '==', false),
+          where('moderationStatus', '==', 'active')
+        )
+      );
+      docsToMap = pubSnap.docs.map((d) => ({
+        id: d.id,
+        data: d.data() as Record<string, unknown>,
+      }));
     } else {
       const [pubSnap, mineSnap] = await Promise.all([
-        getDocs(query(collection(db, path), where('visibility', '==', 'public'))),
+        getDocs(
+          query(
+            collection(db, path),
+            where('visibility', '==', 'public'),
+            where('isDraft', '==', false),
+            where('archived', '==', false),
+            where('shadowHidden', '==', false),
+            where('moderationStatus', '==', 'active')
+          )
+        ),
         getDocs(query(collection(db, path), where('authorId', '==', opts.uid))),
       ]);
       const seen = new Map<string, Record<string, unknown>>();
@@ -1889,30 +2077,26 @@ export async function togglePublishedAuLike(
   publishId: string,
   currentUid: string,
   currentlyLiked: boolean,
-  nextCountHint?: number
+  _nextCountHint?: number
 ): Promise<boolean> {
   const clean = cleanId(publishId);
   const likeRef = doc(db, `published_aus/${clean}/likes`, currentUid);
+  const auRef = doc(db, 'published_aus', clean);
   const path = `published_aus/${clean}/likes/${currentUid}`;
   try {
+    const batch = writeBatch(db);
     if (currentlyLiked) {
-      await deleteDoc(likeRef);
-      if (typeof nextCountHint === 'number') {
-        await updateDoc(doc(db, 'published_aus', clean), {
-          likesCount: Math.max(0, nextCountHint),
-        }).catch(() => undefined);
-      }
+      batch.delete(likeRef);
+      batch.update(auRef, { likesCount: increment(-1) });
+      await batch.commit();
       return false;
     } else {
-      await setDoc(likeRef, {
+      batch.set(likeRef, {
         userId: currentUid,
         createdAt: serverTimestamp(),
       });
-      if (typeof nextCountHint === 'number') {
-        await updateDoc(doc(db, 'published_aus', clean), {
-          likesCount: Math.max(1, nextCountHint),
-        }).catch(() => undefined);
-      }
+      batch.update(auRef, { likesCount: increment(1) });
+      await batch.commit();
       return true;
     }
   } catch (error) {
@@ -1970,17 +2154,50 @@ export async function addPublishedAuComment(
     `cmt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   );
   const path = `published_aus/${clean}/comments/${commentId}`;
+
+  // Resolve canonical name / username / role from author's real profile
+  let canonicalName = input.authorName;
+  let canonicalUsername = input.authorUsername;
+  let canonicalRole: UserRole = input.authorRole;
   try {
-    await setDoc(
+    const [uSnap, pSnap] = await Promise.all([
+      getDoc(doc(db, 'users', input.authorId)).catch(() => null),
+      getDoc(doc(db, 'public_profiles', input.authorId)).catch(() => null),
+    ]);
+    const uData = uSnap?.exists() ? uSnap.data() : null;
+    const pData = pSnap?.exists() ? pSnap.data() : null;
+    if (typeof uData?.displayName === 'string' && uData.displayName.trim()) {
+      canonicalName = uData.displayName.trim();
+    } else if (typeof pData?.displayName === 'string' && pData.displayName.trim()) {
+      canonicalName = pData.displayName.trim();
+    }
+    if (typeof uData?.username === 'string' && uData.username.trim()) {
+      canonicalUsername = uData.username.trim();
+    } else if (typeof pData?.username === 'string' && pData.username.trim()) {
+      canonicalUsername = pData.username.trim();
+    }
+    if (uData?.role) {
+      const dbRole = normalizeRole(uData.role, typeof uData.email === 'string' ? uData.email : null);
+      canonicalRole = dbRole === 'creator' && uData.verifiedCreator ? 'verified_creator' : dbRole;
+    } else if (canonicalRole === 'verified_creator' && !pData?.verifiedCreator) {
+      canonicalRole = 'creator';
+    }
+  } catch {
+    // Fallback to passed details if profile read blocked
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(
       doc(db, `published_aus/${clean}/comments`, commentId),
       stripUndefinedDeep({
         id: commentId,
         authorId: input.authorId,
-        authorName: (input.authorName.trim() || 'Creator').slice(0, 100),
-        authorUsername: input.authorUsername
-          ? input.authorUsername.trim().slice(0, 64)
+        authorName: (canonicalName.trim() || 'Creator').slice(0, 100),
+        authorUsername: canonicalUsername
+          ? canonicalUsername.trim().slice(0, 64)
           : undefined,
-        authorRole: input.authorRole,
+        authorRole: canonicalRole,
         authorPhotoUrl: input.authorPhotoUrl
           ? input.authorPhotoUrl.slice(0, 200000)
           : undefined,
@@ -1991,6 +2208,10 @@ export async function addPublishedAuComment(
         createdAt: serverTimestamp(),
       })
     );
+    batch.update(doc(db, 'published_aus', clean), {
+      commentsCount: increment(1),
+    });
+    await batch.commit();
     return commentId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -2005,7 +2226,12 @@ export async function deletePublishedAuComment(
   const cleanCmt = cleanId(commentId);
   const path = `published_aus/${cleanPub}/comments/${cleanCmt}`;
   try {
-    await deleteDoc(doc(db, `published_aus/${cleanPub}/comments`, cleanCmt));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, `published_aus/${cleanPub}/comments`, cleanCmt));
+    batch.update(doc(db, 'published_aus', cleanPub), {
+      commentsCount: increment(-1),
+    });
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

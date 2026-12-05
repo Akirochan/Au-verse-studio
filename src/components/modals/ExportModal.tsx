@@ -8,6 +8,14 @@ import { Project } from '../../types/studio';
 
 type ExportFormat = 'png' | 'jpg' | 'webp' | 'pdf' | 'zip' | 'json';
 type PhotoBackgroundChoice = 'white' | 'black' | 'auto' | 'transparent';
+type SocialAspectPreset = 'original' | '4:5' | '9:16' | '16:9';
+
+const SOCIAL_PRESETS: { id: SocialAspectPreset; label: string; sub: string; dims?: [number, number] }[] = [
+  { id: 'original', label: 'Original', sub: 'Natural' },
+  { id: '4:5', label: '4:5', sub: 'IG / TT', dims: [540, 675] },
+  { id: '9:16', label: '9:16', sub: 'Reels / Story', dims: [540, 960] },
+  { id: '16:9', label: '16:9', sub: 'X Card', dims: [800, 450] },
+];
 
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -35,6 +43,8 @@ export function ExportModal({ project }: { project: Project }) {
   const [scope, setScope] = useState<'selected' | 'all'>('selected');
   const [scale, setScale] = useState<1 | 2 | 3>(2);
   const [bgChoice, setBgChoice] = useState<PhotoBackgroundChoice>('white');
+  const [aspectPreset, setAspectPreset] = useState<SocialAspectPreset>('original');
+  const [showSlideCounter, setShowSlideCounter] = useState(false);
   const [showFooterLabel, setShowFooterLabel] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -47,7 +57,9 @@ export function ExportModal({ project }: { project: Project }) {
 
   const capturePanelDataUrl = async (
     panelId: string,
-    kind: 'png' | 'jpg' | 'webp'
+    kind: 'png' | 'jpg' | 'webp',
+    slideIndex?: number,
+    totalSlides?: number
   ): Promise<string> => {
     const el = document.getElementById(`export-panel-${panelId}`);
     if (!el) throw new Error('Panel element not visible on canvas. Switch out of hidden state to export.');
@@ -84,22 +96,26 @@ export function ExportModal({ project }: { project: Project }) {
     const padBottom = isFramed ? Math.round(64 * scale) : 0;
     const cardRadius = isFramed ? Math.round(22 * scale) : 0;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = img.width + padX * 2;
-    canvas.height = img.height + padTop + padBottom + footerHeight;
-    const ctx = canvas.getContext('2d');
+    const baseCanvas = document.createElement('canvas');
+    baseCanvas.width = img.width + padX * 2;
+    baseCanvas.height = img.height + padTop + padBottom + footerHeight;
+    const ctx = baseCanvas.getContext('2d');
     if (!ctx) throw new Error('Canvas unavailable');
 
-    if (!useTransparent) {
-      if (effectiveChoice === 'white') {
-        ctx.fillStyle = '#FFFFFF';
-      } else if (effectiveChoice === 'black') {
-        ctx.fillStyle = '#000000';
-      } else {
-        ctx.fillStyle = isDarkPanel ? '#090D16' : '#FFFFFF';
+    const fillBackdrop = (c: CanvasRenderingContext2D, w: number, h: number) => {
+      if (!useTransparent) {
+        if (effectiveChoice === 'white') {
+          c.fillStyle = '#FFFFFF';
+        } else if (effectiveChoice === 'black') {
+          c.fillStyle = '#000000';
+        } else {
+          c.fillStyle = isDarkPanel ? '#090D16' : '#FFFFFF';
+        }
+        c.fillRect(0, 0, w, h);
       }
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
+    };
+
+    fillBackdrop(ctx, baseCanvas.width, baseCanvas.height);
 
     if (isFramed) {
       ctx.save();
@@ -145,18 +161,71 @@ export function ExportModal({ project }: { project: Project }) {
           : 'rgba(71, 85, 105, 0.72)';
       ctx.fillText(
         'Fictional AU',
-        canvas.width - Math.round(16 * scale),
-        canvas.height - footerHeight / 2
+        baseCanvas.width - Math.round(16 * scale),
+        baseCanvas.height - footerHeight / 2
       );
     }
 
+    let outputCanvas = baseCanvas;
+    const presetMeta = SOCIAL_PRESETS.find((p) => p.id === aspectPreset);
+    if (presetMeta?.dims) {
+      const targetW = presetMeta.dims[0] * scale;
+      const targetH = presetMeta.dims[1] * scale;
+      const presetCanvas = document.createElement('canvas');
+      presetCanvas.width = targetW;
+      presetCanvas.height = targetH;
+      const pCtx = presetCanvas.getContext('2d');
+      if (pCtx) {
+        fillBackdrop(pCtx, targetW, targetH);
+        const margin = Math.round(Math.min(targetW, targetH) * 0.06);
+        const availW = targetW - margin * 2;
+        const availH = targetH - margin * 2;
+        const fitRatio = Math.min(availW / baseCanvas.width, availH / baseCanvas.height);
+        const drawW = Math.round(baseCanvas.width * fitRatio);
+        const drawH = Math.round(baseCanvas.height * fitRatio);
+        const drawX = Math.round((targetW - drawW) / 2);
+        const drawY = Math.round((targetH - drawH) / 2);
+        pCtx.drawImage(baseCanvas, drawX, drawY, drawW, drawH);
+        outputCanvas = presetCanvas;
+      }
+    }
+
+    if (
+      showSlideCounter &&
+      slideIndex !== undefined &&
+      totalSlides !== undefined &&
+      totalSlides > 1
+    ) {
+      const oCtx = outputCanvas.getContext('2d');
+      if (oCtx) {
+        const badgeText = `${slideIndex + 1}/${totalSlides}`;
+        const fSize = Math.max(11, Math.round(12 * scale));
+        oCtx.font = `700 ${fSize}px -apple-system, BlinkMacSystemFont, "DM Sans", sans-serif`;
+        const metrics = oCtx.measureText(badgeText);
+        const bPadX = Math.round(10 * scale);
+        const bW = metrics.width + bPadX * 2;
+        const bH = Math.round(22 * scale);
+        const bX = outputCanvas.width - bW - Math.round(16 * scale);
+        const bY = Math.round(16 * scale);
+        oCtx.save();
+        oCtx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+        drawRoundedRectPath(oCtx, bX, bY, bW, bH, bH / 2);
+        oCtx.fill();
+        oCtx.fillStyle = '#F8FAFC';
+        oCtx.textAlign = 'center';
+        oCtx.textBaseline = 'middle';
+        oCtx.fillText(badgeText, bX + bW / 2, bY + bH / 2);
+        oCtx.restore();
+      }
+    }
+
     if (kind === 'jpg') {
-      return canvas.toDataURL('image/jpeg', 0.95);
+      return outputCanvas.toDataURL('image/jpeg', 0.95);
     }
     if (kind === 'webp') {
-      return canvas.toDataURL('image/webp', 0.94);
+      return outputCanvas.toDataURL('image/webp', 0.94);
     }
-    return canvas.toDataURL('image/png');
+    return outputCanvas.toDataURL('image/png');
   };
 
   const handleExport = async () => {
@@ -183,11 +252,12 @@ export function ExportModal({ project }: { project: Project }) {
 
       if (format === 'zip') {
         const zip = new JSZip();
-        for (const pan of targetPanels) {
-          const dataUrl = await capturePanelDataUrl(pan.id, 'png');
+        for (let i = 0; i < targetPanels.length; i++) {
+          const pan = targetPanels[i];
+          const dataUrl = await capturePanelDataUrl(pan.id, 'png', i, targetPanels.length);
           const base64 = dataUrl.split(',')[1];
           const safeTitle = pan.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-          zip.file(`${safeTitle}.png`, base64, { base64: true });
+          zip.file(`${String(i + 1).padStart(2, '0')}-${safeTitle}.png`, base64, { base64: true });
         }
         zip.file('project.auverse.json', JSON.stringify(project, null, 2));
         const content = await zip.generateAsync({ type: 'blob' });
@@ -212,7 +282,12 @@ export function ExportModal({ project }: { project: Project }) {
         const pageH = pdf.internal.pageSize.getHeight();
         for (let i = 0; i < targetPanels.length; i++) {
           if (i > 0) pdf.addPage();
-          const dataUrl = await capturePanelDataUrl(targetPanels[i].id, 'png');
+          const dataUrl = await capturePanelDataUrl(
+            targetPanels[i].id,
+            'png',
+            i,
+            targetPanels.length
+          );
           const img = new Image();
           img.src = dataUrl;
           await new Promise<void>((res) => {
@@ -230,8 +305,9 @@ export function ExportModal({ project }: { project: Project }) {
       }
 
       // Single or multiple PNG / JPG / WEBP
-      for (const pan of targetPanels) {
-        const dataUrl = await capturePanelDataUrl(pan.id, format);
+      for (let i = 0; i < targetPanels.length; i++) {
+        const pan = targetPanels[i];
+        const dataUrl = await capturePanelDataUrl(pan.id, format, i, targetPanels.length);
         const a = document.createElement('a');
         a.href = dataUrl;
         a.download = `${pan.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${format}`;
@@ -388,6 +464,29 @@ export function ExportModal({ project }: { project: Project }) {
 
               <div>
                 <span className="block font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
+                  Social Carousel Aspect Ratio
+                </span>
+                <div className="grid grid-cols-4 gap-2">
+                  {SOCIAL_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setAspectPreset(p.id)}
+                      className={`py-2 px-1.5 rounded-xl border text-center transition-colors ${
+                        aspectPreset === p.id
+                          ? 'border-sky-400 bg-sky-500/15 text-sky-500 dark:text-sky-300'
+                          : 'border-slate-200 dark:border-white/10'
+                      }`}
+                    >
+                      <div className="font-bold font-mono-nums text-[11px]">{p.label}</div>
+                      <div className="text-[10px] opacity-70">{p.sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="block font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
                   Resolution Scale
                 </span>
                 <div className="grid grid-cols-3 gap-2">
@@ -406,6 +505,15 @@ export function ExportModal({ project }: { project: Project }) {
                   ))}
                 </div>
               </div>
+
+              <label className="flex items-center justify-between pt-1 cursor-pointer">
+                <span className="font-medium">Show slide counter badge (1/N)</span>
+                <input
+                  type="checkbox"
+                  checked={showSlideCounter}
+                  onChange={(e) => setShowSlideCounter(e.target.checked)}
+                />
+              </label>
 
               <label className="flex items-center justify-between pt-1 cursor-pointer">
                 <span className="font-medium">Show &ldquo;Fictional AU&rdquo; footer label</span>

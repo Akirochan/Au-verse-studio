@@ -36,8 +36,11 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const [mobileRole, setMobileRole] = useState<UserRole>('admin');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
+  const isSuperAdminOrOwner = ctx.userRole === 'owner' || ctx.userRole === 'super_admin';
+  const canEditRoleMatrix = isSuperAdminOrOwner && ctx.can('manage_admins');
+
   const togglePerm = (role: string, perm: PermissionKey) => {
-    if (role === 'owner') return;
+    if (role === 'owner' || !canEditRoleMatrix) return;
     setMatrix((prev) => ({
       ...prev,
       [role]: {
@@ -136,7 +139,7 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               Customize granular permissions per role. Owner retains unrestricted authority.
             </p>
           </div>
-          {ctx.can('manage_admins') && (
+          {canEditRoleMatrix ? (
             <AdminActionButton
               variant="primary"
               loading={saving}
@@ -146,6 +149,10 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               <Save className="w-4 h-4 shrink-0" />
               {saving ? 'Saving...' : 'Save Role Matrix'}
             </AdminActionButton>
+          ) : (
+            <span className="text-[11px] font-semibold text-amber-300">
+              Owner / Super Admin required to edit permissions
+            </span>
           )}
         </div>
 
@@ -164,7 +171,7 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
             {ALL_PERMISSIONS.map((perm) => {
               const enabled =
                 mobileRole === 'owner' ? true : Boolean(matrix[mobileRole]?.[perm.key]);
-              const locked = mobileRole === 'owner' || !ctx.can('manage_admins');
+              const locked = mobileRole === 'owner' || !canEditRoleMatrix;
               return (
                 <div
                   key={perm.key}
@@ -208,7 +215,7 @@ export function AdminRolesTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                   {CONFIGURABLE_ROLES.map((r) => {
                     const enabled =
                       r.role === 'owner' ? true : Boolean(matrix[r.role]?.[perm.key]);
-                    const locked = r.role === 'owner' || !ctx.can('manage_admins');
+                    const locked = r.role === 'owner' || !canEditRoleMatrix;
                     return (
                       <td key={r.role} className="py-2 px-1.5 text-center">
                         <button

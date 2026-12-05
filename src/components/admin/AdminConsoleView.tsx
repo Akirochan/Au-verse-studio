@@ -18,6 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { auth } from '../../lib/firebase';
 import {
   AdminInviteRecord,
   AdminProjectSummary,
@@ -142,17 +143,25 @@ export function AdminConsoleView({
   const [confirmSuccess, setConfirmSuccess] = useState(false);
 
   const isFullAdmin = isFullAdminRole(userRole);
+  const isSuperAdminOrOwner = userRole === 'owner' || userRole === 'super_admin';
 
   const refreshAll = useCallback(async () => {
     if (!isStaff) return;
     setLoading(true);
     try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      const metricsPromise = idToken
+        ? fetch('/api/admin/metrics', {
+            headers: { Authorization: `Bearer ${idToken}` },
+          }).then((r) => (r.ok ? r.json() : null))
+        : Promise.resolve(null);
+
       const results = await Promise.allSettled([
         listAllUsersAdmin(),
-        isFullAdmin ? listAdminInvites() : Promise.resolve([] as AdminInviteRecord[]),
+        isSuperAdminOrOwner ? listAdminInvites() : Promise.resolve([] as AdminInviteRecord[]),
         listPublishedAus({ uid: authUser.uid, isStaff }),
         isFullAdmin ? listAllProjectsAdmin() : Promise.resolve([] as AdminProjectSummary[]),
-        listAllSupportTickets(),
+        isFullAdmin ? listAllSupportTickets() : Promise.resolve([] as SupportTicketRecord[]),
         listReportsAdmin(),
         listWarningsAdmin(),
         listBansAdmin(),
@@ -162,7 +171,7 @@ export function AdminConsoleView({
         listAuditLogs(),
         listVerificationRequestsAdmin(),
         getWebsiteSettings(),
-        fetch('/api/admin/metrics').then((r) => (r.ok ? r.json() : null)),
+        metricsPromise,
       ]);
 
       if (results[0].status === 'fulfilled') setUsers(results[0].value);
@@ -186,7 +195,7 @@ export function AdminConsoleView({
       setLoading(false);
       setHasLoadedOnce(true);
     }
-  }, [authUser.uid, isFullAdmin, isStaff]);
+  }, [authUser.uid, isFullAdmin, isStaff, isSuperAdminOrOwner]);
 
   useEffect(() => {
     refreshAll();
@@ -248,23 +257,85 @@ export function AdminConsoleView({
     (r) => r.status === 'pending' || r.status === 'reviewing' || r.status === 'escalated'
   ).length;
 
-  const navItems: {
+  const allNavItems: {
     key: AdminTabKey;
     label: string;
     shortLabel: string;
     Icon: React.ComponentType<{ className?: string }>;
     badge?: number;
+    visible: boolean;
   }[] = [
-    { key: 'overview', label: 'Dashboard Overview', shortLabel: 'Overview', Icon: LayoutDashboard },
-    { key: 'users', label: 'Users & Sessions', shortLabel: 'Users', Icon: Users, badge: users.length },
-    { key: 'roles', label: 'Roles & Verification', shortLabel: 'Roles', Icon: UserCheck },
-    { key: 'moderation', label: 'Content Moderation', shortLabel: 'Content', Icon: FileText },
-    { key: 'reports', label: 'Reports & Appeals', shortLabel: 'Reports', Icon: Flag, badge: openReportsCount },
-    { key: 'announcements', label: 'Announcements', shortLabel: 'Announce', Icon: Megaphone },
-    { key: 'notifications', label: 'Staff Alerts', shortLabel: 'Alerts', Icon: Bell, badge: unreadAdminAlerts },
-    { key: 'audit', label: 'Audit Logs', shortLabel: 'Audit', Icon: History },
-    { key: 'website', label: 'Website & Support', shortLabel: 'Website', Icon: Globe },
+    { key: 'overview', label: 'Dashboard Overview', shortLabel: 'Overview', Icon: LayoutDashboard, visible: true },
+    {
+      key: 'users',
+      label: 'Users & Sessions',
+      shortLabel: 'Users',
+      Icon: Users,
+      badge: users.length,
+      visible: isFullAdmin || can('manage_users') || can('ban_users') || can('suspend_users'),
+    },
+    {
+      key: 'roles',
+      label: 'Roles & Verification',
+      shortLabel: 'Roles',
+      Icon: UserCheck,
+      visible: isSuperAdminOrOwner || can('manage_admins') || can('manage_verification_requests'),
+    },
+    {
+      key: 'moderation',
+      label: 'Content Moderation',
+      shortLabel: 'Content',
+      Icon: FileText,
+      visible:
+        isFullAdmin ||
+        can('delete_content') ||
+        can('restore_content') ||
+        can('manage_categories') ||
+        can('view_reports'),
+    },
+    {
+      key: 'reports',
+      label: 'Reports & Appeals',
+      shortLabel: 'Reports',
+      Icon: Flag,
+      badge: openReportsCount,
+      visible: isFullAdmin || can('view_reports') || can('resolve_reports'),
+    },
+    {
+      key: 'announcements',
+      label: 'Announcements',
+      shortLabel: 'Announce',
+      Icon: Megaphone,
+      visible:
+        isFullAdmin ||
+        userRole === 'community_manager' ||
+        can('send_announcements') ||
+        can('edit_announcements'),
+    },
+    { key: 'notifications', label: 'Staff Alerts', shortLabel: 'Alerts', Icon: Bell, badge: unreadAdminAlerts, visible: true },
+    {
+      key: 'audit',
+      label: 'Audit Logs',
+      shortLabel: 'Audit',
+      Icon: History,
+      visible: isFullAdmin || can('view_audit_logs'),
+    },
+    {
+      key: 'website',
+      label: 'Website & Support',
+      shortLabel: 'Website',
+      Icon: Globe,
+      visible: isFullAdmin || can('manage_website_settings'),
+    },
   ];
+
+  const navItems = allNavItems.filter((item) => item.visible);
+
+  useEffect(() => {
+    if (navItems.length > 0 && !navItems.some((i) => i.key === tab)) {
+      setTab('overview');
+    }
+  }, [navItems, tab]);
 
   const mobilePrimaryKeys: AdminTabKey[] = ['overview', 'users', 'reports', 'moderation'];
   const mobilePrimaryNav = navItems.filter((item) => mobilePrimaryKeys.includes(item.key));

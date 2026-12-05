@@ -190,6 +190,11 @@ interface StudioState {
   duplicatePanel: (panelId: string) => void;
   deletePanel: (panelId: string) => void;
   reorderPanels: (sourceId: string, targetId: string) => void;
+  replaceInProject: (
+    findText: string,
+    replaceText: string,
+    opts?: { matchCase?: boolean; wholeWord?: boolean }
+  ) => { replacedCount: number; panelsUpdated: number };
 
   // Cast / Characters
   addCharacter: (char?: Partial<Character>) => string;
@@ -1729,5 +1734,127 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         lastSavedAt: now,
       };
     });
+  },
+
+  replaceInProject: (findText, replaceText, opts) => {
+    const query = findText;
+    if (!query) return { replacedCount: 0, panelsUpdated: 0 };
+
+    const state = get();
+    const proj = state.projects.find((p) => p.id === state.activeProjectId);
+    if (!proj) return { replacedCount: 0, panelsUpdated: 0 };
+
+    const escapeRegex = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = opts?.wholeWord ? `\\b${escapeRegex(query)}\\b` : escapeRegex(query);
+    const flags = opts?.matchCase ? 'g' : 'gi';
+    const regex = new RegExp(pattern, flags);
+
+    let replacedCount = 0;
+    let panelsUpdated = 0;
+
+    const applyReplace = (input: string | undefined): string => {
+      if (!input || typeof input !== 'string') return input || '';
+      let localHits = 0;
+      const out = input.replace(regex, () => {
+        localHits += 1;
+        return replaceText;
+      });
+      if (localHits > 0) replacedCount += localHits;
+      return out;
+    };
+
+    const nextPanels = proj.panels.map((pan) => {
+      const beforeCount = replacedCount;
+      const nextTitle = applyReplace(pan.title);
+      const nextPayload: PanelPayload = {
+        ...pan.payload,
+        groupName: applyReplace(pan.payload.groupName),
+        contactNameOverride: applyReplace(pan.payload.contactNameOverride),
+        postText: applyReplace(pan.payload.postText),
+        postLocation: applyReplace(pan.payload.postLocation),
+        storyCaption: applyReplace(pan.payload.storyCaption),
+        storyStickerPrompt: applyReplace(pan.payload.storyStickerPrompt),
+        storyStickerOptionA: applyReplace(pan.payload.storyStickerOptionA),
+        storyStickerOptionB: applyReplace(pan.payload.storyStickerOptionB),
+        livePinnedComment: applyReplace(pan.payload.livePinnedComment),
+        noteTitle: applyReplace(pan.payload.noteTitle),
+        noteBody: applyReplace(pan.payload.noteBody),
+        noteAuthor: applyReplace(pan.payload.noteAuthor),
+        emailFrom: applyReplace(pan.payload.emailFrom),
+        emailTo: applyReplace(pan.payload.emailTo),
+        emailSubject: applyReplace(pan.payload.emailSubject),
+        emailBody: applyReplace(pan.payload.emailBody),
+        messages: (pan.payload.messages || []).map((m) => ({
+          ...m,
+          text: applyReplace(m.text),
+          replyPreviewText: m.replyPreviewText ? applyReplace(m.replyPreviewText) : m.replyPreviewText,
+        })),
+        postReplies: (pan.payload.postReplies || []).map((r) => ({
+          ...r,
+          text: applyReplace(r.text),
+        })),
+        noteChecklist: (pan.payload.noteChecklist || []).map((item) => ({
+          ...item,
+          text: applyReplace(item.text),
+        })),
+        inboxItems: (pan.payload.inboxItems || []).map((item) => ({
+          ...item,
+          preview: applyReplace(item.preview),
+          note: item.note ? applyReplace(item.note) : item.note,
+        })),
+        notifications: (pan.payload.notifications || []).map((n) => ({
+          ...n,
+          title: applyReplace(n.title),
+          body: applyReplace(n.body),
+        })),
+        searchResults: (pan.payload.searchResults || []).map((sr) => ({
+          ...sr,
+          title: applyReplace(sr.title),
+          snippet: applyReplace(sr.snippet),
+        })),
+      };
+      if (replacedCount > beforeCount) {
+        panelsUpdated += 1;
+        return {
+          ...pan,
+          title: nextTitle,
+          payload: nextPayload,
+          updatedAt: nextTimestampAfter(proj.updatedAt),
+        };
+      }
+      return pan;
+    });
+
+    if (replacedCount === 0) {
+      return { replacedCount: 0, panelsUpdated: 0 };
+    }
+
+    const snapshot: HistorySnapshot = {
+      panels: JSON.parse(JSON.stringify(proj.panels)),
+      characters: JSON.parse(JSON.stringify(proj.characters)),
+    };
+    const now = nextTimestampAfter(proj.updatedAt);
+
+    set((s) => {
+      const projects = s.projects.map((p) =>
+        p.id === proj.id ? { ...p, panels: nextPanels, updatedAt: now } : p
+      );
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return {
+        projects,
+        dirtyProjectIds,
+        past: [...s.past.slice(-24), snapshot],
+        future: [],
+        lastSavedAt: now,
+      };
+    });
+
+    get().pushToast({
+      type: 'success',
+      title: `Replaced ${replacedCount} match${replacedCount === 1 ? '' : 'es'}`,
+      message: `Updated ${panelsUpdated} panel${panelsUpdated === 1 ? '' : 's'} (Ctrl+Z to undo)`,
+    });
+    return { replacedCount, panelsUpdated };
   },
 }));

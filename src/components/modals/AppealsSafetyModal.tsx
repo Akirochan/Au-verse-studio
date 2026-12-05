@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   acknowledgeWarning,
+  liftExpiredBansForUser,
   listMyAppeals,
   listMyBans,
   listMyReports,
@@ -20,6 +21,7 @@ import { useStudioStore } from '../../store/useStudioStore';
 import {
   AccountStatus,
   AppealRecord,
+  isBanRecordActive,
   ModerationReportRecord,
   sanitizeSafeHttpUrl,
   UserBanRecord,
@@ -32,10 +34,12 @@ export function AppealsSafetyModal({
   authUser,
   userStatus = 'active',
   onOpenTransparency,
+  onStandingUpdated,
 }: {
   authUser: { uid: string; displayName: string | null; email: string | null };
   userStatus?: AccountStatus;
   onOpenTransparency: () => void;
+  onStandingUpdated?: () => void;
 }) {
   const { isAppealsModalOpen, isTransparencyModalOpen, setAppealsModalOpen, pushToast } =
     useStudioStore();
@@ -67,10 +71,16 @@ export function AppealsSafetyModal({
       setBans(b);
       setAppeals(a);
       setMyReports(r);
+      if (userStatus !== 'active' && !b.some((ban) => isBanRecordActive(ban))) {
+        const lifted = await liftExpiredBansForUser(authUser.uid);
+        if (lifted) {
+          onStandingUpdated?.();
+        }
+      }
     } finally {
       setLoading(false);
     }
-  }, [authUser.uid]);
+  }, [authUser.uid, onStandingUpdated, userStatus]);
 
   useEffect(() => {
     if (isAppealsModalOpen) {
@@ -238,33 +248,39 @@ export function AppealsSafetyModal({
                     <ShieldAlert className="w-4 h-4" />
                     Bans & Restrictions
                   </div>
-                  {bans.map((b) => (
-                    <div
-                      key={b.id}
-                      className="p-3.5 rounded-2xl border border-rose-500/30 bg-rose-500/10 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between font-semibold">
-                        <span className="uppercase">{b.type.replace(/_/g, ' ')}</span>
-                        <span>{b.active ? 'Active' : 'Revoked / Expired'}</span>
+                  {bans.map((b) => {
+                    const activeNow = isBanRecordActive(b);
+                    return (
+                      <div
+                        key={b.id}
+                        className="p-3.5 rounded-2xl border border-rose-500/30 bg-rose-500/10 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between font-semibold">
+                          <span className="uppercase">{b.type.replace(/_/g, ' ')}</span>
+                          <span>{activeNow ? 'Active' : 'Revoked / Expired'}</span>
+                        </div>
+                        <p className="text-slate-200">{b.reason}</p>
+                        <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2 flex-wrap">
+                          <span>
+                            Issued {new Date(b.createdAt).toLocaleDateString()}
+                            {b.expiresAt ? ` · Ends ${new Date(b.expiresAt).toLocaleDateString()}` : ''}
+                          </span>
+                          {b.appealEligible && activeNow && (
+                            <button
+                              onClick={() => {
+                                setTargetType('ban');
+                                setTargetSummary(`${b.type.replace(/_/g, ' ')}: ${b.reason.slice(0, 80)}`);
+                                setTab('appeal_form');
+                              }}
+                              className="text-sky-400 font-semibold hover:underline"
+                            >
+                              Appeal This Action
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <p className="text-slate-200">{b.reason}</p>
-                      <div className="text-[11px] text-slate-400 flex items-center justify-between">
-                        <span>Issued {new Date(b.createdAt).toLocaleDateString()}</span>
-                        {b.appealEligible && b.active && (
-                          <button
-                            onClick={() => {
-                              setTargetType('ban');
-                              setTargetSummary(`${b.type.replace(/_/g, ' ')}: ${b.reason.slice(0, 80)}`);
-                              setTab('appeal_form');
-                            }}
-                            className="text-sky-400 font-semibold hover:underline"
-                          >
-                            Appeal This Action
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

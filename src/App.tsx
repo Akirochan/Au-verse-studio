@@ -36,6 +36,7 @@ import {
   DEFAULT_WEBSITE_SETTINGS,
   getPublicProfile,
   getWebsiteSettings,
+  liftExpiredBansForUser,
   listFollowing,
   listMyNotifications,
   listPublicProfiles,
@@ -109,6 +110,9 @@ export default function App() {
   const [, setVerifyTick] = useState(0);
   const [userRole, setUserRole] = useState<UserRole>('creator');
   const [accountStatus, setAccountStatus] = useState<AccountStatus>('active');
+  const [publishingRestricted, setPublishingRestricted] = useState(false);
+  const [commentingRestricted, setCommentingRestricted] = useState(false);
+  const [banReason, setBanReason] = useState<string | null>(null);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
 
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
@@ -300,6 +304,23 @@ export default function App() {
         if (syncRes?.status) {
           setAccountStatus(syncRes.status);
         }
+        setPublishingRestricted(Boolean(syncRes?.publishingRestricted));
+        setCommentingRestricted(Boolean(syncRes?.commentingRestricted));
+        setBanReason(syncRes?.banReason || null);
+        if (
+          syncRes &&
+          (syncRes.status !== 'active' || syncRes.publishingRestricted || syncRes.commentingRestricted) &&
+          syncRes.suspendedUntil &&
+          new Date(syncRes.suspendedUntil).getTime() <= Date.now()
+        ) {
+          const lifted = await liftExpiredBansForUser(user.uid);
+          if (lifted) {
+            setAccountStatus('active');
+            setPublishingRestricted(false);
+            setCommentingRestricted(false);
+            setBanReason(null);
+          }
+        }
 
         const resolvedStaffHint =
           isOwnerEmail(userEmail) || isStaffRole(syncRes?.role);
@@ -333,8 +354,26 @@ export default function App() {
         setUserRole(resolvedFinalRole);
         if (userDocSnap && userDocSnap.exists()) {
           const d = userDocSnap.data();
-          if (typeof d.status === 'string') {
-            setAccountStatus(d.status as AccountStatus);
+          const expMs =
+            typeof d.suspendedUntil?.toDate === 'function'
+              ? d.suspendedUntil.toDate().getTime()
+              : typeof d.suspendedUntil === 'string'
+                ? new Date(d.suspendedUntil).getTime()
+                : NaN;
+          const isExpired = Number.isFinite(expMs) && expMs <= Date.now();
+          if (isExpired && (d.status !== 'active' || d.publishingRestricted || d.commentingRestricted)) {
+            await liftExpiredBansForUser(user.uid);
+            setAccountStatus('active');
+            setPublishingRestricted(false);
+            setCommentingRestricted(false);
+            setBanReason(null);
+          } else {
+            if (typeof d.status === 'string') {
+              setAccountStatus(d.status as AccountStatus);
+            }
+            setPublishingRestricted(Boolean(d.publishingRestricted));
+            setCommentingRestricted(Boolean(d.commentingRestricted));
+            setBanReason(typeof d.banReason === 'string' ? d.banReason : null);
           }
           setTwoFactorEnabled(Boolean(d.twoFactorEnabled));
         }
@@ -391,6 +430,9 @@ export default function App() {
         sessionStorage.removeItem(SESSION_START_KEY);
         setUserRole('creator');
         setAccountStatus('active');
+        setPublishingRestricted(false);
+        setCommentingRestricted(false);
+        setBanReason(null);
         setAnnouncements([]);
         setPublishedAus([]);
         setPublicProfiles({});
@@ -568,9 +610,32 @@ export default function App() {
           });
           return;
         }
+        const expMs =
+          typeof data.suspendedUntil?.toDate === 'function'
+            ? data.suspendedUntil.toDate().getTime()
+            : typeof data.suspendedUntil === 'string'
+              ? new Date(data.suspendedUntil).getTime()
+              : NaN;
+        const isExpired = Number.isFinite(expMs) && expMs <= Date.now();
+        if (
+          isExpired &&
+          (data.status !== 'active' || data.publishingRestricted || data.commentingRestricted)
+        ) {
+          const lifted = await liftExpiredBansForUser(authUser.uid);
+          if (lifted) {
+            setAccountStatus('active');
+            setPublishingRestricted(false);
+            setCommentingRestricted(false);
+            setBanReason(null);
+            return;
+          }
+        }
         if (typeof data.status === 'string') {
           setAccountStatus(data.status as AccountStatus);
         }
+        setPublishingRestricted(Boolean(data.publishingRestricted));
+        setCommentingRestricted(Boolean(data.commentingRestricted));
+        setBanReason(typeof data.banReason === 'string' ? data.banReason : null);
       } catch {
         // Ignore transient offline error
       }
@@ -753,6 +818,9 @@ export default function App() {
       setViewMode('dashboard');
       setUserRole('creator');
       setAccountStatus('active');
+      setPublishingRestricted(false);
+      setCommentingRestricted(false);
+      setBanReason(null);
       setSaveStatus('saved');
       setSupportModalOpen(false);
       setPublishModalOpen(false);
@@ -1116,6 +1184,7 @@ export default function App() {
           userRole={effectiveRole}
           isAdmin={isStaff}
           myProfile={myProfile}
+          myFollowingIds={myFollowingIds}
           publicProfiles={publicProfiles}
           websiteSettings={websiteSettings}
           unreadNotificationsCount={unreadNotificationsCount}
@@ -1154,6 +1223,12 @@ export default function App() {
             authUser={authUser}
             userStatus={accountStatus}
             onOpenTransparency={() => setTransparencyModalOpen(true)}
+            onStandingUpdated={() => {
+              setAccountStatus('active');
+              setPublishingRestricted(false);
+              setCommentingRestricted(false);
+              setBanReason(null);
+            }}
           />
           <TransparencyModal websiteSettings={websiteSettings} />
 
@@ -1170,14 +1245,19 @@ export default function App() {
                 myProfile={myProfile}
                 categories={websiteSettings.categories}
                 publishedAus={publishedAus}
+                publishingRestricted={publishingRestricted && !isStaff}
+                restrictionReason={banReason}
                 onPublished={reloadPublishedAus}
               />
               <OnlineAuReaderModal
                 au={readingAu}
+                allAus={visiblePublishedAus}
+                onSelectAu={(nextAu) => setReadingAu(nextAu)}
                 onClose={() => setReadingAu(null)}
                 authUser={authUser}
                 userRole={effectiveRole}
                 isAdmin={isStaff}
+                commentingRestricted={commentingRestricted && !isStaff}
                 publicProfiles={publicProfiles}
                 onViewProfile={(uid) => handleOpenProfile(uid)}
                 onFollowChanged={refreshMyFollowing}

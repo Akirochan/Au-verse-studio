@@ -30,6 +30,7 @@ import {
   getFriendlyProfileErrorMessage,
   issueBan,
   issueWarning,
+  revokeBan,
   writeAuditLog,
 } from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
@@ -73,6 +74,8 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   const isFullAdmin = isFullAdminRole(ctx.userRole);
   const isActorOwner = isOwnerEmail(ctx.authUser.email) || ctx.userRole === 'owner';
+  const isActorSuperAdmin = isActorOwner || ctx.userRole === 'super_admin';
+  const canManageAdmins = isActorSuperAdmin && ctx.can('manage_admins');
 
   // Editable detail fields
   const [editName, setEditName] = useState('');
@@ -150,6 +153,14 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const handleAddInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteEmail.trim()) return;
+    if (!canManageAdmins || (inviteRole === 'super_admin' && !isActorSuperAdmin)) {
+      pushToast({
+        type: 'error',
+        title: 'Insufficient privileges',
+        message: 'Only Studio Owners and Super Admins can authorize staff roles.',
+      });
+      return;
+    }
     setAddingInvite(true);
     try {
       const res = await addOrPromoteAdminByEmail({
@@ -195,11 +206,32 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     e.preventDefault();
     if (!selectedUser) return;
     const isTargetOwner = isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner';
+    const isTargetStaff = isStaffRole(selectedUser.role);
     if (isTargetOwner && !isActorOwner) {
       pushToast({
         type: 'error',
         title: 'Protected Owner Account',
         message: 'Only Studio Owners can edit Studio Owner profiles.',
+      });
+      return;
+    }
+    if (isTargetStaff && !isFullAdmin) {
+      pushToast({
+        type: 'error',
+        title: 'Protected Staff Account',
+        message: 'Moderators cannot modify administrator or staff profiles.',
+      });
+      return;
+    }
+    if (
+      editRole !== selectedUser.role &&
+      (editRole === 'super_admin' || selectedUser.role === 'super_admin') &&
+      !isActorSuperAdmin
+    ) {
+      pushToast({
+        type: 'error',
+        title: 'Super Admin Clearance Required',
+        message: 'Only Studio Owners or Super Admins can assign or revoke Super Admin roles.',
       });
       return;
     }
@@ -223,7 +255,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
           }
         : {};
 
-      const roleChanged = !isTargetOwner && editRole !== selectedUser.role;
+      const roleChanged = !isTargetOwner && ctx.can('manage_users') && editRole !== selectedUser.role;
       const nextVerifiedCreator = roleChanged
         ? editRole === 'verified_creator' || isStaffRole(editRole)
         : selectedUser.verifiedCreator;
@@ -292,6 +324,14 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   };
 
   const handleSetStatus = (user: AdminUserRecord, status: AccountStatus) => {
+    if (isStaffRole(user.role) && !isFullAdmin) {
+      pushToast({
+        type: 'error',
+        title: 'Protected Staff Account',
+        message: 'Moderators cannot change standing for staff accounts.',
+      });
+      return;
+    }
     ctx.requestConfirm({
       title: `${status === 'active' ? 'Restore' : status.toUpperCase()} account: ${user.displayName}`,
       description: `Change ${user.email} account status from "${user.status}" to "${status}".`,
@@ -300,7 +340,6 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       requireReason: true,
       defaultReason: `Account set to ${status} by moderation team.`,
       onConfirm: async (reason) => {
-        await adminUpdateUser(user.uid, { status });
         if (status === 'banned' || status === 'suspended') {
           await issueBan({
             userId: user.uid,
@@ -312,6 +351,23 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
             moderatorId: ctx.authUser.uid,
             moderatorName: ctx.authUser.displayName || 'Staff',
           });
+        } else if (status === 'active') {
+          const activeUserBans = ctx.bans.filter((b) => b.userId === user.uid && b.active);
+          if (activeUserBans.length > 0) {
+            for (const b of activeUserBans) {
+              await revokeBan(b.id, user.uid);
+            }
+          }
+          await adminUpdateUser(user.uid, {
+            status: 'active',
+            suspendedUntil: null,
+            banType: null,
+            banReason: null,
+            publishingRestricted: false,
+            commentingRestricted: false,
+          });
+        } else {
+          await adminUpdateUser(user.uid, { status });
         }
         await writeAuditLog({
           actorId: ctx.authUser.uid,
@@ -466,8 +522,8 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   return (
     <div className="space-y-5">
-      {/* Staff Invite Bar */}
-      {ctx.can('manage_admins') && (
+      {/* Staff Invite Bar (Owner / Super Admin Only) */}
+      {canManageAdmins && (
         <AdminCard className="p-4 sm:p-5 space-y-3">
           <form onSubmit={handleAddInvite} className="space-y-3">
             <div>
@@ -495,7 +551,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 className="min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
               >
                 <option value="admin">Admin</option>
-                <option value="super_admin">Super Admin</option>
+                {isActorSuperAdmin && <option value="super_admin">Super Admin</option>}
                 <option value="moderator">Moderator</option>
                 <option value="content_moderator">Content Moderator</option>
                 <option value="community_manager">Community Manager</option>
@@ -884,13 +940,19 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         disabled={
                           isOwnerEmail(selectedUser.email) ||
                           selectedUser.role === 'owner' ||
+                          (selectedUser.role === 'super_admin' && !isActorSuperAdmin) ||
+                          (isStaffRole(selectedUser.role) && !isFullAdmin) ||
                           !ctx.can('manage_users')
                         }
                         value={editRole}
                         onChange={(e) => setEditRole(e.target.value as UserRole)}
                         className="w-full min-h-[44px] px-3 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none disabled:opacity-50"
                       >
-                        {CONFIGURABLE_ROLES.filter((r) => r.role !== 'owner').map((r) => (
+                        {CONFIGURABLE_ROLES.filter(
+                          (r) =>
+                            r.role !== 'owner' &&
+                            (isActorSuperAdmin || r.role !== 'super_admin')
+                        ).map((r) => (
                           <option key={r.role} value={r.role}>
                             {r.label}
                           </option>
@@ -1056,8 +1118,9 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       loading={savingDetail}
                       success={saveDetailPulse.success}
                       disabled={
-                        (isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner') &&
-                        !isActorOwner
+                        ((isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner') &&
+                          !isActorOwner) ||
+                        (isStaffRole(selectedUser.role) && !isFullAdmin)
                       }
                     >
                       {savingDetail ? 'Saving...' : 'Save Profile & Role'}
@@ -1189,51 +1252,54 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       Issue Warning
                     </AdminActionButton>
 
-                    {!isOwnerEmail(selectedUser.email) && selectedUser.role !== 'owner' && (
-                      <>
-                        {selectedUser.status !== 'suspended' && (
-                          <AdminActionButton
-                            variant="secondary"
-                            onClick={() => handleSetStatus(selectedUser, 'suspended')}
-                          >
-                            Suspend Account
-                          </AdminActionButton>
-                        )}
-                        {selectedUser.status !== 'banned' && (
-                          <AdminActionButton
-                            variant="danger"
-                            onClick={() => handleSetStatus(selectedUser, 'banned')}
-                          >
-                            <Ban className="w-4 h-4" /> Ban Account
-                          </AdminActionButton>
-                        )}
-                        {selectedUser.status !== 'disabled' && (
-                          <AdminActionButton
-                            variant="secondary"
-                            onClick={() => handleSetStatus(selectedUser, 'disabled')}
-                          >
-                            Disable Account
-                          </AdminActionButton>
-                        )}
-                        {selectedUser.status !== 'deleted' && (
-                          <AdminActionButton
-                            variant="danger"
-                            onClick={() => handleSetStatus(selectedUser, 'deleted')}
-                          >
-                            <Trash2 className="w-4 h-4" /> Soft Delete Account
-                          </AdminActionButton>
-                        )}
-                        {selectedUser.status !== 'active' && (
-                          <AdminActionButton
-                            variant="primary"
-                            onClick={() => handleSetStatus(selectedUser, 'active')}
-                            className="sm:col-span-2"
-                          >
-                            <CheckCircle2 className="w-4 h-4" /> Restore Account to Active
-                          </AdminActionButton>
-                        )}
-                      </>
-                    )}
+                    {!isOwnerEmail(selectedUser.email) &&
+                      selectedUser.role !== 'owner' &&
+                      (!isStaffRole(selectedUser.role) || isFullAdmin) && (
+                        <>
+                          {selectedUser.status !== 'suspended' && ctx.can('suspend_users') && (
+                            <AdminActionButton
+                              variant="secondary"
+                              onClick={() => handleSetStatus(selectedUser, 'suspended')}
+                            >
+                              Suspend Account
+                            </AdminActionButton>
+                          )}
+                          {selectedUser.status !== 'banned' && ctx.can('ban_users') && (
+                            <AdminActionButton
+                              variant="danger"
+                              onClick={() => handleSetStatus(selectedUser, 'banned')}
+                            >
+                              <Ban className="w-4 h-4" /> Ban Account
+                            </AdminActionButton>
+                          )}
+                          {selectedUser.status !== 'disabled' && isFullAdmin && (
+                            <AdminActionButton
+                              variant="secondary"
+                              onClick={() => handleSetStatus(selectedUser, 'disabled')}
+                            >
+                              Disable Account
+                            </AdminActionButton>
+                          )}
+                          {selectedUser.status !== 'deleted' && isFullAdmin && (
+                            <AdminActionButton
+                              variant="danger"
+                              onClick={() => handleSetStatus(selectedUser, 'deleted')}
+                            >
+                              <Trash2 className="w-4 h-4" /> Soft Delete Account
+                            </AdminActionButton>
+                          )}
+                          {selectedUser.status !== 'active' &&
+                            (ctx.can('ban_users') || ctx.can('suspend_users') || isFullAdmin) && (
+                              <AdminActionButton
+                                variant="primary"
+                                onClick={() => handleSetStatus(selectedUser, 'active')}
+                                className="sm:col-span-2"
+                              >
+                                <CheckCircle2 className="w-4 h-4" /> Restore Account to Active
+                              </AdminActionButton>
+                            )}
+                        </>
+                      )}
                   </div>
 
                   <div className="space-y-2 pt-2 border-t border-white/10">

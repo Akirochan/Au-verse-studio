@@ -73,6 +73,7 @@ import {
 } from '../../lib/writerStatsSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
+  computeEffectiveStreak,
   fetchLeaderboardsSnapshot,
   formatDurationMinutes,
   subscribeActivityStats,
@@ -2826,7 +2827,7 @@ export function ProfileModal({
                         <div className="font-bold font-mono-nums text-slate-900 dark:text-white mt-0.5">
                           {hideActivityStats
                             ? 'Hidden'
-                            : `${activityStats?.dailyStreak || 0}d · Best ${
+                            : `${computeEffectiveStreak(activityStats)}d · Best ${
                                 activityStats?.longestStreak || 0
                               }d`}
                         </div>

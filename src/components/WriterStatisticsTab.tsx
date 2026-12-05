@@ -32,6 +32,7 @@ import {
 import { PublishedAuRecord } from '../lib/firestoreSync';
 import { getFriendlyProfileErrorMessage, updateMyProfile } from '../lib/moderationSync';
 import {
+  computeEffectiveStreak,
   formatDurationMinutes,
   subscribeActivityStats,
 } from '../lib/leaderboardSync';
@@ -252,7 +253,8 @@ export function WriterStatisticsTab({
   });
 
   const handleSavePrivacy = async (next: StatsPrivacySettings) => {
-    if (!isOwnProfile) return;
+    if (!isOwnProfile || !authUserUid) return;
+    const prevDraft = privacyDraft;
     setPrivacyDraft(next);
     setSavingPrivacy(true);
     try {
@@ -277,6 +279,7 @@ export function WriterStatisticsTab({
         }".`,
       });
     } catch (err) {
+      setPrivacyDraft(prevDraft);
       pushToast({
         type: 'error',
         title: 'Could not save statistics privacy',
@@ -353,7 +356,7 @@ export function WriterStatisticsTab({
     { label: 'Total Screen Time', value: formatDurationMinutes(activityStats?.screenTimeMinutes || 0), icon: Monitor, tone: 'text-indigo-500 dark:text-indigo-400' },
     {
       label: 'Daily · Best Streak',
-      value: `${activityStats?.dailyStreak || 0}d · Best ${activityStats?.longestStreak || 0}d`,
+      value: `${computeEffectiveStreak(activityStats)}d · Best ${activityStats?.longestStreak || 0}d`,
       icon: Flame,
       tone: 'text-amber-500 dark:text-amber-400',
     },

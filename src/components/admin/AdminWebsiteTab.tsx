@@ -14,8 +14,13 @@ import {
   SupportTicketStatus,
   updateSupportTicketAdmin,
 } from '../../lib/firestoreSync';
-import { saveWebsiteSettings, writeAuditLog } from '../../lib/moderationSync';
+import {
+  getFriendlyProfileErrorMessage,
+  saveWebsiteSettings,
+  writeAuditLog,
+} from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
+import { isFullAdminRole } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
 import {
   AdminActionButton,
@@ -56,8 +61,18 @@ export function AdminWebsiteTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     Object.fromEntries(ctx.tickets.map((t) => [t.id, t.status]))
   );
 
+  const canEditSettings = isFullAdminRole(ctx.userRole) && ctx.can('manage_website_settings');
+
   const handleSaveSiteSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditSettings) {
+      pushToast({
+        type: 'error',
+        title: 'Administrator permission required',
+        message: 'Only Admins, Super Admins, and Owners may modify website settings.',
+      });
+      return;
+    }
     setSaving(true);
     try {
       const splitCsv = (raw: string) =>
@@ -118,13 +133,21 @@ export function AdminWebsiteTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   };
 
   const handleSaveTicket = async (t: SupportTicketRecord) => {
-    await updateSupportTicketAdmin(t.id, {
-      status: statusDrafts[t.id] || t.status,
-      adminReply: replyDrafts[t.id] || '',
-      repliedBy: ctx.authUser.displayName || 'Staff',
-    });
-    pushToast({ type: 'success', title: 'Support ticket updated' });
-    await ctx.refreshAll();
+    try {
+      await updateSupportTicketAdmin(t.id, {
+        status: statusDrafts[t.id] || t.status,
+        adminReply: replyDrafts[t.id] || '',
+        repliedBy: ctx.authUser.displayName || 'Staff',
+      });
+      pushToast({ type: 'success', title: 'Support ticket updated' });
+      await ctx.refreshAll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Failed to update ticket',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    }
   };
 
   if (ctx.loading) {
@@ -133,6 +156,11 @@ export function AdminWebsiteTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   return (
     <div className="space-y-6">
+      {!canEditSettings && section !== 'support' && (
+        <AdminCard className="p-4 border-amber-400/35 bg-amber-500/10 text-xs text-amber-200">
+          Website configuration and legal policies are read-only for your current staff role.
+        </AdminCard>
+      )}
       <AdminSlidingTabs
         layoutId="adminWebsiteSection"
         value={section}
@@ -273,6 +301,7 @@ export function AdminWebsiteTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 type="submit"
                 variant="primary"
                 loading={saving}
+                disabled={!canEditSettings}
                 success={savePulse.success}
               >
                 <Save className="w-4 h-4" />
@@ -318,6 +347,7 @@ export function AdminWebsiteTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 type="submit"
                 variant="primary"
                 loading={saving}
+                disabled={!canEditSettings}
                 success={savePulse.success}
               >
                 <Save className="w-4 h-4" />

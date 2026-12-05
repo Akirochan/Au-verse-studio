@@ -19,6 +19,7 @@ import {
   Send,
   Square,
   Star,
+  ThumbsUp,
   Trash2,
   UserPlus,
   X,
@@ -41,6 +42,7 @@ import {
   fetchAuEngagements,
   fetchCommentLikes,
   getFollowState,
+  getFriendlyProfileErrorMessage,
   listBookmarks,
   pinPublishedAuComment,
   removeFollowRequest,
@@ -53,18 +55,104 @@ import {
 } from '../../lib/moderationSync';
 import { recordStoryAnalyticsEvent } from '../../lib/writerStatsSync';
 import {
+  fetchMyHelpfulReviewVotes,
+  getDayKey,
   listAuReviews,
   recordReaderAction,
   recordReaderCompletion,
   submitAuReview,
+  toggleReviewHelpful,
 } from '../../lib/leaderboardSync';
 import { useStudioStore } from '../../store/useStudioStore';
-import { AuReviewRecord, isStaffRole, PublicProfileRecord } from '../../types/moderation';
+import {
+  AuReviewRecord,
+  isStaffRole,
+  PublicProfileRecord,
+  ReadingProgressRecord,
+} from '../../types/moderation';
 import { PanelRenderer } from '../templates/PanelRenderer';
 import { RoleTag } from '../RoleTag';
 
 type CommentSort = 'newest' | 'oldest' | 'most_liked' | 'author_replies';
 const QUICK_EMOJIS = ['🔥', '😭', '💀', '✨', '💙', '👀'];
+const VIEWED_DAY_STORAGE_KEY = 'auverse_viewed_day_v1';
+const COMPLETED_AUS_STORAGE_KEY = 'auverse_completed_aus_v1';
+const READING_PROGRESS_KEY_PREFIX = 'auverse_read_progress_v1_';
+
+function hasViewedAuTodayUtc(publishId: string): boolean {
+  try {
+    const raw = localStorage.getItem(VIEWED_DAY_STORAGE_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, string>;
+    return map[publishId] === getDayKey();
+  } catch {
+    return false;
+  }
+}
+
+function markViewedAuTodayUtc(publishId: string): void {
+  try {
+    const raw = localStorage.getItem(VIEWED_DAY_STORAGE_KEY);
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const today = getDayKey();
+    map[publishId] = today;
+    // Prune stale days to avoid unbounded storage
+    for (const [k, v] of Object.entries(map)) {
+      if (v !== today) delete map[k];
+    }
+    localStorage.setItem(VIEWED_DAY_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function hasCompletedAuBefore(publishId: string): boolean {
+  try {
+    const raw = localStorage.getItem(COMPLETED_AUS_STORAGE_KEY);
+    if (!raw) return false;
+    const list = JSON.parse(raw) as string[];
+    return Array.isArray(list) && list.includes(publishId);
+  } catch {
+    return false;
+  }
+}
+
+function markCompletedAuBefore(publishId: string): void {
+  try {
+    const raw = localStorage.getItem(COMPLETED_AUS_STORAGE_KEY);
+    const list: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+    if (!list.includes(publishId)) {
+      const next = [publishId, ...list].slice(0, 200);
+      localStorage.setItem(COMPLETED_AUS_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function loadReadingProgressForAu(uid: string, publishId: string): ReadingProgressRecord | null {
+  try {
+    const raw = localStorage.getItem(`${READING_PROGRESS_KEY_PREFIX}${uid}`);
+    if (!raw) return null;
+    const list = JSON.parse(raw) as ReadingProgressRecord[];
+    return Array.isArray(list) ? list.find((r) => r.publishId === publishId) || null : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveReadingProgress(uid: string, entry: ReadingProgressRecord): void {
+  try {
+    const key = `${READING_PROGRESS_KEY_PREFIX}${uid}`;
+    const raw = localStorage.getItem(key);
+    const existing: ReadingProgressRecord[] = raw ? (JSON.parse(raw) as ReadingProgressRecord[]) : [];
+    const next = [entry, ...existing.filter((r) => r.publishId !== entry.publishId)].slice(0, 12);
+    localStorage.setItem(key, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('auverse:reading-progress-updated'));
+  } catch {
+    // Ignore storage error
+  }
+}
 
 function renderCommentTextWithMentions(
   text: string,
@@ -90,10 +178,13 @@ function renderCommentTextWithMentions(
 
 export function OnlineAuReaderModal({
   au,
+  allAus = [],
+  onSelectAu,
   onClose,
   authUser,
   userRole,
   isAdmin,
+  commentingRestricted = false,
   publicProfiles = {},
   onViewProfile,
   onFollowChanged,
@@ -101,10 +192,13 @@ export function OnlineAuReaderModal({
   onUpdated,
 }: {
   au: PublishedAuRecord | null;
+  allAus?: PublishedAuRecord[];
+  onSelectAu?: (au: PublishedAuRecord) => void;
   onClose: () => void;
   authUser: { uid: string; displayName: string | null; email: string | null; photoURL: string | null };
   userRole: UserRole;
   isAdmin: boolean;
+  commentingRestricted?: boolean;
   publicProfiles?: Record<string, PublicProfileRecord>;
   onViewProfile?: (uid: string) => void;
   onFollowChanged?: () => void;
@@ -128,6 +222,14 @@ export function OnlineAuReaderModal({
   const [requestedAuthor, setRequestedAuthor] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
+  const [savingLike, setSavingLike] = useState(false);
+  const [savingFav, setSavingFav] = useState(false);
+  const [savingRepost, setSavingRepost] = useState(false);
+  const [savingBookmark, setSavingBookmark] = useState(false);
+  const [savingFollow, setSavingFollow] = useState(false);
+  const [likingCommentId, setLikingCommentId] = useState<string | null>(null);
+  const [votingHelpfulId, setVotingHelpfulId] = useState<string | null>(null);
+
   const [comments, setComments] = useState<PublishedAuCommentRecord[]>([]);
   const [commentLikes, setCommentLikes] = useState<
     Record<string, { count: number; likedByMe: boolean }>
@@ -141,6 +243,7 @@ export function OnlineAuReaderModal({
   const [deletingAu, setDeletingAu] = useState(false);
 
   const [reviews, setReviews] = useState<AuReviewRecord[]>([]);
+  const [helpfulVotesByAuthor, setHelpfulVotesByAuthor] = useState<Record<string, boolean>>({});
   const [showReviewPanel, setShowReviewPanel] = useState(false);
   const [myRating, setMyRating] = useState(5);
   const [myReviewText, setMyReviewText] = useState('');
@@ -148,6 +251,8 @@ export function OnlineAuReaderModal({
 
   const readTrackedRef = useRef<string>('');
   const completedTrackedRef = useRef<string>('');
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const lastProgressSavedAtRef = useRef<number>(0);
 
   useEffect(() => {
     setIsReadingAu(Boolean(au));
@@ -188,44 +293,97 @@ export function OnlineAuReaderModal({
         setMyReviewText('');
       }
 
-      const likeEntries = await Promise.all(
-        commentList.slice(0, 40).map(async (c) => {
-          const info = await fetchCommentLikes(au.id, c.id, authUser.uid).catch(() => ({
-            count: c.likesCount || 0,
-            likedByMe: false,
-          }));
-          return [c.id, info] as const;
-        })
-      );
+      const [likeEntries, helpfulMap] = await Promise.all([
+        Promise.all(
+          commentList.slice(0, 40).map(async (c) => {
+            const info = await fetchCommentLikes(au.id, c.id, authUser.uid).catch(() => ({
+              count: c.likesCount || 0,
+              likedByMe: false,
+            }));
+            return [c.id, info] as const;
+          })
+        ),
+        fetchMyHelpfulReviewVotes(
+          au.id,
+          authUser.uid,
+          reviewList.map((r) => r.userId)
+        ).catch(() => ({} as Record<string, boolean>)),
+      ]);
       setCommentLikes(Object.fromEntries(likeEntries));
+      setHelpfulVotesByAuthor(helpfulMap);
     } catch {
       // Ignore partial load error
     }
   }, [au, authUser.uid]);
 
+  const triggerCompletionOnce = useCallback(
+    (targetAu: PublishedAuRecord) => {
+      if (
+        targetAu.isDraft ||
+        targetAu.authorId === authUser.uid ||
+        completedTrackedRef.current === targetAu.id ||
+        hasCompletedAuBefore(targetAu.id)
+      ) {
+        return;
+      }
+      completedTrackedRef.current = targetAu.id;
+      markCompletedAuBefore(targetAu.id);
+      recordStoryAnalyticsEvent({
+        authorId: targetAu.authorId,
+        auId: targetAu.id,
+        auTitle: targetAu.title,
+        event: 'complete',
+      }).catch(() => undefined);
+      recordReaderCompletion(authUser.uid, targetAu.id, targetAu.chapterCount || 1).catch(
+        () => undefined
+      );
+    },
+    [authUser.uid]
+  );
+
   useEffect(() => {
     if (!au) return;
-    setSlideIdx(0);
+    const savedProgress = loadReadingProgressForAu(authUser.uid, au.id);
+    if (savedProgress?.readMode === 'cards') {
+      setReaderMode('slides');
+      setSlideIdx(Math.max(0, savedProgress.panelIndex || 0));
+    } else {
+      setReaderMode('scroll');
+      setSlideIdx(0);
+    }
     setWarningAccepted(au.triggerWarnings.length === 0);
     setReplyTo(null);
     setEditingCommentId(null);
     readTrackedRef.current = '';
     completedTrackedRef.current = '';
     loadInteractions();
-    // Bump AU & writer view counter
-    bumpAuCounter(au.id, 'viewsCount', (au.viewsCount || 0) + 1);
-    if (!au.isDraft) {
-      recordStoryAnalyticsEvent({
-        authorId: au.authorId,
-        auId: au.id,
-        auTitle: au.title,
-        event: 'view',
-      }).catch(() => undefined);
+
+    const isOwnAu = au.authorId === authUser.uid;
+    if (!isOwnAu && !hasViewedAuTodayUtc(au.id)) {
+      markViewedAuTodayUtc(au.id);
+      bumpAuCounter(au.id, 'viewsCount', 1);
+      if (!au.isDraft) {
+        recordStoryAnalyticsEvent({
+          authorId: au.authorId,
+          auId: au.id,
+          auTitle: au.title,
+          event: 'view',
+        }).catch(() => undefined);
+      }
+    }
+
+    if (savedProgress?.readMode === 'scroll' && (savedProgress.scrollPct || 0) > 5) {
+      window.setTimeout(() => {
+        const el = scrollContainerRef.current;
+        if (el && el.scrollHeight > el.clientHeight + 40) {
+          el.scrollTop = ((savedProgress.scrollPct || 0) / 100) * (el.scrollHeight - el.clientHeight);
+        }
+      }, 120);
     }
 
     const openedAt = Date.now();
     const readTimer = window.setTimeout(() => {
-      if (!au.isDraft && readTrackedRef.current !== au.id) {
+      if (!isOwnAu && !au.isDraft && readTrackedRef.current !== au.id) {
         readTrackedRef.current = au.id;
         recordStoryAnalyticsEvent({
           authorId: au.authorId,
@@ -240,18 +398,70 @@ export function OnlineAuReaderModal({
     return () => {
       window.clearTimeout(readTimer);
       const elapsedSec = (Date.now() - openedAt) / 1000;
-      if (!au.isDraft && elapsedSec >= 4 && readTrackedRef.current !== au.id) {
+      if (!isOwnAu && !au.isDraft && elapsedSec >= 4 && readTrackedRef.current !== au.id) {
         readTrackedRef.current = au.id;
         recordStoryAnalyticsEvent({
           authorId: au.authorId,
           auId: au.id,
           auTitle: au.title,
           event: 'read_progress',
-          readMinutesDelta: Math.max(1, Math.round(elapsedSec / 60)),
+          readMinutesDelta: Math.max(1, Math.min(10, Math.round(elapsedSec / 60))),
         }).catch(() => undefined);
       }
     };
-  }, [au, loadInteractions]);
+  }, [au, authUser.uid, loadInteractions]);
+
+  // Trigger completion for short scroll AUs that fit cleanly without needing scrollbar overflow
+  useEffect(() => {
+    if (!au || !warningAccepted || readerMode !== 'scroll') return;
+    if (au.isDraft || au.authorId === authUser.uid || au.panels.length === 0) return;
+    const t = window.setTimeout(() => {
+      const el = scrollContainerRef.current;
+      if (el && el.scrollHeight <= el.clientHeight + 24) {
+        triggerCompletionOnce(au);
+      }
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [au, readerMode, triggerCompletionOnce, warningAccepted]);
+
+  // Persist reading progress automatically in slide mode
+  useEffect(() => {
+    if (!au || !warningAccepted || readerMode !== 'slides') return;
+    saveReadingProgress(authUser.uid, {
+      publishId: au.id,
+      title: au.title,
+      authorName: au.authorName,
+      coverColor: au.coverColor,
+      coverImageUrl: au.coverImageUrl,
+      panelIndex: slideIdx,
+      totalPanels: Math.max(1, au.panels.length),
+      readMode: 'cards',
+      updatedAt: new Date().toISOString(),
+    });
+  }, [au, authUser.uid, readerMode, slideIdx, warningAccepted]);
+
+  const seriesChapters = useMemo(() => {
+    if (!au || (!au.seriesId && !au.seriesTitle) || allAus.length === 0) return [];
+    return allAus
+      .filter(
+        (a) =>
+          (au.seriesId && a.seriesId === au.seriesId) ||
+          (a.authorId === au.authorId && Boolean(au.seriesTitle) && a.seriesTitle === au.seriesTitle)
+      )
+      .slice()
+      .sort((a, b) => {
+        const chDiff = (a.chapterNumber || 0) - (b.chapterNumber || 0);
+        if (chDiff !== 0) return chDiff;
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      });
+  }, [allAus, au]);
+
+  const currSeriesIdx = au ? seriesChapters.findIndex((c) => c.id === au.id) : -1;
+  const prevChapter = currSeriesIdx > 0 ? seriesChapters[currSeriesIdx - 1] : null;
+  const nextChapter =
+    currSeriesIdx >= 0 && currSeriesIdx < seriesChapters.length - 1
+      ? seriesChapters[currSeriesIdx + 1]
+      : null;
 
   const sortedTopComments = useMemo(() => {
     const tops = comments.filter((c) => !c.parentId);
@@ -299,114 +509,172 @@ export function OnlineAuReaderModal({
       : 'Only approved followers of this creator can comment.';
 
   const handleToggleLike = async () => {
+    if (savingLike) return;
     if (au.interactionsDisabled) {
       pushToast({ type: 'warning', title: 'Interactions disabled on this AU' });
       return;
     }
-    const nextCount = Math.max(0, likesCount + (likedByMe ? -1 : 1));
-    const nowLiked = await togglePublishedAuLike(au.id, authUser.uid, likedByMe, nextCount);
-    setLikedByMe(nowLiked);
-    setLikesCount(nextCount);
-    if (nowLiked) {
-      recordStoryAnalyticsEvent({
-        authorId: au.authorId,
-        auId: au.id,
-        auTitle: au.title,
-        event: 'like',
-      }).catch(() => undefined);
-      recordReaderAction(authUser.uid, 'like').catch(() => undefined);
-    }
-    if (nowLiked && au.authorId !== authUser.uid) {
-      createUserNotification({
-        userId: au.authorId,
-        type: 'like',
-        actorId: authUser.uid,
-        actorName: myProfile?.displayName || authUser.displayName || 'Creator',
-        actorPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
-        title: `${myProfile?.displayName || authUser.displayName || 'Someone'} liked your AU`,
-        message: au.title,
-        targetType: 'au',
-        targetId: au.id,
-      }).catch(() => undefined);
+    setSavingLike(true);
+    try {
+      const nextCount = Math.max(0, likesCount + (likedByMe ? -1 : 1));
+      const nowLiked = await togglePublishedAuLike(au.id, authUser.uid, likedByMe, nextCount);
+      setLikedByMe(nowLiked);
+      setLikesCount(nextCount);
+      if (nowLiked) {
+        recordStoryAnalyticsEvent({
+          authorId: au.authorId,
+          auId: au.id,
+          auTitle: au.title,
+          event: 'like',
+        }).catch(() => undefined);
+        recordReaderAction(authUser.uid, 'like').catch(() => undefined);
+      }
+      if (nowLiked && au.authorId !== authUser.uid) {
+        createUserNotification({
+          userId: au.authorId,
+          type: 'like',
+          actorId: authUser.uid,
+          actorName: myProfile?.displayName || authUser.displayName || 'Creator',
+          actorPhotoUrl: myProfile?.photoURL || authUser.photoURL || undefined,
+          title: `${myProfile?.displayName || authUser.displayName || 'Someone'} liked your AU`,
+          message: au.title,
+          targetType: 'au',
+          targetId: au.id,
+          deterministicId: `ntf_like_${au.id}_${authUser.uid}`,
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update like',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setSavingLike(false);
     }
   };
 
   const handleToggleFavorite = async () => {
-    if (au.interactionsDisabled) return;
-    const nextCount = Math.max(0, favoritesCount + (favoritedByMe ? -1 : 1));
-    const nowFav = await togglePublishedAuFavorite(au.id, authUser.uid, favoritedByMe, nextCount);
-    setFavoritedByMe(nowFav);
-    setFavoritesCount(nextCount);
-    if (nowFav) {
-      recordStoryAnalyticsEvent({
-        authorId: au.authorId,
-        auId: au.id,
-        auTitle: au.title,
-        event: 'favorite',
-      }).catch(() => undefined);
+    if (savingFav) return;
+    if (au.interactionsDisabled) {
+      pushToast({ type: 'warning', title: 'Interactions disabled on this AU' });
+      return;
     }
-    if (nowFav && au.authorId !== authUser.uid) {
-      createUserNotification({
-        userId: au.authorId,
-        type: 'favorite',
-        actorId: authUser.uid,
-        actorName: myProfile?.displayName || authUser.displayName || 'Creator',
-        title: `${myProfile?.displayName || authUser.displayName || 'Someone'} favorited your AU`,
-        message: au.title,
-        targetType: 'au',
-        targetId: au.id,
-      }).catch(() => undefined);
+    setSavingFav(true);
+    try {
+      const nextCount = Math.max(0, favoritesCount + (favoritedByMe ? -1 : 1));
+      const nowFav = await togglePublishedAuFavorite(au.id, authUser.uid, favoritedByMe, nextCount);
+      setFavoritedByMe(nowFav);
+      setFavoritesCount(nextCount);
+      if (nowFav) {
+        recordStoryAnalyticsEvent({
+          authorId: au.authorId,
+          auId: au.id,
+          auTitle: au.title,
+          event: 'favorite',
+        }).catch(() => undefined);
+      }
+      if (nowFav && au.authorId !== authUser.uid) {
+        createUserNotification({
+          userId: au.authorId,
+          type: 'favorite',
+          actorId: authUser.uid,
+          actorName: myProfile?.displayName || authUser.displayName || 'Creator',
+          title: `${myProfile?.displayName || authUser.displayName || 'Someone'} favorited your AU`,
+          message: au.title,
+          targetType: 'au',
+          targetId: au.id,
+          deterministicId: `ntf_fav_${au.id}_${authUser.uid}`,
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update favorite',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setSavingFav(false);
     }
   };
 
   const handleToggleRepost = async () => {
-    if (au.interactionsDisabled) return;
-    const nextCount = Math.max(0, repostsCount + (repostedByMe ? -1 : 1));
-    const nowRep = await togglePublishedAuRepost(au.id, authUser.uid, repostedByMe, nextCount);
-    setRepostedByMe(nowRep);
-    setRepostsCount(nextCount);
-    if (nowRep) {
-      recordStoryAnalyticsEvent({
-        authorId: au.authorId,
-        auId: au.id,
-        auTitle: au.title,
-        event: 'repost',
-      }).catch(() => undefined);
+    if (savingRepost) return;
+    if (au.interactionsDisabled) {
+      pushToast({ type: 'warning', title: 'Interactions disabled on this AU' });
+      return;
     }
-    pushToast({ type: 'info', title: nowRep ? 'Reposted AU' : 'Removed repost' });
-    if (nowRep && au.authorId !== authUser.uid) {
-      createUserNotification({
-        userId: au.authorId,
-        type: 'repost',
-        actorId: authUser.uid,
-        actorName: myProfile?.displayName || authUser.displayName || 'Creator',
-        title: `${myProfile?.displayName || authUser.displayName || 'Someone'} reposted your AU`,
-        message: au.title,
-        targetType: 'au',
-        targetId: au.id,
-      }).catch(() => undefined);
+    setSavingRepost(true);
+    try {
+      const nextCount = Math.max(0, repostsCount + (repostedByMe ? -1 : 1));
+      const nowRep = await togglePublishedAuRepost(au.id, authUser.uid, repostedByMe, nextCount);
+      setRepostedByMe(nowRep);
+      setRepostsCount(nextCount);
+      if (nowRep) {
+        recordStoryAnalyticsEvent({
+          authorId: au.authorId,
+          auId: au.id,
+          auTitle: au.title,
+          event: 'repost',
+        }).catch(() => undefined);
+      }
+      pushToast({ type: 'info', title: nowRep ? 'Reposted AU' : 'Removed repost' });
+      if (nowRep && au.authorId !== authUser.uid) {
+        createUserNotification({
+          userId: au.authorId,
+          type: 'repost',
+          actorId: authUser.uid,
+          actorName: myProfile?.displayName || authUser.displayName || 'Creator',
+          title: `${myProfile?.displayName || authUser.displayName || 'Someone'} reposted your AU`,
+          message: au.title,
+          targetType: 'au',
+          targetId: au.id,
+          deterministicId: `ntf_rep_${au.id}_${authUser.uid}`,
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update repost',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setSavingRepost(false);
     }
   };
 
   const handleToggleBookmark = async () => {
-    const nowBm = await toggleBookmark({
-      userId: authUser.uid,
-      publishId: au.id,
-      title: au.title,
-      authorName: displayAuthorName,
-      category: au.category,
-      coverColor: au.coverColor,
-      currentlyBookmarked: bookmarkedByMe,
-    });
-    setBookmarkedByMe(nowBm);
-    pushToast({
-      type: 'success',
-      title: nowBm ? 'Saved to Reading List' : 'Removed from Reading List',
-    });
+    if (savingBookmark) return;
+    setSavingBookmark(true);
+    try {
+      const nowBm = await toggleBookmark({
+        userId: authUser.uid,
+        publishId: au.id,
+        title: au.title,
+        authorName: displayAuthorName,
+        category: au.category,
+        coverColor: au.coverColor,
+        currentlyBookmarked: bookmarkedByMe,
+      });
+      setBookmarkedByMe(nowBm);
+      pushToast({
+        type: 'success',
+        title: nowBm ? 'Saved to Reading List' : 'Removed from Reading List',
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update bookmark',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setSavingBookmark(false);
+    }
   };
 
   const handleToggleFollow = async () => {
-    if (au.authorId === authUser.uid) return;
+    if (savingFollow || au.authorId === authUser.uid) return;
+    setSavingFollow(true);
     const isAuthorPrivate = authorProfile?.privacy?.profileVisibility === 'private';
     try {
       if (followingAuthor) {
@@ -469,8 +737,14 @@ export function OnlineAuReaderModal({
           title: nowFollowing ? `Following ${displayAuthorName}` : `Unfollowed ${displayAuthorName}`,
         });
       }
-    } catch {
-      pushToast({ type: 'error', title: 'Could not update follow status' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update follow status',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setSavingFollow(false);
     }
   };
 
@@ -480,7 +754,7 @@ export function OnlineAuReaderModal({
       await navigator.clipboard.writeText(shareUrl);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
-      await bumpAuCounter(au.id, 'sharesCount', (au.sharesCount || 0) + 1);
+      await bumpAuCounter(au.id, 'sharesCount', 1);
       recordStoryAnalyticsEvent({
         authorId: au.authorId,
         auId: au.id,
@@ -495,6 +769,14 @@ export function OnlineAuReaderModal({
 
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (commentingRestricted) {
+      pushToast({
+        type: 'error',
+        title: 'Commenting restricted',
+        message: 'Your commenting privileges are currently restricted on this account.',
+      });
+      return;
+    }
     if (!canCommentByPrivacy) {
       pushToast({ type: 'warning', title: commentPrivacyMessage });
       return;
@@ -511,7 +793,6 @@ export function OnlineAuReaderModal({
         parentId: replyTo?.id,
         text: commentText.trim(),
       });
-      await bumpAuCounter(au.id, 'commentsCount', comments.length + 1);
       recordStoryAnalyticsEvent({
         authorId: au.authorId,
         auId: au.id,
@@ -551,7 +832,7 @@ export function OnlineAuReaderModal({
       pushToast({
         type: 'error',
         title: 'Could not post comment',
-        message: err instanceof Error ? err.message : undefined,
+        message: getFriendlyProfileErrorMessage(err),
       });
     } finally {
       setPostingComment(false);
@@ -560,48 +841,84 @@ export function OnlineAuReaderModal({
 
   const handleSaveEditComment = async (commentId: string) => {
     if (!editingCommentText.trim()) return;
-    await editPublishedAuComment(au.id, commentId, editingCommentText.trim());
-    setComments((prev) =>
-      prev.map((c) =>
-        c.id === commentId
-          ? { ...c, text: editingCommentText.trim(), editedAt: new Date().toISOString() }
-          : c
-      )
-    );
-    setEditingCommentId(null);
-    pushToast({ type: 'success', title: 'Comment updated' });
+    try {
+      await editPublishedAuComment(au.id, commentId, editingCommentText.trim());
+      setComments((prev) =>
+        prev.map((c) =>
+          c.id === commentId
+            ? { ...c, text: editingCommentText.trim(), editedAt: new Date().toISOString() }
+            : c
+        )
+      );
+      setEditingCommentId(null);
+      pushToast({ type: 'success', title: 'Comment updated' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update comment',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    }
   };
 
   const handleToggleCommentLike = async (comment: PublishedAuCommentRecord) => {
-    const curr = commentLikes[comment.id] || {
-      count: comment.likesCount || 0,
-      likedByMe: false,
-    };
-    const nextCount = Math.max(0, curr.count + (curr.likedByMe ? -1 : 1));
-    const nowLiked = await toggleCommentLike(
-      au.id,
-      comment.id,
-      authUser.uid,
-      curr.likedByMe,
-      nextCount
-    );
-    setCommentLikes((prev) => ({
-      ...prev,
-      [comment.id]: { count: nextCount, likedByMe: nowLiked },
-    }));
+    if (likingCommentId === comment.id) return;
+    setLikingCommentId(comment.id);
+    try {
+      const curr = commentLikes[comment.id] || {
+        count: comment.likesCount || 0,
+        likedByMe: false,
+      };
+      const nextCount = Math.max(0, curr.count + (curr.likedByMe ? -1 : 1));
+      const nowLiked = await toggleCommentLike(
+        au.id,
+        comment.id,
+        authUser.uid,
+        curr.likedByMe,
+        nextCount
+      );
+      setCommentLikes((prev) => ({
+        ...prev,
+        [comment.id]: { count: nextCount, likedByMe: nowLiked },
+      }));
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update comment like',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setLikingCommentId(null);
+    }
   };
 
   const handlePinComment = async (comment: PublishedAuCommentRecord) => {
-    await pinPublishedAuComment(au.id, comment.id, !comment.pinned);
-    setComments((prev) =>
-      prev.map((c) => (c.id === comment.id ? { ...c, pinned: !comment.pinned } : c))
-    );
+    try {
+      await pinPublishedAuComment(au.id, comment.id, !comment.pinned);
+      setComments((prev) =>
+        prev.map((c) => (c.id === comment.id ? { ...c, pinned: !comment.pinned } : c))
+      );
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not update pin status',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    }
   };
 
   const handleDeleteComment = async (commentId: string) => {
-    await deletePublishedAuComment(au.id, commentId);
-    setComments((prev) => prev.filter((c) => c.id !== commentId));
-    await bumpAuCounter(au.id, 'commentsCount', Math.max(0, comments.length - 1));
+    try {
+      await deletePublishedAuComment(au.id, commentId);
+      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      onUpdated?.();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not delete comment',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    }
   };
 
   const handleUnpublish = async () => {
@@ -611,8 +928,12 @@ export function OnlineAuReaderModal({
       pushToast({ type: 'info', title: 'Unpublished AU from Explore' });
       onDeleted(au.id);
       onClose();
-    } catch {
-      pushToast({ type: 'error', title: 'Failed to unpublish AU' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Failed to unpublish AU',
+        message: getFriendlyProfileErrorMessage(err),
+      });
     } finally {
       setDeletingAu(false);
     }
@@ -639,10 +960,48 @@ export function OnlineAuReaderModal({
       setShowReviewPanel(false);
       pushToast({ type: 'success', title: 'Review & rating published!' });
       onUpdated?.();
-    } catch {
-      pushToast({ type: 'error', title: 'Could not save review' });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not save review',
+        message: getFriendlyProfileErrorMessage(err),
+      });
     } finally {
       setSavingReview(false);
+    }
+  };
+
+  const handleToggleHelpfulReview = async (review: AuReviewRecord) => {
+    if (review.userId === authUser.uid) {
+      pushToast({ type: 'warning', title: 'You cannot vote on your own review' });
+      return;
+    }
+    if (votingHelpfulId === review.userId) return;
+    setVotingHelpfulId(review.userId);
+    const currentlyVoted = Boolean(helpfulVotesByAuthor[review.userId]);
+    try {
+      const nextVoted = await toggleReviewHelpful({
+        publishId: au.id,
+        reviewUserId: review.userId,
+        voterUid: authUser.uid,
+        currentlyVoted,
+      });
+      setHelpfulVotesByAuthor((prev) => ({ ...prev, [review.userId]: nextVoted }));
+      setReviews((prev) =>
+        prev.map((r) =>
+          r.userId === review.userId
+            ? { ...r, helpfulCount: Math.max(0, (r.helpfulCount || 0) + (nextVoted ? 1 : -1)) }
+            : r
+        )
+      );
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Could not record helpful vote',
+        message: getFriendlyProfileErrorMessage(err),
+      });
+    } finally {
+      setVotingHelpfulId(null);
     }
   };
 
@@ -889,8 +1248,9 @@ export function OnlineAuReaderModal({
             {au.authorId !== authUser.uid && (
               <button
                 type="button"
+                disabled={savingFollow}
                 onClick={handleToggleFollow}
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border disabled:opacity-50 ${
                   followingAuthor
                     ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
                     : requestedAuthor
@@ -938,8 +1298,9 @@ export function OnlineAuReaderModal({
 
           <button
             type="button"
+            disabled={savingLike}
             onClick={handleToggleLike}
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
+            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1 disabled:opacity-50 ${
               likedByMe
                 ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
                 : 'border-white/15 hover:border-rose-400 text-slate-200'
@@ -952,8 +1313,9 @@ export function OnlineAuReaderModal({
 
           <button
             type="button"
+            disabled={savingFav}
             onClick={handleToggleFavorite}
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
+            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1 disabled:opacity-50 ${
               favoritedByMe
                 ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
                 : 'border-white/15 hover:border-amber-400 text-slate-200'
@@ -966,8 +1328,9 @@ export function OnlineAuReaderModal({
 
           <button
             type="button"
+            disabled={savingRepost}
             onClick={handleToggleRepost}
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
+            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1 disabled:opacity-50 ${
               repostedByMe
                 ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
                 : 'border-white/15 hover:border-emerald-400 text-slate-200'
@@ -980,8 +1343,9 @@ export function OnlineAuReaderModal({
 
           <button
             type="button"
+            disabled={savingBookmark}
             onClick={handleToggleBookmark}
-            className={`p-2 rounded-xl border ${
+            className={`p-2 rounded-xl border disabled:opacity-50 ${
               bookmarkedByMe
                 ? 'border-sky-400 bg-sky-500/15 text-sky-300'
                 : 'border-white/15 text-slate-300 hover:border-sky-400'
@@ -1046,27 +1410,76 @@ export function OnlineAuReaderModal({
         </div>
       </div>
 
+      {/* Series Previous / Next Chapter Navigation Bar */}
+      {au.seriesTitle && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="px-4 sm:px-6 py-2 border-b border-white/10 bg-[#0D162B]/80 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+        >
+          <span className="text-sky-300 font-semibold truncate">
+            Series: {au.seriesTitle}
+            {au.chapterNumber ? ` · Ch. ${au.chapterNumber}` : ''}
+            {seriesChapters.length > 1 ? ` of ${seriesChapters.length}` : ''}
+          </span>
+          {seriesChapters.length > 1 && onSelectAu && (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!prevChapter}
+                onClick={() => prevChapter && onSelectAu(prevChapter)}
+                className="px-2.5 py-1 rounded-lg border border-white/15 hover:border-sky-400 disabled:opacity-35 inline-flex items-center gap-1"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Prev Ch.
+              </button>
+              <button
+                type="button"
+                disabled={!nextChapter}
+                onClick={() => nextChapter && onSelectAu(nextChapter)}
+                className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 hover:bg-sky-500/30 disabled:opacity-35 inline-flex items-center gap-1"
+              >
+                Next Ch.
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Reader & Comments */}
       <div
         onClick={(e) => e.stopPropagation()}
         className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden"
       >
         <div
+          ref={scrollContainerRef}
           onScroll={(e) => {
-            if (au.isDraft || completedTrackedRef.current === au.id) return;
             const el = e.currentTarget;
+            const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+            const pct = Math.min(100, Math.max(0, Math.round((el.scrollTop / maxScroll) * 100)));
+            const nowMs = Date.now();
+            if (warningAccepted && readerMode === 'scroll' && nowMs - lastProgressSavedAtRef.current > 800) {
+              lastProgressSavedAtRef.current = nowMs;
+              saveReadingProgress(authUser.uid, {
+                publishId: au.id,
+                title: au.title,
+                authorName: displayAuthorName,
+                coverColor: au.coverColor,
+                coverImageUrl: au.coverImageUrl,
+                panelIndex: Math.min(
+                  Math.max(0, sortedPanels.length - 1),
+                  Math.floor((pct / 100) * sortedPanels.length)
+                ),
+                totalPanels: Math.max(1, sortedPanels.length),
+                scrollPct: pct,
+                readMode: 'scroll',
+                updatedAt: new Date().toISOString(),
+              });
+            }
+            if (!warningAccepted || au.isDraft) return;
             const ratio = (el.scrollTop + el.clientHeight) / Math.max(1, el.scrollHeight);
             if (ratio >= 0.82) {
-              completedTrackedRef.current = au.id;
-              recordStoryAnalyticsEvent({
-                authorId: au.authorId,
-                auId: au.id,
-                auTitle: au.title,
-                event: 'complete',
-              }).catch(() => undefined);
-              recordReaderCompletion(authUser.uid, au.id, au.chapterCount || 1).catch(
-                () => undefined
-              );
+              triggerCompletionOnce(au);
             }
           }}
           className="flex-1 overflow-y-auto p-4 sm:p-8 flex flex-col items-center"
@@ -1143,21 +1556,8 @@ export function OnlineAuReaderModal({
                 onClick={() => {
                   const next = Math.min(sortedPanels.length - 1, safeSlideIdx + 1);
                   setSlideIdx(next);
-                  if (
-                    !au.isDraft &&
-                    next >= sortedPanels.length - 1 &&
-                    completedTrackedRef.current !== au.id
-                  ) {
-                    completedTrackedRef.current = au.id;
-                    recordStoryAnalyticsEvent({
-                      authorId: au.authorId,
-                      auId: au.id,
-                      auTitle: au.title,
-                      event: 'complete',
-                    }).catch(() => undefined);
-                    recordReaderCompletion(authUser.uid, au.id, au.chapterCount || 1).catch(
-                      () => undefined
-                    );
+                  if (next >= sortedPanels.length - 1) {
+                    triggerCompletionOnce(au);
                   }
                 }}
                 className="p-2.5 sm:p-3 rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-30 shrink-0"
@@ -1263,9 +1663,40 @@ export function OnlineAuReaderModal({
               )}
 
               {reviews.length > 0 && !showReviewPanel && (
-                <div className="text-[11px] text-slate-400 line-clamp-2 italic">
-                  &ldquo;{reviews[0].reviewText || `${reviews[0].rating}/5 rating`}&rdquo; —{' '}
-                  {reviews[0].authorName}
+                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                  {reviews.slice(0, 5).map((rev) => {
+                    const voted = Boolean(helpfulVotesByAuthor[rev.userId]);
+                    const isMine = rev.userId === authUser.uid;
+                    return (
+                      <div
+                        key={rev.userId}
+                        className="p-2 rounded-lg bg-white/[0.03] border border-white/10 text-[11px] space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-200 truncate">
+                            {rev.authorName} · {rev.rating}/5★
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isMine || votingHelpfulId === rev.userId}
+                            onClick={() => handleToggleHelpfulReview(rev)}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold disabled:opacity-50 ${
+                              voted
+                                ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                                : 'border-white/15 text-slate-400 hover:text-sky-300 hover:border-sky-400'
+                            }`}
+                            title={isMine ? 'Your review' : 'Mark review helpful'}
+                          >
+                            <ThumbsUp className="w-2.5 h-2.5" />
+                            <span>Helpful ({rev.helpfulCount || 0})</span>
+                          </button>
+                        </div>
+                        {rev.reviewText && (
+                          <p className="text-slate-300 line-clamp-2">{rev.reviewText}</p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1295,6 +1726,11 @@ export function OnlineAuReaderModal({
                 <Lock className="w-3.5 h-3.5 shrink-0" />
                 Comments are locked by moderation.
               </div>
+            ) : commentingRestricted ? (
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-400/30 text-[11px] text-rose-200 flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                Commenting is restricted on your account. Review Appeals &amp; Safety.
+              </div>
             ) : !canCommentByPrivacy ? (
               <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-400/30 text-[11px] text-sky-200 flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 shrink-0" />
@@ -1311,7 +1747,7 @@ export function OnlineAuReaderModal({
           </div>
 
           {/* Comment Composer + Emoji Bar + Reply Indicator */}
-          {!au.commentsLocked && !au.interactionsDisabled && canCommentByPrivacy && (
+          {!au.commentsLocked && !au.interactionsDisabled && !commentingRestricted && canCommentByPrivacy && (
             <form onSubmit={handlePostComment} className="p-3 border-t border-white/10 space-y-2">
               {replyTo && (
                 <div className="flex items-center justify-between text-[11px] text-sky-300 bg-sky-500/10 px-2.5 py-1 rounded-lg">

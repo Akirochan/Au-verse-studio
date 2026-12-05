@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   CopyPlus,
   Eye,
   FileEdit,
   Globe,
   ImagePlus,
+  Layers,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ import { readAndCompressImage } from '../../lib/imageUtils';
 import {
   AuStoryStatus,
   AuVisibility,
+  isStaffRole,
   PublicProfileRecord,
   ReadingDirection,
 } from '../../types/moderation';
@@ -55,6 +58,8 @@ export function PublishAuModal({
   myProfile,
   categories,
   publishedAus = [],
+  publishingRestricted = false,
+  restrictionReason,
   onPublished,
 }: {
   authUser: { uid: string; displayName: string | null; email: string | null; photoURL: string | null };
@@ -62,6 +67,8 @@ export function PublishAuModal({
   myProfile?: PublicProfileRecord | null;
   categories?: string[];
   publishedAus?: PublishedAuRecord[];
+  publishingRestricted?: boolean;
+  restrictionReason?: string | null;
   onPublished: () => void;
 }) {
   const {
@@ -91,10 +98,24 @@ export function PublishAuModal({
   const [readingDirection, setReadingDirection] = useState<ReadingDirection>('ltr');
   const [language, setLanguage] = useState('English');
   const [chapterCount, setChapterCount] = useState(1);
+  const [seriesTitle, setSeriesTitle] = useState('');
+  const [chapterNumber, setChapterNumber] = useState(1);
   const [scheduledPublishAt, setScheduledPublishAt] = useState('');
   const [isDraft, setIsDraft] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [publishing, setPublishing] = useState(false);
+
+  const existingSeriesTitles = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of publishedAus) {
+      if (a.authorId === authUser.uid && a.seriesTitle?.trim()) {
+        set.add(a.seriesTitle.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [authUser.uid, publishedAus]);
+
+  const isPublishBlocked = publishingRestricted && !isStaffRole(userRole);
 
   const initializedKeyRef = useRef<string | null>(null);
 
@@ -151,6 +172,8 @@ export function PublishAuModal({
       setReadingDirection(existing.readingDirection || 'ltr');
       setLanguage(existing.language || 'English');
       setChapterCount(Math.max(1, existing.chapterCount || Math.ceil(project.panels.length / 4)));
+      setSeriesTitle(existing.seriesTitle || '');
+      setChapterNumber(Math.max(1, existing.chapterNumber || 1));
       setScheduledPublishAt(isoToLocalDatetimeInput(existing.scheduledPublishAt));
       setIsDraft(Boolean(existing.isDraft && !existingLiveAu));
       setShowPreview(false);
@@ -168,6 +191,8 @@ export function PublishAuModal({
       setReadingDirection('ltr');
       setLanguage('English');
       setChapterCount(Math.max(1, Math.ceil(project.panels.length / 4)));
+      setSeriesTitle('');
+      setChapterNumber(1);
       setScheduledPublishAt('');
       setIsDraft(false);
       setShowPreview(false);
@@ -204,6 +229,16 @@ export function PublishAuModal({
   };
 
   const executePublish = async (opts: { draft?: boolean; duplicateAsNew?: boolean } = {}) => {
+    if (isPublishBlocked) {
+      pushToast({
+        type: 'error',
+        title: 'Publishing restricted',
+        message:
+          restrictionReason ||
+          'Publishing privileges are currently restricted on your account. Review Appeals & Safety.',
+      });
+      return;
+    }
     if (visiblePanels.length === 0) {
       pushToast({
         type: 'error',
@@ -238,6 +273,11 @@ export function PublishAuModal({
           ? draftPublishId
           : livePublishId;
 
+      const cleanSeries = seriesTitle.trim();
+      const seriesId = cleanSeries
+        ? cleanId(`ser_${authUser.uid.slice(0, 8)}_${cleanSeries.toLowerCase()}`).slice(0, 100)
+        : undefined;
+
       const pubId = await publishProjectOnline({
         project,
         authorId: authUser.uid,
@@ -262,6 +302,9 @@ export function PublishAuModal({
         readingDirection,
         language,
         chapterCount,
+        seriesId,
+        seriesTitle: cleanSeries || undefined,
+        chapterNumber: cleanSeries ? Math.max(1, chapterNumber) : undefined,
         isDraft: saveAsDraft,
         scheduledPublishAt: scheduledIso,
         publishIdOverride,
@@ -373,6 +416,19 @@ export function PublishAuModal({
             }}
             className="flex-1 overflow-y-auto p-5 space-y-4"
           >
+            {isPublishBlocked && (
+              <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex items-start gap-2.5 text-xs text-rose-200">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-rose-300">Publishing Restricted</div>
+                  <p className="text-rose-200/90 mt-0.5">
+                    {restrictionReason ||
+                      'Your account currently has a publishing restriction. Open Appeals & Safety from the dashboard to review or appeal.'}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Author Strip */}
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0D1424] border border-slate-200 dark:border-white/10 flex items-center justify-between gap-3 text-xs">
               <div className="min-w-0">
@@ -653,6 +709,43 @@ export function PublishAuModal({
               </div>
             </div>
 
+            {/* Series & Chapter Linking */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs p-3 rounded-2xl bg-slate-50/80 dark:bg-[#0D1424]/70 border border-slate-200 dark:border-white/10">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-sky-400" />
+                  Series Name (Optional — links chapters with Prev/Next navigation)
+                </label>
+                <input
+                  list="auverse-series-list"
+                  maxLength={120}
+                  value={seriesTitle}
+                  onChange={(e) => setSeriesTitle(e.target.value)}
+                  placeholder="e.g. Midnight Express AU"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#081022] border border-slate-200 dark:border-white/10 outline-none focus:border-sky-500"
+                />
+                <datalist id="auverse-series-list">
+                  {existingSeriesTitles.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Chapter #
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={999}
+                  disabled={!seriesTitle.trim()}
+                  value={chapterNumber}
+                  onChange={(e) => setChapterNumber(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#081022] border border-slate-200 dark:border-white/10 outline-none disabled:opacity-45"
+                />
+              </div>
+            </div>
+
             <div className="pt-3 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5 text-sky-400" />
@@ -661,18 +754,18 @@ export function PublishAuModal({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={publishing}
+                  disabled={publishing || isPublishBlocked}
                   onClick={() => executePublish({ draft: true })}
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400 flex items-center gap-1.5"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400 disabled:opacity-45 flex items-center gap-1.5"
                 >
                   <FileEdit className="w-3.5 h-3.5" />
                   Save Draft
                 </button>
                 <button
                   type="button"
-                  disabled={publishing}
+                  disabled={publishing || isPublishBlocked}
                   onClick={() => executePublish({ duplicateAsNew: true, draft: false })}
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400 flex items-center gap-1.5"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 text-xs font-semibold hover:border-sky-400 disabled:opacity-45 flex items-center gap-1.5"
                   title="Publish as a separate standalone AU entry"
                 >
                   <CopyPlus className="w-3.5 h-3.5" />
@@ -680,7 +773,7 @@ export function PublishAuModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={publishing}
+                  disabled={publishing || isPublishBlocked}
                   className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
                 >
                   <Globe className="w-3.5 h-3.5" />

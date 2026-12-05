@@ -69,6 +69,12 @@ function emptyWriterStats(userId: string): WriterStatsRecord {
     monthlyViews: {},
     monthlyReads: {},
     monthlyEngagement: {},
+    dailyViews: {},
+    dailyReads: {},
+    dailyLikes: {},
+    weeklyViews: {},
+    weeklyReads: {},
+    weeklyLikes: {},
     auReads: {},
     auShares: {},
     auCompletions: {},
@@ -130,6 +136,12 @@ export function mapWriterStats(userId: string, data: Record<string, unknown>): W
     monthlyViews: toNumberMap(data.monthlyViews),
     monthlyReads: toNumberMap(data.monthlyReads),
     monthlyEngagement: toNumberMap(data.monthlyEngagement),
+    dailyViews: toNumberMap(data.dailyViews),
+    dailyReads: toNumberMap(data.dailyReads),
+    dailyLikes: toNumberMap(data.dailyLikes),
+    weeklyViews: toNumberMap(data.weeklyViews),
+    weeklyReads: toNumberMap(data.weeklyReads),
+    weeklyLikes: toNumberMap(data.weeklyLikes),
     auReads: toNumberMap(data.auReads),
     auShares: toNumberMap(data.auShares),
     auCompletions: toNumberMap(data.auCompletions),
@@ -257,18 +269,42 @@ const REGION_CODE_MAP: Record<string, string> = {
   MX: 'Mexico',
 };
 
+function utcDayKey(now = new Date()): string {
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(now.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function utcWeekKey(now = new Date()): string {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400_000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+function utcMonthKey(now = new Date()): string {
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 function detectAudienceBucket(): {
   country: string;
   device: 'mobile' | 'desktop';
   hourKey: string;
   weekdayKey: string;
   monthKey: string;
+  dayKey: string;
+  weekKey: string;
 } {
   const now = new Date();
-  const hourKey = `h${String(now.getHours()).padStart(2, '0')}`;
+  const hourKey = `h${String(now.getUTCHours()).padStart(2, '0')}`;
   const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const weekdayKey = weekdays[now.getDay()] || 'Mon';
-  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const weekdayKey = weekdays[now.getUTCDay()] || 'Mon';
+  const monthKey = utcMonthKey(now);
+  const dayKey = utcDayKey(now);
+  const weekKey = utcWeekKey(now);
 
   let device: 'mobile' | 'desktop' = 'desktop';
   let country = 'International';
@@ -303,6 +339,8 @@ function detectAudienceBucket(): {
     hourKey,
     weekdayKey,
     monthKey,
+    dayKey,
+    weekKey,
   };
 }
 
@@ -359,7 +397,7 @@ export async function recordStoryAnalyticsEvent(input: {
     recentViewStamps.set(key, Date.now());
   }
 
-  const { country, device, hourKey, weekdayKey, monthKey } = detectAudienceBucket();
+  const { country, device, hourKey, weekdayKey, monthKey, dayKey, weekKey } = detectAudienceBucket();
   const cleanAu = input.auId ? cleanId(input.auId) : '';
   const updatePayload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
@@ -375,17 +413,21 @@ export async function recordStoryAnalyticsEvent(input: {
       updatePayload[`hourlyBuckets.${hourKey}`] = increment(1);
       updatePayload[`weekdayBuckets.${weekdayKey}`] = increment(1);
       updatePayload[`monthlyViews.${monthKey}`] = increment(1);
+      updatePayload[`dailyViews.${dayKey}`] = increment(1);
+      updatePayload[`weeklyViews.${weekKey}`] = increment(1);
       if (readerStatus.isNewUnique) updatePayload.totalUniqueReaders = increment(1);
       if (readerStatus.isReturning) updatePayload.returningReaders = increment(1);
       if (cleanAu) updatePayload[`auReads.${cleanAu}`] = increment(1);
       break;
     }
     case 'read_progress': {
-      const mins = Math.max(1, Math.min(30, Math.round(input.readMinutesDelta || 1)));
+      const mins = Math.max(1, Math.min(10, Math.round(input.readMinutesDelta || 1)));
       updatePayload.reads = increment(1);
       updatePayload.readsThisMonth = increment(1);
       updatePayload.readTimeTotalMinutes = increment(mins);
       updatePayload[`monthlyReads.${monthKey}`] = increment(1);
+      updatePayload[`dailyReads.${dayKey}`] = increment(1);
+      updatePayload[`weeklyReads.${weekKey}`] = increment(1);
       break;
     }
     case 'complete': {
@@ -396,10 +438,11 @@ export async function recordStoryAnalyticsEvent(input: {
     case 'like': {
       updatePayload.likes = increment(1);
       updatePayload[`monthlyEngagement.${monthKey}`] = increment(1);
+      updatePayload[`dailyLikes.${dayKey}`] = increment(1);
+      updatePayload[`weeklyLikes.${weekKey}`] = increment(1);
       break;
     }
     case 'unlike': {
-      // Keep counters non-negative; server-computed AU baseline remains authoritative
       break;
     }
     case 'favorite': {
@@ -443,6 +486,18 @@ export async function recordStoryAnalyticsEvent(input: {
   if (Object.keys(updatePayload).length <= 1) return;
 
   const ref = doc(db, 'writer_stats', authorId);
+  const initialDocPayload = () =>
+    buildInitialStatsDocument(authorId, input.event, {
+      country,
+      device,
+      hourKey,
+      weekdayKey,
+      monthKey,
+      dayKey,
+      weekKey,
+      auId: cleanAu,
+      readMinutesDelta: input.readMinutesDelta,
+    });
   try {
     await updateDoc(ref, updatePayload);
     invalidateWriterStatsCache(authorId);
@@ -451,18 +506,13 @@ export async function recordStoryAnalyticsEvent(input: {
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code: unknown }).code)
         : '';
-    if (code === 'not-found') {
+    if (code === 'not-found' || code === 'permission-denied') {
       try {
-        await setDoc(ref, buildInitialStatsDocument(authorId, input.event, {
-          country,
-          device,
-          hourKey,
-          weekdayKey,
-          monthKey,
-          auId: cleanAu,
-          readMinutesDelta: input.readMinutesDelta,
-        }));
-        invalidateWriterStatsCache(authorId);
+        const existingSnap = await getDoc(ref).catch(() => null);
+        if (existingSnap && !existingSnap.exists()) {
+          await setDoc(ref, initialDocPayload());
+          invalidateWriterStatsCache(authorId);
+        }
       } catch {
         // Non-blocking telemetry
       }
@@ -479,6 +529,8 @@ function buildInitialStatsDocument(
     hourKey: string;
     weekdayKey: string;
     monthKey: string;
+    dayKey: string;
+    weekKey: string;
     auId: string;
     readMinutesDelta?: number;
   }
@@ -491,7 +543,7 @@ function buildInitialStatsDocument(
     reads: event === 'read_progress' ? 1 : 0,
     completedReads: event === 'complete' ? 1 : 0,
     readTimeTotalMinutes:
-      event === 'read_progress' ? Math.max(1, Math.round(meta.readMinutesDelta || 1)) : 0,
+      event === 'read_progress' ? Math.max(1, Math.min(10, Math.round(meta.readMinutesDelta || 1))) : 0,
     likes: event === 'like' ? 1 : 0,
     favorites: event === 'favorite' ? 1 : 0,
     reposts: event === 'repost' ? 1 : 0,
@@ -518,6 +570,12 @@ function buildInitialStatsDocument(
       event === 'follow'
         ? { [meta.monthKey]: 1 }
         : {},
+    dailyViews: event === 'view' ? { [meta.dayKey]: 1 } : {},
+    dailyReads: event === 'read_progress' ? { [meta.dayKey]: 1 } : {},
+    dailyLikes: event === 'like' ? { [meta.dayKey]: 1 } : {},
+    weeklyViews: event === 'view' ? { [meta.weekKey]: 1 } : {},
+    weeklyReads: event === 'read_progress' ? { [meta.weekKey]: 1 } : {},
+    weeklyLikes: event === 'like' ? { [meta.weekKey]: 1 } : {},
     auReads: event === 'view' && meta.auId ? { [meta.auId]: 1 } : {},
     auShares: event === 'share' && meta.auId ? { [meta.auId]: 1 } : {},
     auCompletions: event === 'complete' && meta.auId ? { [meta.auId]: 1 } : {},
@@ -539,17 +597,8 @@ export async function saveWriterStatsPrivacy(
   const ref = doc(db, 'writer_stats', clean);
 
   try {
-    await updateDoc(ref, {
-      visibility: cleaned.overall,
-      sectionPrivacy: cleaned,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code: unknown }).code)
-        : '';
-    if (code === 'not-found') {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
       await setDoc(ref, {
         ...emptyWriterStats(clean),
         visibility: cleaned.overall,
@@ -558,8 +607,14 @@ export async function saveWriterStatsPrivacy(
         updatedAt: serverTimestamp(),
       });
     } else {
-      handleFirestoreError(error, OperationType.WRITE, `writer_stats/${clean}`);
+      await updateDoc(ref, {
+        visibility: cleaned.overall,
+        sectionPrivacy: cleaned,
+        updatedAt: serverTimestamp(),
+      });
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `writer_stats/${clean}`);
   }
   invalidateWriterStatsCache(clean);
   return cleaned;
@@ -597,20 +652,19 @@ export async function syncAuthorBaselineToWriterStats(
 
   const ref = doc(db, 'writer_stats', clean);
   try {
-    await updateDoc(ref, payload);
-  } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code: unknown }).code)
-        : '';
-    if (code === 'not-found') {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
       await setDoc(ref, {
         ...emptyWriterStats(clean),
         ...payload,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      }).catch(() => undefined);
+      });
+    } else {
+      await updateDoc(ref, payload);
     }
+  } catch {
+    // Non-blocking telemetry baseline sync
   }
   invalidateWriterStatsCache(clean);
 }
@@ -699,12 +753,12 @@ export function computeWriterStatistics(input: {
   const totalPublishedAUs = publishedLiveAus.length;
   const totalChapters = Math.max(totalChaptersFromAus, statsDoc?.totalChaptersCount || 0);
 
-  // Reads: tracked reads or estimated from views when AUs have historical views
-  const recordedReads = statsDoc?.reads || 0;
-  const totalReads =
-    recordedReads > 0
-      ? Math.max(recordedReads, statsDoc?.completedReads || 0)
-      : Math.round(totalViews * 0.68);
+  // Real tracked reads only (never fabricated from view percentages)
+  const auCompletedReads = publishedLiveAus.reduce(
+    (sum, a) => sum + Math.max(0, a.completedReadsCount || 0),
+    0
+  );
+  const totalReads = Math.max(statsDoc?.reads || 0, statsDoc?.completedReads || 0, auCompletedReads);
 
   // Draft count (strictly owner-only)
   let draftCount = 0;
@@ -724,13 +778,12 @@ export function computeWriterStatistics(input: {
       ? Number((statsDoc.readTimeTotalMinutes / statsDoc.reads).toFixed(1))
       : Number(avgEstimatedPerAu.toFixed(1));
 
-  // Completion Rate
+  // Real Completion Rate from tracked completions vs reads
+  const trackedCompletions = Math.max(statsDoc?.completedReads || 0, auCompletedReads);
   const completionRate =
-    statsDoc && statsDoc.completedReads > 0 && totalReads > 0
-      ? Math.min(100, Math.round((statsDoc.completedReads / totalReads) * 100))
-      : totalViews > 0
-        ? Math.min(92, Math.max(38, Math.round(((totalLikes + totalFavorites + totalViews * 0.48) / Math.max(1, totalViews)) * 100)))
-        : 0;
+    totalReads > 0 && trackedCompletions > 0
+      ? Math.min(100, Math.round((trackedCompletions / Math.max(1, totalReads)) * 100))
+      : 0;
 
   const chapDivisor = Math.max(1, totalChapters);
   const avgLikesPerChapter = totalChapters > 0 ? Number((totalLikes / chapDivisor).toFixed(1)) : 0;
@@ -758,9 +811,7 @@ export function computeWriterStatistics(input: {
   const readerReturnRate =
     statsDoc && statsDoc.totalUniqueReaders > 0
       ? Math.min(100, Math.round((statsDoc.returningReaders / statsDoc.totalUniqueReaders) * 100))
-      : totalViews > 12
-        ? Math.min(68, Math.round(((totalFavorites * 2 + totalReposts * 2) / Math.max(1, totalViews)) * 100 + 18))
-        : 0;
+      : 0;
 
   // Audience: Top Countries
   const rawCountries = statsDoc?.countryBuckets || {};

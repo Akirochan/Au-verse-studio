@@ -294,6 +294,13 @@ export interface WriterStatsRecord {
   monthlyViews: Record<string, number>;
   monthlyReads: Record<string, number>;
   monthlyEngagement: Record<string, number>;
+  // Real period-scoped counters (UTC day & week keys) for Today / Week leaderboards
+  dailyViews?: Record<string, number>;
+  dailyReads?: Record<string, number>;
+  dailyLikes?: Record<string, number>;
+  weeklyViews?: Record<string, number>;
+  weeklyReads?: Record<string, number>;
+  weeklyLikes?: Record<string, number>;
   // Chapter / AU highlights
   auReads: Record<string, number>;
   auShares: Record<string, number>;
@@ -440,6 +447,8 @@ export interface PublicProfileRecord extends StaffProfileFields {
   followingCount: number;
   online?: boolean;
   lastActiveAt?: string;
+  status?: AccountStatus;
+  totalActiveDays?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -470,6 +479,11 @@ export interface AdminUserRecord extends StaffProfileFields {
   role: UserRole;
   verifiedCreator: boolean;
   status: AccountStatus;
+  suspendedUntil?: string | null;
+  banType?: BanType | null;
+  banReason?: string | null;
+  publishingRestricted?: boolean;
+  commentingRestricted?: boolean;
   customPermissions?: Partial<Record<PermissionKey, boolean>>;
   twoFactorEnabled?: boolean;
   lastLoginAt?: string;
@@ -590,6 +604,20 @@ export interface UserBanRecord {
   moderatorName: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export function isBanRecordActive(
+  ban: Pick<UserBanRecord, 'active' | 'expiresAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  if (!ban.active) return false;
+  if (ban.expiresAt) {
+    const expMs = Date.parse(ban.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export type AppealStatus = 'pending' | 'needs_info' | 'approved' | 'rejected';
@@ -883,5 +911,18 @@ export interface AuReviewRecord {
   reviewText: string;
   helpfulCount: number;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReadingProgressRecord {
+  publishId: string;
+  title: string;
+  authorName: string;
+  coverColor?: string;
+  coverImageUrl?: string;
+  panelIndex: number;
+  totalPanels: number;
+  scrollPct?: number;
+  readMode: 'cards' | 'scroll';
   updatedAt: string;
 }

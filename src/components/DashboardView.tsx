@@ -4,6 +4,7 @@ import {
   Archive,
   BarChart3,
   Bell,
+  BookMarked,
   BookOpen,
   Copy,
   Download,
@@ -11,6 +12,7 @@ import {
   Flag,
   FolderPlus,
   Globe,
+  Hash,
   Heart,
   Layers,
   LifeBuoy,
@@ -33,6 +35,7 @@ import {
   Upload,
   User as UserIcon,
   Users,
+  X,
 } from 'lucide-react';
 import { DashboardFilter, useStudioStore } from '../store/useStudioStore';
 import { Project } from '../types/studio';
@@ -40,6 +43,7 @@ import { AnnouncementRecord, PublishedAuRecord, UserRole } from '../lib/firestor
 import {
   isStaffRole,
   PublicProfileRecord,
+  ReadingProgressRecord,
   WebsiteSettingsRecord,
 } from '../types/moderation';
 import { AuthorAnalyticsView } from './AuthorAnalyticsView';
@@ -79,6 +83,7 @@ export function DashboardView({
   userRole,
   isAdmin,
   myProfile,
+  myFollowingIds,
   publicProfiles,
   websiteSettings,
   unreadNotificationsCount,
@@ -100,6 +105,7 @@ export function DashboardView({
   userRole: UserRole;
   isAdmin: boolean;
   myProfile: PublicProfileRecord | null;
+  myFollowingIds?: Set<string>;
   publicProfiles: Record<string, PublicProfileRecord>;
   websiteSettings: WebsiteSettingsRecord | null;
   unreadNotificationsCount: number;
@@ -140,6 +146,16 @@ export function DashboardView({
   const [selectedFolderId, setSelectedFolderId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [exploreCategory, setExploreCategory] = useState<string>('all');
+  const [exploreFollowingOnly, setExploreFollowingOnly] = useState(false);
+  const [hideTriggerWarnings, setHideTriggerWarnings] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('auverse_hide_tw_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [selectedTag, setSelectedTag] = useState<string>('');
+  const [readingProgressList, setReadingProgressList] = useState<ReadingProgressRecord[]>([]);
   const [sortBy, setSortBy] = useState<'updated' | 'name' | 'panels'>('updated');
   const [newFolderName, setNewFolderName] = useState('');
   const [showFolderInput, setShowFolderInput] = useState(false);
@@ -148,6 +164,29 @@ export function DashboardView({
   const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const loadProgress = () => {
+      try {
+        const raw = localStorage.getItem(`auverse_read_progress_v1_${authUser.uid}`);
+        const parsed = raw ? (JSON.parse(raw) as ReadingProgressRecord[]) : [];
+        setReadingProgressList(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        setReadingProgressList([]);
+      }
+    };
+    loadProgress();
+    window.addEventListener('auverse:reading-progress-updated', loadProgress);
+    return () => window.removeEventListener('auverse:reading-progress-updated', loadProgress);
+  }, [authUser.uid]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('auverse_hide_tw_v1', hideTriggerWarnings ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+  }, [hideTriggerWarnings]);
 
   useEffect(() => {
     const onScrollTop = () => {
@@ -799,6 +838,40 @@ export function DashboardView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExploreFollowingOnly((v) => !v)}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                      exploreFollowingOnly
+                        ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                        : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 hover:border-sky-400'
+                    }`}
+                  >
+                    Following
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHideTriggerWarnings((v) => !v)}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                      hideTriggerWarnings
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                        : 'border-slate-200 dark:border-white/10 bg-white dark:bg-[#0D1424] text-slate-600 dark:text-slate-300 hover:border-amber-400'
+                    }`}
+                    title="Hide AUs marked with Content / Trigger Warnings"
+                  >
+                    {hideTriggerWarnings ? 'TW Hidden' : 'Hide TW'}
+                  </button>
+                  {selectedTag && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTag('')}
+                      className="px-2.5 py-2 rounded-xl text-xs font-semibold border border-sky-500/50 bg-sky-500/15 text-sky-600 dark:text-sky-300 inline-flex items-center gap-1"
+                    >
+                      <Hash className="w-3 h-3" />
+                      <span>{selectedTag}</span>
+                      <X className="w-3 h-3 ml-0.5" />
+                    </button>
+                  )}
                   <select
                     value={exploreCategory}
                     onChange={(e) => setExploreCategory(e.target.value)}
@@ -831,6 +904,16 @@ export function DashboardView({
               </div>
 
               {(() => {
+                const auById = new Map<string, PublishedAuRecord>();
+                for (const au of publishedAus) auById.set(au.id, au);
+                const continueItems = readingProgressList
+                  .map((p) => ({ progress: p, au: auById.get(p.publishId) }))
+                  .filter(
+                    (entry): entry is { progress: ReadingProgressRecord; au: PublishedAuRecord } =>
+                      Boolean(entry.au)
+                  )
+                  .slice(0, 6);
+
                 const q = searchQuery.trim().toLowerCase();
                 const matchingCreators = q
                   ? Object.values(publicProfiles)
@@ -844,11 +927,22 @@ export function DashboardView({
 
                 const visibleOnline = publicFeedAus
                   .filter((au) => exploreCategory === 'all' || au.category === exploreCategory)
+                  .filter((au) => !exploreFollowingOnly || Boolean(myFollowingIds?.has(au.authorId)))
+                  .filter(
+                    (au) =>
+                      !hideTriggerWarnings || !au.triggerWarnings || au.triggerWarnings.length === 0
+                  )
+                  .filter(
+                    (au) =>
+                      !selectedTag ||
+                      au.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())
+                  )
                   .filter(
                     (au) =>
                       !q ||
                       au.title.toLowerCase().includes(q) ||
                       (au.subtitle || '').toLowerCase().includes(q) ||
+                      (au.seriesTitle || '').toLowerCase().includes(q) ||
                       au.authorName.toLowerCase().includes(q) ||
                       au.synopsis.toLowerCase().includes(q) ||
                       au.category.toLowerCase().includes(q) ||
@@ -857,6 +951,47 @@ export function DashboardView({
 
                 return (
                   <div className="space-y-6">
+                    {continueItems.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                          <BookMarked className="w-3.5 h-3.5 text-sky-400" />
+                          Continue Reading
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {continueItems.map(({ progress, au }) => {
+                            const pct = Math.min(
+                              100,
+                              Math.max(
+                                5,
+                                Math.round(
+                                  ((progress.panelIndex + 1) / Math.max(1, progress.totalPanels)) * 100
+                                )
+                              )
+                            );
+                            return (
+                              <button
+                                key={au.id}
+                                onClick={() => onReadPublishedAu(au)}
+                                className="p-3 rounded-2xl bg-white/90 dark:bg-[#0D1424]/85 border border-slate-200 dark:border-white/10 hover:border-sky-500/50 text-left space-y-2 transition-colors"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-bold truncate">{au.title}</span>
+                                  <span className="text-[11px] font-mono-nums text-sky-400 shrink-0">
+                                    {progress.panelIndex + 1}/{progress.totalPanels}
+                                  </span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                                  <div
+                                    className="h-full bg-sky-500 rounded-full transition-all"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     {matchingCreators.length > 0 && (
                       <div className="space-y-2">
                         <div className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
@@ -999,6 +1134,12 @@ export function DashboardView({
                               >
                                 {au.title}
                               </button>
+                              {au.seriesTitle && (
+                                <div className="text-[11px] font-semibold text-indigo-400 line-clamp-1 mt-0.5">
+                                  {au.seriesTitle}
+                                  {au.chapterNumber ? ` · Ch. ${au.chapterNumber}` : ''}
+                                </div>
+                              )}
                               {au.subtitle && (
                                 <div className="text-[11px] text-sky-400 line-clamp-1 mt-0.5">
                                   {au.subtitle}
@@ -1026,6 +1167,29 @@ export function DashboardView({
                               <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 line-clamp-2">
                                 {au.synopsis || 'Tap to read this alternate universe story.'}
                               </p>
+
+                              {au.tags && au.tags.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                                  {au.tags.slice(0, 3).map((tag) => (
+                                    <button
+                                      key={tag}
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedTag((prev) =>
+                                          prev.toLowerCase() === tag.toLowerCase() ? '' : tag
+                                        )
+                                      }
+                                      className={`text-[11px] hover:text-sky-400 transition-colors ${
+                                        selectedTag.toLowerCase() === tag.toLowerCase()
+                                          ? 'text-sky-400 font-semibold underline'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      #{tag}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
 
                               {au.triggerWarnings && au.triggerWarnings.length > 0 && (
                                 <div className="mt-2 text-[11px] text-amber-400 flex items-center gap-1">
