@@ -6,10 +6,12 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
+  Unsubscribe,
   updateDoc,
   where,
   writeBatch,
@@ -1319,6 +1321,36 @@ export async function listReportsAdmin(): Promise<ModerationReportRecord[]> {
   }
 }
 
+export function subscribeReportsAdmin(opts: {
+  maxDocs?: number;
+  onData: (reports: ModerationReportRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  const prioRank: Record<ReportPriority, number> = {
+    critical: 0,
+    high: 1,
+    medium: 2,
+    low: 3,
+  };
+  return onSnapshot(
+    query(collection(db, 'reports'), limit(opts.maxDocs ?? 250)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapReport(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => {
+          const pd = prioRank[a.priority] - prioRank[b.priority];
+          if (pd !== 0) return pd;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        });
+      opts.onData(list);
+    },
+    (err) => {
+      console.error('[subscribeReportsAdmin] Listener error:', err);
+      opts.onError?.(err);
+    }
+  );
+}
+
 export async function listMyReports(reporterUid: string): Promise<ModerationReportRecord[]> {
   const path = 'reports';
   try {
@@ -1894,6 +1926,26 @@ export async function listAppealsAdmin(): Promise<AppealRecord[]> {
   }
 }
 
+export function subscribeAppealsAdmin(opts: {
+  maxDocs?: number;
+  onData: (appeals: AppealRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'appeals'), limit(opts.maxDocs ?? 250)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapAppeal(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      opts.onData(list);
+    },
+    (err) => {
+      console.error('[subscribeAppealsAdmin] Listener error:', err);
+      opts.onError?.(err);
+    }
+  );
+}
+
 export async function listMyAppeals(uid: string): Promise<AppealRecord[]> {
   const path = 'appeals';
   try {
@@ -2272,6 +2324,42 @@ export async function listAdminNotifications(): Promise<AdminNotificationRecord[
   }
 }
 
+export function subscribeAdminNotifications(opts: {
+  maxDocs?: number;
+  onData: (notifications: AdminNotificationRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'admin_notifications'), limit(opts.maxDocs ?? 150)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            type: (data.type as AdminNotificationType) || 'system_issue',
+            severity:
+              data.severity === 'critical' || data.severity === 'warning'
+                ? data.severity
+                : 'info',
+            title: String(data.title || ''),
+            message: String(data.message || ''),
+            targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
+            read: Boolean(data.read),
+            archived: Boolean(data.archived),
+            createdAt: toIso(data.createdAt),
+          };
+        })
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      opts.onData(list);
+    },
+    (err) => {
+      console.error('[subscribeAdminNotifications] Listener error:', err);
+      opts.onError?.(err);
+    }
+  );
+}
+
 export async function markAdminNotification(
   notifId: string,
   patch: { read?: boolean; archived?: boolean }
@@ -2346,6 +2434,44 @@ export async function listAuditLogs(): Promise<AuditLogRecord[]> {
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeAuditLogsAdmin(opts: {
+  maxDocs?: number;
+  onData: (logs: AuditLogRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'audit_logs'), limit(opts.maxDocs ?? 200)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            actorId: String(data.actorId || ''),
+            actorName: String(data.actorName || 'Staff'),
+            actorRole: normalizeRole(data.actorRole),
+            action: String(data.action || ''),
+            targetType: (data.targetType as AuditLogRecord['targetType']) || 'settings',
+            targetId: String(data.targetId || ''),
+            targetLabel: String(data.targetLabel || ''),
+            reason: String(data.reason || ''),
+            result:
+              data.result === 'blocked' || data.result === 'failed'
+                ? data.result
+                : 'success',
+            createdAt: toIso(data.createdAt),
+          };
+        })
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      opts.onData(list);
+    },
+    (err) => {
+      console.error('[subscribeAuditLogsAdmin] Listener error:', err);
+      opts.onError?.(err);
+    }
+  );
 }
 
 export async function submitVerificationRequest(input: {
@@ -2449,6 +2575,45 @@ export async function listVerificationRequestsAdmin(): Promise<VerificationReque
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeVerificationRequestsAdmin(opts: {
+  maxDocs?: number;
+  onData: (requests: VerificationRequestRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'verification_requests'), limit(opts.maxDocs ?? 200)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            userId: String(data.userId || ''),
+            userName: String(data.userName || 'Creator'),
+            username: String(data.username || 'creator'),
+            portfolioUrl:
+              typeof data.portfolioUrl === 'string' ? data.portfolioUrl : undefined,
+            reason: String(data.reason || ''),
+            status:
+              data.status === 'approved' || data.status === 'rejected'
+                ? data.status
+                : 'pending',
+            reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+            reviewNote: typeof data.reviewNote === 'string' ? data.reviewNote : undefined,
+            createdAt: toIso(data.createdAt),
+            updatedAt: toIso(data.updatedAt),
+          };
+        })
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      opts.onData(list);
+    },
+    (err) => {
+      console.error('[subscribeVerificationRequestsAdmin] Listener error:', err);
+      opts.onError?.(err);
+    }
+  );
 }
 
 export async function reviewVerificationRequest(input: {

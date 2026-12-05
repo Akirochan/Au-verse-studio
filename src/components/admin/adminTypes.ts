@@ -2,6 +2,7 @@ import {
   AdminInviteRecord,
   AdminProjectSummary,
   AdminUserRecord,
+  LoginEventRecord,
   PublishedAuRecord,
   SupportTicketRecord,
   UserRole,
@@ -68,6 +69,9 @@ export interface AdminWorkspaceContext {
   refreshAll: () => Promise<void>;
   loading: boolean;
   users: AdminUserRecord[];
+  loginEvents: LoginEventRecord[];
+  lastLiveSyncAt: string | null;
+  liveConnected: boolean;
   invites: AdminInviteRecord[];
   publishedAus: PublishedAuRecord[];
   projects: AdminProjectSummary[];

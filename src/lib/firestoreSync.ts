@@ -1644,6 +1644,227 @@ export function subscribeUsersAdmin(opts: {
   };
 }
 
+export function subscribeAllUsersCollectionAdmin(opts: {
+  maxDocs?: number;
+  onData: (users: AdminUserRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  const q = query(collection(db, 'users'), limit(opts.maxDocs ?? 1000));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const users = snap.docs.map((d) =>
+        mapAdminUser(d.id, d.data() as Record<string, unknown>)
+      );
+      opts.onData(users);
+    },
+    (error) => {
+      console.error('[subscribeAllUsersCollectionAdmin] Listener error:', error);
+      opts.onError?.(error);
+    }
+  );
+}
+
+export function subscribePublicProfilesAdmin(opts: {
+  maxDocs?: number;
+  onData: (profiles: AdminUserRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  const q = query(collection(db, 'public_profiles'), limit(opts.maxDocs ?? 1000));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const mapped = mapAdminUser(d.id, {
+          ...data,
+          email: typeof data.email === 'string' ? data.email : '',
+        });
+        return {
+          ...mapped,
+          fromLoginLogOnly: true,
+        };
+      });
+      opts.onData(list);
+    },
+    (error) => {
+      console.error('[subscribePublicProfilesAdmin] Listener error:', error);
+      opts.onError?.(error);
+    }
+  );
+}
+
+export interface AdminUserHint {
+  uid: string;
+  displayName?: string;
+  email?: string;
+  photoURL?: string;
+  role?: UserRole;
+  createdAt?: string;
+}
+
+export function mergeAdminDirectoryRecords(input: {
+  users: AdminUserRecord[];
+  loginEvents?: LoginEventRecord[];
+  publicProfiles?: AdminUserRecord[];
+  extraHints?: AdminUserHint[];
+}): AdminUserRecord[] {
+  const byUid = new Map<string, AdminUserRecord>();
+
+  // 1. Canonical /users documents
+  for (const u of input.users) {
+    if (!u?.uid) continue;
+    byUid.set(u.uid, { ...u, fromLoginLogOnly: false });
+  }
+
+  // 2. /public_profiles records (fill gaps or surface legacy profile-only accounts)
+  for (const pub of input.publicProfiles || []) {
+    if (!pub?.uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(pub.uid)) continue;
+    const existing = byUid.get(pub.uid);
+    if (existing) {
+      byUid.set(pub.uid, {
+        ...existing,
+        displayName: existing.displayName || pub.displayName,
+        username: existing.username || pub.username,
+        photoURL: existing.photoURL || pub.photoURL,
+        bannerUrl: existing.bannerUrl || pub.bannerUrl,
+        bio: existing.bio || pub.bio,
+        verifiedCreator: existing.verifiedCreator || pub.verifiedCreator,
+        lastActiveAt: existing.lastActiveAt || pub.lastActiveAt,
+      });
+    } else {
+      byUid.set(pub.uid, {
+        ...pub,
+        email: pub.email || `${pub.uid}@auverse.local`,
+        fromLoginLogOnly: true,
+      });
+    }
+  }
+
+  // 3. /login_events grouped by uid (surface unverified & log-only accounts + fresher activity)
+  const eventsByUid = new Map<string, LoginEventRecord[]>();
+  for (const ev of input.loginEvents || []) {
+    if (!ev?.uid) continue;
+    const list = eventsByUid.get(ev.uid);
+    if (list) list.push(ev);
+    else eventsByUid.set(ev.uid, [ev]);
+  }
+
+  for (const [uid, events] of eventsByUid.entries()) {
+    const sortedDesc = [...events].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const latestEv = sortedDesc[0];
+    const earliestEv = sortedDesc[sortedDesc.length - 1];
+    const hasGoogle = sortedDesc.some((e) => e.method === 'google');
+    const existing = byUid.get(uid);
+
+    if (existing) {
+      const existingLastMs = existing.lastLoginAt
+        ? new Date(existing.lastLoginAt).getTime()
+        : 0;
+      const latestEvMs = new Date(latestEv.createdAt).getTime();
+      const fresherLogin = Number.isFinite(latestEvMs) && latestEvMs > existingLastMs;
+      const resolvedEmail =
+        existing.email && !existing.email.endsWith('@auverse.local')
+          ? existing.email
+          : latestEv.email || existing.email;
+      byUid.set(uid, {
+        ...existing,
+        email: resolvedEmail,
+        authProvider: existing.authProvider || (hasGoogle ? 'google' : 'password'),
+        emailVerified:
+          existing.emailVerified !== undefined
+            ? existing.emailVerified
+            : latestEv.emailVerified,
+        lastLoginAt: fresherLogin ? latestEv.createdAt : existing.lastLoginAt,
+        lastActiveAt: fresherLogin ? latestEv.createdAt : existing.lastActiveAt,
+        lastDeviceLabel: fresherLogin
+          ? latestEv.deviceLabel
+          : existing.lastDeviceLabel || latestEv.deviceLabel,
+        loginHistory:
+          existing.loginHistory && existing.loginHistory.length > 0
+            ? existing.loginHistory
+            : sortedDesc.slice(0, 20).map((e) => ({
+                time: e.createdAt,
+                method: e.method,
+                device: e.deviceLabel,
+              })),
+      });
+    } else if (/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+      const cleanEmail = (latestEv.email || '').trim();
+      const cleanName =
+        (latestEv.displayName || cleanEmail.split('@')[0] || 'AU Creator').trim() || 'AU Creator';
+      const role: UserRole = isOwnerEmail(cleanEmail) ? 'owner' : 'creator';
+      byUid.set(uid, {
+        uid,
+        displayName: cleanName,
+        username: deriveDefaultUsername(cleanName, cleanEmail),
+        email: cleanEmail,
+        role,
+        verifiedCreator: isOwnerEmail(cleanEmail),
+        status: 'active',
+        authProvider: hasGoogle ? 'google' : 'password',
+        emailVerified: Boolean(latestEv.emailVerified),
+        lastLoginAt: latestEv.createdAt,
+        lastActiveAt: latestEv.createdAt,
+        lastDeviceLabel: latestEv.deviceLabel,
+        loginHistory: sortedDesc.slice(0, 20).map((e) => ({
+          time: e.createdAt,
+          method: e.method,
+          device: e.deviceLabel,
+        })),
+        fromLoginLogOnly: true,
+        createdAt: earliestEv.createdAt,
+        updatedAt: latestEv.createdAt,
+      });
+    }
+  }
+
+  // 4. Optional fallback hints (e.g. tickets, verification requests, published_aus)
+  for (const hint of input.extraHints || []) {
+    if (!hint?.uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(hint.uid)) continue;
+    const existing = byUid.get(hint.uid);
+    if (existing) {
+      if (
+        hint.email &&
+        (!existing.email || existing.email.endsWith('@auverse.local'))
+      ) {
+        byUid.set(hint.uid, { ...existing, email: hint.email });
+      }
+      continue;
+    }
+    const cleanEmail = (hint.email || `${hint.uid}@auverse.local`).trim();
+    const cleanName = (hint.displayName || cleanEmail.split('@')[0] || 'AU Creator').trim();
+    const role: UserRole = isOwnerEmail(cleanEmail)
+      ? 'owner'
+      : hint.role || 'creator';
+    byUid.set(hint.uid, {
+      uid: hint.uid,
+      displayName: cleanName,
+      username: deriveDefaultUsername(cleanName, cleanEmail),
+      email: cleanEmail,
+      photoURL: hint.photoURL,
+      role,
+      verifiedCreator: isOwnerEmail(cleanEmail) || role === 'verified_creator',
+      status: 'active',
+      loginHistory: [],
+      fromLoginLogOnly: true,
+      createdAt: hint.createdAt || new Date().toISOString(),
+      updatedAt: hint.createdAt || new Date().toISOString(),
+    });
+  }
+
+  return Array.from(byUid.values()).sort((a, b) => {
+    const aTime = new Date(a.createdAt).getTime() || 0;
+    const bTime = new Date(b.createdAt).getTime() || 0;
+    if (bTime !== aTime) return bTime - aTime;
+    const aLast = new Date(a.lastLoginAt || a.updatedAt).getTime() || 0;
+    const bLast = new Date(b.lastLoginAt || b.updatedAt).getTime() || 0;
+    return bLast - aLast;
+  });
+}
+
 function mapLoginEvent(id: string, data: Record<string, unknown>): LoginEventRecord {
   const methodRaw = data.method;
   const method: LoginEventMethod =
@@ -3283,4 +3504,28 @@ export async function deletePublishedAuComment(
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export function subscribePublishedAusAdmin(opts: {
+  maxDocs?: number;
+  onData: (aus: PublishedAuRecord[]) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  const q = query(collection(db, 'published_aus'), limit(opts.maxDocs ?? 500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapPublishedAu(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => {
+          if (a.featured !== b.featured) return a.featured ? -1 : 1;
+          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        });
+      opts.onData(list);
+    },
+    (err) => {
+      console.error('[subscribePublishedAusAdmin] Listener error:', err);
+      opts.onError?.(err);
+    }
+  );
 }

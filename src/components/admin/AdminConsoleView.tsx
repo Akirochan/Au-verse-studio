@@ -22,6 +22,7 @@ import { auth } from '../../lib/firebase';
 import {
   AdminInviteRecord,
   AdminProjectSummary,
+  AdminUserHint,
   AdminUserRecord,
   listAdminInvites,
   listAllProjectsAdmin,
@@ -29,7 +30,13 @@ import {
   listAllUsersAdmin,
   listAnnouncements,
   listPublishedAus,
+  LoginEventRecord,
+  mergeAdminDirectoryRecords,
   PublishedAuRecord,
+  subscribeAllUsersCollectionAdmin,
+  subscribePublicProfilesAdmin,
+  subscribePublishedAusAdmin,
+  subscribeRecentLoginEvents,
   SupportTicketRecord,
   UserRole,
 } from '../../lib/firestoreSync';
@@ -44,6 +51,11 @@ import {
   listReportsAdmin,
   listVerificationRequestsAdmin,
   listWarningsAdmin,
+  subscribeAdminNotifications,
+  subscribeAppealsAdmin,
+  subscribeAuditLogsAdmin,
+  subscribeReportsAdmin,
+  subscribeVerificationRequestsAdmin,
 } from '../../lib/moderationSync';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
@@ -116,7 +128,12 @@ export function AdminConsoleView({
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
-  const [users, setUsers] = useState<AdminUserRecord[]>([]);
+  const [rawUsers, setRawUsers] = useState<AdminUserRecord[]>([]);
+  const [publicProfileUsers, setPublicProfileUsers] = useState<AdminUserRecord[]>([]);
+  const [loginEvents, setLoginEvents] = useState<LoginEventRecord[]>([]);
+  const [lastLiveSyncAt, setLastLiveSyncAt] = useState<string | null>(null);
+  const [liveConnected, setLiveConnected] = useState(false);
+
   const [invites, setInvites] = useState<AdminInviteRecord[]>([]);
   const [publishedAus, setPublishedAus] = useState<PublishedAuRecord[]>([]);
   const [projects, setProjects] = useState<AdminProjectSummary[]>([]);
@@ -144,6 +161,64 @@ export function AdminConsoleView({
 
   const isFullAdmin = isFullAdminRole(userRole);
   const isSuperAdminOrOwner = userRole === 'owner' || userRole === 'super_admin';
+
+  const users = useMemo(() => {
+    const extraHints: AdminUserHint[] = [];
+    for (const au of publishedAus) {
+      if (au.authorId) {
+        extraHints.push({
+          uid: au.authorId,
+          displayName: au.authorName,
+          photoURL: au.authorPhotoUrl,
+          role: au.authorRole,
+          createdAt: au.createdAt,
+        });
+      }
+    }
+    for (const ticket of tickets) {
+      if (ticket.userId) {
+        extraHints.push({
+          uid: ticket.userId,
+          displayName: ticket.userName,
+          email: ticket.userEmail,
+          createdAt: ticket.createdAt,
+        });
+      }
+    }
+    for (const req of verificationRequests) {
+      if (req.userId) {
+        extraHints.push({
+          uid: req.userId,
+          displayName: req.userName,
+          createdAt: req.createdAt,
+        });
+      }
+    }
+    return mergeAdminDirectoryRecords({
+      users: rawUsers,
+      publicProfiles: publicProfileUsers,
+      loginEvents,
+      extraHints,
+    });
+  }, [loginEvents, publicProfileUsers, publishedAus, rawUsers, tickets, verificationRequests]);
+
+  const refreshMetrics = useCallback(async () => {
+    if (!isStaff) return;
+    try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+      if (!idToken) return;
+      const res = await fetch('/api/admin/metrics', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (res.ok) {
+        const snapshot = (await res.json()) as ServerMetricsSnapshot;
+        setServerMetrics(snapshot);
+        setLastLiveSyncAt(new Date().toISOString());
+      }
+    } catch {
+      // Non-fatal telemetry poll error
+    }
+  }, [isStaff]);
 
   const refreshAll = useCallback(async () => {
     if (!isStaff) return;
@@ -174,7 +249,7 @@ export function AdminConsoleView({
         metricsPromise,
       ]);
 
-      if (results[0].status === 'fulfilled') setUsers(results[0].value);
+      if (results[0].status === 'fulfilled') setRawUsers(results[0].value);
       if (results[1].status === 'fulfilled') setInvites(results[1].value);
       if (results[2].status === 'fulfilled') setPublishedAus(results[2].value);
       if (results[3].status === 'fulfilled') setProjects(results[3].value);
@@ -191,6 +266,7 @@ export function AdminConsoleView({
       if (results[14].status === 'fulfilled' && results[14].value) {
         setServerMetrics(results[14].value as ServerMetricsSnapshot);
       }
+      setLastLiveSyncAt(new Date().toISOString());
     } finally {
       setLoading(false);
       setHasLoadedOnce(true);
@@ -200,6 +276,97 @@ export function AdminConsoleView({
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // Real-time Firestore onSnapshot listeners + live server metrics ticker
+  useEffect(() => {
+    if (!isStaff) return;
+    const markLive = () => {
+      setLiveConnected(true);
+      setLastLiveSyncAt(new Date().toISOString());
+    };
+    const canListLoginEvents =
+      isFullAdmin || userRole === 'moderator' || userRole === 'content_moderator';
+
+    const unsubs = [
+      subscribeAllUsersCollectionAdmin({
+        maxDocs: 1000,
+        onData: (list) => {
+          setRawUsers(list);
+          markLive();
+        },
+      }),
+      subscribePublicProfilesAdmin({
+        maxDocs: 1000,
+        onData: (list) => {
+          setPublicProfileUsers(list);
+          markLive();
+        },
+      }),
+      ...(canListLoginEvents
+        ? [
+            subscribeRecentLoginEvents({
+              maxEvents: 350,
+              onData: (events) => {
+                setLoginEvents(events);
+                markLive();
+              },
+              onError: () => undefined,
+            }),
+          ]
+        : []),
+      subscribePublishedAusAdmin({
+        maxDocs: 500,
+        onData: (aus) => {
+          setPublishedAus(aus);
+          markLive();
+        },
+      }),
+      subscribeReportsAdmin({
+        maxDocs: 250,
+        onData: (list) => {
+          setReports(list);
+          markLive();
+        },
+      }),
+      subscribeAppealsAdmin({
+        maxDocs: 250,
+        onData: (list) => {
+          setAppeals(list);
+          markLive();
+        },
+      }),
+      subscribeAdminNotifications({
+        maxDocs: 150,
+        onData: (list) => {
+          setAdminNotifications(list);
+          markLive();
+        },
+      }),
+      subscribeAuditLogsAdmin({
+        maxDocs: 200,
+        onData: (list) => {
+          setAuditLogs(list);
+          markLive();
+        },
+      }),
+      subscribeVerificationRequestsAdmin({
+        maxDocs: 200,
+        onData: (list) => {
+          setVerificationRequests(list);
+          markLive();
+        },
+      }),
+    ];
+
+    const metricsInterval = window.setInterval(() => {
+      void refreshMetrics();
+    }, 10000);
+
+    return () => {
+      unsubs.forEach((u) => u());
+      window.clearInterval(metricsInterval);
+    };
+  }, [isFullAdmin, isStaff, refreshMetrics, userRole]);
 
   const currentUserRecord = useMemo(
     () => users.find((u) => u.uid === authUser.uid),
@@ -231,6 +398,9 @@ export function AdminConsoleView({
     refreshAll,
     loading: loading && !hasLoadedOnce,
     users,
+    loginEvents,
+    lastLiveSyncAt,
+    liveConnected,
     invites,
     publishedAus,
     projects,
@@ -470,6 +640,28 @@ export function AdminConsoleView({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {liveConnected && (
+              <div
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] bg-emerald-500/10 border border-emerald-400/25 text-[11px] font-semibold text-emerald-300 font-mono-nums whitespace-nowrap"
+                title={
+                  lastLiveSyncAt
+                    ? `Live Firestore stream active · Last sync ${new Date(lastLiveSyncAt).toLocaleTimeString()}`
+                    : 'Live Firestore stream active'
+                }
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span>LIVE</span>
+                {lastLiveSyncAt && (
+                  <span className="text-emerald-200/75 hidden md:inline">
+                    {new Date(lastLiveSyncAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
             <AdminActionButton
               variant="secondary"
               onClick={() => handleSelectTab('notifications')}
