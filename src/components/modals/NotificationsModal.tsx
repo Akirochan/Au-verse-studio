@@ -45,6 +45,7 @@ export function NotificationsModal({
   onOpenAuById,
   onViewProfile,
   onOpenAppeals,
+  onRespondRoleInvite,
 }: {
   notifications: UserNotificationRecord[];
   announcements?: AnnouncementRecord[];
@@ -52,10 +53,15 @@ export function NotificationsModal({
   onOpenAuById: (publishId: string) => void;
   onViewProfile: (uid: string) => void;
   onOpenAppeals: () => void;
+  onRespondRoleInvite?: (
+    notification: UserNotificationRecord,
+    decision: 'accept' | 'decline'
+  ) => Promise<void>;
 }) {
   const { isNotificationsModalOpen, setNotificationsModalOpen, pushToast } = useStudioStore();
   const [tab, setTab] = useState<NotifTab>('all');
   const [busy, setBusy] = useState(false);
+  const [respondingId, setRespondingId] = useState<string | null>(null);
 
   const announcementMap = useMemo(() => {
     const map: Record<string, AnnouncementRecord> = {};
@@ -144,6 +150,7 @@ export function NotificationsModal({
       case 'report_update':
         return <ShieldAlert className="w-4 h-4 text-amber-400" />;
       case 'role_invite':
+      case 'role_invite_response':
       case 'role_update':
         return <ShieldCheck className="w-4 h-4 text-sky-400" />;
       case 'verification':
@@ -293,11 +300,23 @@ export function NotificationsModal({
                                   ? 'Safety Notice'
                                   : n.type === 'role_invite'
                                     ? 'Role Invite'
-                                    : n.type === 'role_update'
-                                      ? 'Role Update'
-                                      : n.type === 'verification'
-                                        ? 'Verified Creator'
-                                        : 'Important Announcement'}
+                                    : n.type === 'role_invite_response'
+                                      ? 'Invite Response'
+                                      : n.type === 'role_update'
+                                        ? 'Role Update'
+                                        : n.type === 'verification'
+                                          ? 'Verified Creator'
+                                          : 'Important Announcement'}
+                          </span>
+                        )}
+                        {n.type === 'role_invite' && n.inviteStatus === 'accepted' && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-600 dark:text-emerald-300">
+                            Accepted
+                          </span>
+                        )}
+                        {n.type === 'role_invite' && n.inviteStatus === 'declined' && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-500 dark:text-rose-300">
+                            Declined
                           </span>
                         )}
                         {!n.read && (
@@ -310,8 +329,48 @@ export function NotificationsModal({
                         {n.title}
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 whitespace-pre-wrap leading-relaxed">
-                        {linkedAnn?.body || n.message}
+                        {n.type === 'role_invite' && (n.inviteStatus ?? 'pending') !== 'pending'
+                          ? (linkedAnn?.body || n.message).replace(/\s*Accept or decline below\.?\s*$/i, '')
+                          : linkedAnn?.body || n.message}
                       </p>
+                      {n.type === 'role_invite' &&
+                        (n.inviteStatus ?? 'pending') === 'pending' &&
+                        onRespondRoleInvite && (
+                          <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={respondingId === n.id}
+                              onClick={async () => {
+                                setRespondingId(n.id);
+                                try {
+                                  await onRespondRoleInvite(n, 'accept');
+                                } finally {
+                                  setRespondingId(null);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 active:scale-[0.97]"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              {respondingId === n.id ? 'Processing...' : 'Accept Role'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={respondingId === n.id}
+                              onClick={async () => {
+                                setRespondingId(n.id);
+                                try {
+                                  await onRespondRoleInvite(n, 'decline');
+                                } finally {
+                                  setRespondingId(null);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-600 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 active:scale-[0.97]"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              Decline
+                            </button>
+                          </div>
+                        )}
                       <div className="flex items-center gap-3 mt-2 text-[11px] text-slate-400 flex-wrap">
                         <span>{new Date(n.createdAt).toLocaleString()}</span>
                         {n.actorName && <span>by {n.actorName}</span>}

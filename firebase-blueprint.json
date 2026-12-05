@@ -365,12 +365,15 @@
     },
     "AdminInvite": {
       "title": "AdminInvite",
-      "description": "Email allowlist record granting staff role upon sign-in or promotion.",
+      "description": "Email allowlist record granting staff role upon invite acceptance.",
       "type": "object",
       "properties": {
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "invitedBy": { "type": "string", "maxLength": 100 },
+        "invitedById": { "type": "string", "maxLength": 128 },
         "role": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "respondedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -597,6 +600,9 @@
         "message": { "type": "string", "maxLength": 500 },
         "targetType": { "type": "string", "maxLength": 32 },
         "targetId": { "type": "string", "maxLength": 128 },
+        "invitedRole": { "type": "string", "maxLength": 32 },
+        "inviteStatus": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "inviteEmail": { "type": "string", "maxLength": 200 },
         "read": { "type": "boolean" },
         "archived": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }

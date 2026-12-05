@@ -182,7 +182,10 @@ export function deriveDefaultUsername(displayName: string, email: string): strin
 export interface AdminInviteRecord {
   email: string;
   invitedBy: string;
+  invitedById?: string;
   role: 'super_admin' | 'admin' | 'moderator' | 'content_moderator' | 'community_manager';
+  status?: 'pending' | 'accepted' | 'declined';
+  respondedAt?: string;
   createdAt: string;
 }
 
@@ -284,21 +287,31 @@ export interface SupportTicketRecord {
   updatedAt: string;
 }
 
-async function checkAdminInvite(lowerEmail: string): Promise<AdminInviteRecord['role'] | null> {
+async function checkAdminInvite(lowerEmail: string): Promise<{
+  role: AdminInviteRecord['role'];
+  invitedBy?: string;
+  invitedById?: string;
+} | null> {
   try {
     const inviteSnap = await getDoc(doc(db, 'admin_invites', lowerEmail));
     if (!inviteSnap.exists()) return null;
-    const role = inviteSnap.data()?.role;
-    if (
+    const data = inviteSnap.data() || {};
+    const status = typeof data.status === 'string' ? data.status : 'pending';
+    if (status !== 'pending') return null;
+    const role = data.role;
+    const resolvedRole: AdminInviteRecord['role'] =
       role === 'super_admin' ||
       role === 'admin' ||
       role === 'moderator' ||
       role === 'content_moderator' ||
       role === 'community_manager'
-    ) {
-      return role;
-    }
-    return 'admin';
+        ? role
+        : 'admin';
+    return {
+      role: resolvedRole,
+      invitedBy: typeof data.invitedBy === 'string' ? data.invitedBy : undefined,
+      invitedById: typeof data.invitedById === 'string' ? data.invitedById : undefined,
+    };
   } catch {
     return null;
   }
@@ -492,21 +505,21 @@ export async function recordSignIn(
       let resolvedBanType: string | null = null;
       let resolvedBanReason: string | null = null;
       let expiredSanctionLifted = false;
-      let claimedInvitedRole: AdminInviteRecord['role'] | null = null;
+      let pendingInvite: {
+        role: AdminInviteRecord['role'];
+        invitedBy?: string;
+        invitedById?: string;
+      } | null = null;
       let hadWriteFailure = false;
 
       try {
         const snap = await withSingleRetry(() => getDoc(userRef));
 
         if (!snap.exists()) {
-          if (isEmailVerified) {
-            const invitedRole = !ownerAccount ? await checkAdminInvite(lowerEmail) : null;
-            if (invitedRole) claimedInvitedRole = invitedRole;
-            resolvedRole = ownerAccount ? 'owner' : invitedRole ?? 'creator';
-          } else {
-            // Unverified accounts are strictly created as standard 'creator' with status 'active'
-            resolvedRole = 'creator';
+          if (isEmailVerified && !ownerAccount) {
+            pendingInvite = await checkAdminInvite(lowerEmail);
           }
+          resolvedRole = ownerAccount ? 'owner' : 'creator';
 
           await withSingleRetry(() =>
             setDoc(userRef, {
@@ -516,7 +529,7 @@ export async function recordSignIn(
               email: cleanEmail,
               ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
               role: resolvedRole,
-              verifiedCreator: ownerAccount || Boolean(claimedInvitedRole),
+              verifiedCreator: ownerAccount,
               status: 'active',
               authProvider,
               emailVerified: isEmailVerified,
@@ -631,21 +644,19 @@ export async function recordSignIn(
                 updatedAt: serverTimestamp(),
               }).catch(() => undefined);
             } else if (
+              isEmailVerified &&
               !ownerAccount &&
-              (existingRole === 'user' || existingRole === 'creator' || existingRole === 'reader')
+              (existingRole === 'user' ||
+                existingRole === 'creator' ||
+                existingRole === 'reader' ||
+                existingRole === 'verified_creator' ||
+                existingRole === 'moderator' ||
+                existingRole === 'content_moderator' ||
+                existingRole === 'community_manager')
             ) {
-              const invitedRole = await checkAdminInvite(lowerEmail);
-              if (invitedRole) {
-                claimedInvitedRole = invitedRole;
-                resolvedRole = invitedRole;
-                await updateDoc(userRef, {
-                  displayName: resolvedDisplayName,
-                  email: cleanEmail,
-                  ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
-                  role: invitedRole,
-                  verifiedCreator: true,
-                  updatedAt: serverTimestamp(),
-                }).catch(() => undefined);
+              const invite = await checkAdminInvite(lowerEmail);
+              if (invite && invite.role !== existingRole) {
+                pendingInvite = invite;
               }
             }
           }
@@ -690,7 +701,7 @@ export async function recordSignIn(
               ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
               bio: '',
               role: resolvedRole,
-              verifiedCreator: ownerAccount || Boolean(claimedInvitedRole),
+              verifiedCreator: ownerAccount,
               status: resolvedStatus,
               privacy: DEFAULT_PRIVACY_SETTINGS,
               followersCount: 0,
@@ -723,15 +734,6 @@ export async function recordSignIn(
                 status: 'active',
                 updatedAt: serverTimestamp(),
               });
-            } else if (
-              claimedInvitedRole &&
-              (pubData.role !== claimedInvitedRole || !pubData.verifiedCreator)
-            ) {
-              await updateDoc(publicRef, {
-                ...patch,
-                role: claimedInvitedRole,
-                verifiedCreator: true,
-              });
             } else {
               await updateDoc(publicRef, patch);
             }
@@ -740,25 +742,46 @@ export async function recordSignIn(
           console.warn('Public profile sync notice:', err);
         }
 
-        if (claimedInvitedRole) {
+        if (pendingInvite) {
           try {
-            const inviteNotifId = cleanId(`invite_${user.uid}_${claimedInvitedRole}`).slice(0, 128);
-            const inviteNotifRef = doc(db, 'notifications', inviteNotifId);
-            const existingNotif = await getDoc(inviteNotifRef).catch(() => null);
-            if (!existingNotif?.exists()) {
-              const roleLabel = formatRoleLabel(claimedInvitedRole);
-              await setDoc(inviteNotifRef, {
-                id: inviteNotifId,
-                userId: user.uid,
-                type: 'role_invite',
-                title: `Role invitation activated: ${roleLabel}`,
-                message: `You were invited to the ${roleLabel} role on AUVERSE Studio. Your new permissions are now active.`,
-                targetType: 'profile',
-                targetId: user.uid,
-                read: false,
-                archived: false,
-                createdAt: serverTimestamp(),
-              });
+            const existingUserNotifs = await getDocs(
+              query(collection(db, 'notifications'), where('userId', '==', user.uid))
+            ).catch(() => null);
+            const hasPendingRoleInvite = existingUserNotifs?.docs.some((d) => {
+              const data = d.data();
+              return (
+                data.type === 'role_invite' &&
+                (typeof data.inviteStatus !== 'string' || data.inviteStatus === 'pending') &&
+                data.invitedRole === pendingInvite.role
+              );
+            });
+            if (!hasPendingRoleInvite) {
+              const inviteNotifId = cleanId(`invite_${user.uid}_${pendingInvite.role}`).slice(0, 128);
+              const inviteNotifRef = doc(db, 'notifications', inviteNotifId);
+              const existingNotif = await getDoc(inviteNotifRef).catch(() => null);
+              if (!existingNotif?.exists()) {
+                const roleLabel = formatRoleLabel(pendingInvite.role);
+                await setDoc(
+                  inviteNotifRef,
+                  stripUndefinedDeep({
+                    id: inviteNotifId,
+                    userId: user.uid,
+                    type: 'role_invite',
+                    actorId: pendingInvite.invitedById,
+                    actorName: pendingInvite.invitedBy || 'AUVERSE Staff',
+                    title: `Role invitation: ${roleLabel}`,
+                    message: `${pendingInvite.invitedBy || 'An administrator'} invited you to join as ${roleLabel}.`,
+                    targetType: 'profile',
+                    targetId: user.uid,
+                    invitedRole: pendingInvite.role,
+                    inviteStatus: 'pending',
+                    inviteEmail: lowerEmail,
+                    read: false,
+                    archived: false,
+                    createdAt: serverTimestamp(),
+                  })
+                );
+              }
             }
           } catch (err) {
             console.warn('Role invite notification notice:', err);
@@ -1726,34 +1749,157 @@ export function subscribeRecentLoginEvents(opts: {
   );
 }
 
-export async function syncAuthUsersToFirestore(idToken: string): Promise<{
+export async function syncAuthUsersToFirestore(_idToken?: string): Promise<{
   ok: boolean;
   scanned: number;
   created: number;
   skipped: number;
 }> {
-  const res = await fetch('/api/admin/sync-auth-users', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-  });
-  const json = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    scanned?: number;
-    created?: number;
-    skipped?: number;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(json.error || `Sync failed (${res.status})`);
+  const callerEmail = auth.currentUser?.email || '';
+  const callerIsOwner = isOwnerEmail(callerEmail);
+
+  const [usersSnap, eventsSnap, profilesSnap] = await Promise.all([
+    getDocs(query(collection(db, 'users'), limit(1000))),
+    getDocs(query(collection(db, 'login_events'), orderBy('createdAt', 'desc'), limit(500))).catch(
+      () => null
+    ),
+    getDocs(query(collection(db, 'public_profiles'), limit(500))).catch(() => null),
+  ]);
+
+  const existingUids = new Set(usersSnap.docs.map((d) => d.id));
+
+  const eventsByUid = new Map<string, LoginEventRecord[]>();
+  if (eventsSnap) {
+    for (const d of eventsSnap.docs) {
+      const ev = mapLoginEvent(d.id, d.data() as Record<string, unknown>);
+      if (!ev.uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(ev.uid)) continue;
+      const list = eventsByUid.get(ev.uid) || [];
+      list.push(ev);
+      eventsByUid.set(ev.uid, list);
+    }
   }
+
+  const profileByUid = new Map<string, Record<string, unknown>>();
+  if (profilesSnap) {
+    for (const d of profilesSnap.docs) {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(d.id)) continue;
+      profileByUid.set(d.id, d.data() as Record<string, unknown>);
+    }
+  }
+
+  const candidateUids = new Set<string>([
+    ...eventsByUid.keys(),
+    ...profileByUid.keys(),
+  ]);
+
+  let scanned = 0;
+  let created = 0;
+  let skipped = 0;
+
+  for (const uid of candidateUids) {
+    scanned += 1;
+    if (existingUids.has(uid)) {
+      skipped += 1;
+      continue;
+    }
+
+    const evs = (eventsByUid.get(uid) || []).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const latestEv = evs[0];
+    const pub = profileByUid.get(uid);
+
+    const email = (
+      (latestEv?.email || '').trim() ||
+      `${uid}@auverse.local`
+    ).slice(0, 200);
+
+    if (isOwnerEmail(email) && !callerIsOwner) {
+      skipped += 1;
+      continue;
+    }
+
+    const displayName = (
+      (typeof pub?.displayName === 'string' && pub.displayName.trim()) ||
+      (latestEv?.displayName || '').trim() ||
+      email.split('@')[0] ||
+      'AU Creator'
+    ).slice(0, 100);
+
+    const username = (
+      (typeof pub?.username === 'string' && pub.username.trim()) ||
+      deriveDefaultUsername(displayName, email)
+    ).slice(0, 64);
+
+    const pubRole = typeof pub?.role === 'string' ? pub.role : 'creator';
+    const role: UserRole = isOwnerEmail(email)
+      ? 'owner'
+      : pubRole === 'verified_creator' || pubRole === 'reader' || pubRole === 'user'
+        ? (pubRole as UserRole)
+        : 'creator';
+
+    const authProvider: AuthProvider | undefined = latestEv
+      ? latestEv.method === 'google'
+        ? 'google'
+        : 'password'
+      : undefined;
+
+    const payload = stripUndefinedDeep({
+      uid,
+      displayName,
+      username,
+      email,
+      ...(typeof pub?.photoURL === 'string' && pub.photoURL
+        ? { photoURL: pub.photoURL.slice(0, 240000) }
+        : {}),
+      role,
+      verifiedCreator: role === 'owner' || role === 'verified_creator' || Boolean(pub?.verifiedCreator),
+      status: 'active',
+      ...(authProvider ? { authProvider } : {}),
+      ...(typeof latestEv?.emailVerified === 'boolean'
+        ? { emailVerified: latestEv.emailVerified }
+        : {}),
+      ...(latestEv?.createdAt
+        ? {
+            lastLoginAt: latestEv.createdAt.slice(0, 64),
+            lastActiveAt: latestEv.createdAt.slice(0, 64),
+          }
+        : {}),
+      ...(latestEv?.deviceLabel
+        ? { lastDeviceLabel: latestEv.deviceLabel.slice(0, 160) }
+        : {}),
+      loginHistory: evs.slice(0, 20).map((e) => ({
+        time: e.createdAt,
+        method: e.method,
+        device: e.deviceLabel,
+      })),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await setDoc(doc(db, 'users', uid), payload);
+      created += 1;
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'permission-denied' || code === 'firestore/permission-denied') {
+        throw new Error(
+          'Permission denied creating missing user documents. Please publish the updated firestore.rules in Firebase Console.'
+        );
+      }
+      console.warn(`[syncAuthUsersToFirestore] Skipped users/${uid}:`, err);
+      skipped += 1;
+    }
+  }
+
   return {
-    ok: Boolean(json.ok),
-    scanned: Number(json.scanned || 0),
-    created: Number(json.created || 0),
-    skipped: Number(json.skipped || 0),
+    ok: true,
+    scanned,
+    created,
+    skipped,
   };
 }
 
@@ -1902,9 +2048,12 @@ export async function listAdminInvites(): Promise<AdminInviteRecord[]> {
       .map((d) => {
         const data = d.data();
         const role = data.role;
+        const status =
+          data.status === 'accepted' || data.status === 'declined' ? data.status : 'pending';
         return {
           email: String(data.email || d.id),
           invitedBy: String(data.invitedBy || 'arce'),
+          invitedById: typeof data.invitedById === 'string' ? data.invitedById : undefined,
           role: (
             role === 'super_admin' ||
             role === 'admin' ||
@@ -1914,6 +2063,8 @@ export async function listAdminInvites(): Promise<AdminInviteRecord[]> {
               ? role
               : 'admin'
           ) as AdminInviteRecord['role'],
+          status,
+          respondedAt: data.respondedAt ? toIso(data.respondedAt) : undefined,
           createdAt: toIso(data.createdAt),
         };
       })
@@ -1929,7 +2080,7 @@ export async function addOrPromoteAdminByEmail(input: {
   actorId?: string;
   actorPhotoUrl?: string;
   role?: AdminInviteRecord['role'];
-}): Promise<{ status: 'promoted' | 'invited' | 'already_owner'; uid?: string }> {
+}): Promise<{ status: 'invited' | 'already_owner'; uid?: string }> {
   const cleanEmail = input.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     throw new Error('Please enter a valid email address.');
@@ -1942,21 +2093,32 @@ export async function addOrPromoteAdminByEmail(input: {
   const invitePath = `admin_invites/${cleanEmail}`;
   const inviteRef = doc(db, 'admin_invites', cleanEmail);
   const invitedByName = (input.invitedBy.trim() || 'arce').slice(0, 100);
+  const invitedById = (input.actorId || auth.currentUser?.uid || '').trim() || undefined;
   try {
     const existingInvite = await getDoc(inviteRef);
     if (existingInvite.exists()) {
-      await updateDoc(inviteRef, {
-        invitedBy: invitedByName,
-        role: targetRole,
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(
+        inviteRef,
+        stripUndefinedDeep({
+          invitedBy: invitedByName,
+          ...(invitedById ? { invitedById } : {}),
+          role: targetRole,
+          status: 'pending',
+          updatedAt: serverTimestamp(),
+        })
+      );
     } else {
-      await setDoc(inviteRef, {
-        email: cleanEmail,
-        invitedBy: invitedByName,
-        role: targetRole,
-        createdAt: serverTimestamp(),
-      });
+      await setDoc(
+        inviteRef,
+        stripUndefinedDeep({
+          email: cleanEmail,
+          invitedBy: invitedByName,
+          ...(invitedById ? { invitedById } : {}),
+          role: targetRole,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        })
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, invitePath);
@@ -1972,22 +2134,22 @@ export async function addOrPromoteAdminByEmail(input: {
       matchedUid = emailQuerySnap.docs[0].id;
       matchedEmail = String(emailQuerySnap.docs[0].data().email || cleanEmail);
     } else {
-      const existingUsers = await listAllUsersAdmin();
+      const existingUsers = await listAllUsersAdmin().catch(() => [] as AdminUserRecord[]);
       const matched = existingUsers.find((u) => u.email.trim().toLowerCase() === cleanEmail);
       if (matched) {
         matchedUid = matched.uid;
         matchedEmail = matched.email;
+      } else {
+        const logSnap = await getDocs(
+          query(collection(db, 'login_events'), where('email', '==', cleanEmail), limit(5))
+        ).catch(() => null);
+        if (logSnap && !logSnap.empty) {
+          matchedUid = String(logSnap.docs[0].data().uid || '').trim() || null;
+        }
       }
     }
 
     if (matchedUid && !isOwnerEmail(matchedEmail)) {
-      await updateUserRoleAdmin(matchedUid, targetRole, {
-        actorId: input.actorId,
-        actorName: invitedByName,
-        actorPhotoUrl: input.actorPhotoUrl,
-        skipNotification: true,
-      });
-
       const roleLabel = formatRoleLabel(targetRole);
       const notifId = cleanId(
         `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
@@ -1998,26 +2160,262 @@ export async function addOrPromoteAdminByEmail(input: {
           id: notifId,
           userId: cleanId(matchedUid),
           type: 'role_invite',
-          actorId: input.actorId || auth.currentUser?.uid,
+          actorId: invitedById,
           actorName: invitedByName,
           actorPhotoUrl: input.actorPhotoUrl ? input.actorPhotoUrl.slice(0, 200000) : undefined,
-          title: `You've been invited & promoted to ${roleLabel}`,
-          message: `${invitedByName} granted you the ${roleLabel} role on AUVERSE Studio.`,
+          title: `Role invitation: ${roleLabel}`,
+          message: `${invitedByName} invited you to take on the ${roleLabel} role on AUVERSE Studio.`,
           targetType: 'profile',
           targetId: cleanId(matchedUid),
+          invitedRole: targetRole,
+          inviteStatus: 'pending',
+          inviteEmail: cleanEmail,
           read: false,
           archived: false,
           createdAt: serverTimestamp(),
         })
       ).catch(() => undefined);
 
-      return { status: 'promoted', uid: matchedUid };
+      return { status: 'invited', uid: matchedUid };
     }
   } catch (err) {
-    console.warn('Immediate role promotion check notice:', err);
+    console.warn('Role invite notification check notice:', err);
   }
 
   return { status: 'invited' };
+}
+
+export async function respondToRoleInvite(input: {
+  notificationId: string;
+  uid: string;
+  email: string;
+  displayName: string;
+  decision: 'accept' | 'decline';
+  invitedRole?: UserRole;
+  actorId?: string;
+}): Promise<{ status: 'accepted' | 'declined'; role?: UserRole }> {
+  const cleanUid = cleanId(input.uid);
+  const cleanEmail = input.email.trim().toLowerCase();
+  const notifRef = doc(db, 'notifications', cleanId(input.notificationId));
+  const inviteRef = cleanEmail ? doc(db, 'admin_invites', cleanEmail) : null;
+
+  const inviteSnap = inviteRef ? await getDoc(inviteRef).catch(() => null) : null;
+  const inviteData = inviteSnap?.exists() ? (inviteSnap.data() as Record<string, unknown>) : null;
+  const currentInviteStatus =
+    typeof inviteData?.status === 'string' ? inviteData.status : 'pending';
+
+  const resolvedRole = (
+    (typeof inviteData?.role === 'string' ? inviteData.role : undefined) ||
+    input.invitedRole ||
+    'creator'
+  ) as UserRole;
+
+  if (inviteData && (currentInviteStatus === 'accepted' || currentInviteStatus === 'declined')) {
+    await updateDoc(notifRef, {
+      inviteStatus: currentInviteStatus,
+      read: true,
+    }).catch(() => undefined);
+    return {
+      status: currentInviteStatus,
+      ...(currentInviteStatus === 'accepted' ? { role: resolvedRole } : {}),
+    };
+  }
+
+  const inviterUid =
+    (typeof inviteData?.invitedById === 'string' && inviteData.invitedById) ||
+    input.actorId ||
+    undefined;
+  const roleLabel = formatRoleLabel(resolvedRole);
+
+  if (input.decision === 'accept') {
+    if (!inviteSnap?.exists()) {
+      throw new Error('This role invitation is no longer active or was revoked.');
+    }
+    if (
+      resolvedRole !== 'super_admin' &&
+      resolvedRole !== 'admin' &&
+      resolvedRole !== 'moderator' &&
+      resolvedRole !== 'content_moderator' &&
+      resolvedRole !== 'community_manager'
+    ) {
+      throw new Error('Invalid invited role.');
+    }
+
+    const userRef = doc(db, 'users', cleanUid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      await updateDoc(userRef, {
+        role: resolvedRole,
+        verifiedCreator: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const displayName = (input.displayName || cleanEmail.split('@')[0] || 'AU Creator').slice(0, 100);
+      await setDoc(userRef, {
+        uid: cleanUid,
+        displayName,
+        username: deriveDefaultUsername(displayName, cleanEmail),
+        email: cleanEmail,
+        role: resolvedRole,
+        verifiedCreator: true,
+        status: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const pubRef = doc(db, 'public_profiles', cleanUid);
+    const pubSnap = await getDoc(pubRef).catch(() => null);
+    if (pubSnap?.exists()) {
+      await updateDoc(pubRef, {
+        role: resolvedRole,
+        verifiedCreator: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const displayName = (input.displayName || cleanEmail.split('@')[0] || 'AU Creator').slice(0, 100);
+      await setDoc(pubRef, {
+        uid: cleanUid,
+        displayName,
+        username: deriveDefaultUsername(displayName, cleanEmail),
+        bio: '',
+        role: resolvedRole,
+        verifiedCreator: true,
+        status: 'active',
+        privacy: DEFAULT_PRIVACY_SETTINGS,
+        followersCount: 0,
+        followingCount: 0,
+        online: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (inviterUid && inviterUid !== cleanUid) {
+      const respNotifId = cleanId(
+        `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      );
+      await setDoc(
+        doc(db, 'notifications', respNotifId),
+        stripUndefinedDeep({
+          id: respNotifId,
+          userId: cleanId(inviterUid),
+          type: 'role_invite_response',
+          actorId: cleanUid,
+          actorName: (input.displayName || cleanEmail).slice(0, 100),
+          title: `Role invitation accepted (${roleLabel})`,
+          message: `${input.displayName || cleanEmail} accepted your invitation to become ${roleLabel}.`,
+          targetType: 'profile',
+          targetId: cleanUid,
+          read: false,
+          archived: false,
+          createdAt: serverTimestamp(),
+        })
+      ).catch(() => undefined);
+    }
+
+    if (inviteRef && inviteSnap?.exists()) {
+      await updateDoc(inviteRef, {
+        status: 'accepted',
+        respondedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+
+    await updateDoc(notifRef, {
+      inviteStatus: 'accepted',
+      read: true,
+    }).catch(async () => {
+      await updateDoc(notifRef, { read: true }).catch(() => undefined);
+    });
+
+    const userNotifs = await getDocs(
+      query(collection(db, 'notifications'), where('userId', '==', cleanUid))
+    ).catch(() => null);
+    if (userNotifs) {
+      await Promise.all(
+        userNotifs.docs
+          .filter((d) => {
+            if (d.id === notifRef.id) return false;
+            const data = d.data();
+            return (
+              data.type === 'role_invite' &&
+              (typeof data.inviteStatus !== 'string' || data.inviteStatus === 'pending')
+            );
+          })
+          .map((d) =>
+            updateDoc(d.ref, { inviteStatus: 'accepted', read: true }).catch(async () => {
+              await updateDoc(d.ref, { read: true }).catch(() => undefined);
+            })
+          )
+      );
+    }
+
+    return { status: 'accepted', role: resolvedRole };
+  }
+
+  // Decline branch
+  if (inviterUid && inviterUid !== cleanUid && inviteSnap?.exists()) {
+    const respNotifId = cleanId(
+      `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    );
+    await setDoc(
+      doc(db, 'notifications', respNotifId),
+      stripUndefinedDeep({
+        id: respNotifId,
+        userId: cleanId(inviterUid),
+        type: 'role_invite_response',
+        actorId: cleanUid,
+        actorName: (input.displayName || cleanEmail).slice(0, 100),
+        title: `Role invitation declined (${roleLabel})`,
+        message: `${input.displayName || cleanEmail} declined your invitation for the ${roleLabel} role.`,
+        targetType: 'profile',
+        targetId: cleanUid,
+        read: false,
+        archived: false,
+        createdAt: serverTimestamp(),
+      })
+    ).catch(() => undefined);
+  }
+
+  if (inviteRef && inviteSnap?.exists()) {
+    await updateDoc(inviteRef, {
+      status: 'declined',
+      respondedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
+
+  await updateDoc(notifRef, {
+    inviteStatus: 'declined',
+    read: true,
+  }).catch(async () => {
+    await updateDoc(notifRef, { read: true }).catch(() => undefined);
+  });
+
+  const userNotifs = await getDocs(
+    query(collection(db, 'notifications'), where('userId', '==', cleanUid))
+  ).catch(() => null);
+  if (userNotifs) {
+    await Promise.all(
+      userNotifs.docs
+        .filter((d) => {
+          if (d.id === notifRef.id) return false;
+          const data = d.data();
+          return (
+            data.type === 'role_invite' &&
+            (typeof data.inviteStatus !== 'string' || data.inviteStatus === 'pending')
+          );
+        })
+        .map((d) =>
+          updateDoc(d.ref, { inviteStatus: 'declined', read: true }).catch(async () => {
+            await updateDoc(d.ref, { read: true }).catch(() => undefined);
+          })
+        )
+    );
+  }
+
+  return { status: 'declined' };
 }
 
 export async function removeAdminInvite(email: string): Promise<void> {

@@ -30,6 +30,7 @@ import {
   loadCloudProjects,
   PublishedAuRecord,
   recordSignIn,
+  respondToRoleInvite,
   saveProjectToCloud,
   UserRole,
   UserSyncResult,
@@ -48,6 +49,7 @@ import { startActiveTimeTracker } from './lib/leaderboardSync';
 import { useStudioStore } from './store/useStudioStore';
 import {
   AccountStatus,
+  formatRoleLabel,
   isStaffRole,
   PublicProfileRecord,
   UserNotificationRecord,
@@ -256,6 +258,57 @@ export default function App() {
       // Ignore refresh error
     }
   }, [authUser?.uid, isStaff]);
+
+  const handleRespondRoleInvite = useCallback(
+    async (notif: UserNotificationRecord, decision: 'accept' | 'decline') => {
+      if (!authUser) return;
+      try {
+        const res = await respondToRoleInvite({
+          notificationId: notif.id,
+          uid: authUser.uid,
+          email: authUser.email || notif.inviteEmail || '',
+          displayName: myProfile?.displayName || authUser.displayName || authUser.email || 'Creator',
+          decision,
+          invitedRole: notif.invitedRole,
+          actorId: notif.actorId,
+        });
+        setMyNotifications((prev) =>
+          prev.map((n) =>
+            n.id === notif.id ||
+            (n.type === 'role_invite' && (n.inviteStatus ?? 'pending') === 'pending')
+              ? { ...n, inviteStatus: res.status, read: true }
+              : n
+          )
+        );
+        if (res.status === 'accepted' && res.role) {
+          setUserRole(res.role);
+          await Promise.all([
+            refreshPublicProfiles(),
+            reloadPublishedAus(),
+            reloadNotifications(),
+          ]);
+          pushToast({
+            type: 'success',
+            title: `Accepted ${formatRoleLabel(res.role)} role`,
+            message: 'Your new role and permissions are now active.',
+          });
+        } else {
+          await reloadNotifications();
+          pushToast({
+            type: 'info',
+            title: 'Role invitation declined',
+          });
+        }
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Could not process invite',
+          message: err instanceof Error ? err.message : 'Please try again.',
+        });
+      }
+    },
+    [authUser, myProfile?.displayName, pushToast, refreshPublicProfiles, reloadNotifications, reloadPublishedAus]
+  );
 
   const reloadWebsiteSettings = useCallback(async () => {
     try {
@@ -667,12 +720,13 @@ export default function App() {
         setPublishingRestricted(Boolean(data.publishingRestricted));
         setCommentingRestricted(Boolean(data.commentingRestricted));
         setBanReason(typeof data.banReason === 'string' ? data.banReason : null);
+        await reloadNotifications();
       } catch {
         // Ignore transient offline error
       }
     }, 30000);
     return () => clearInterval(timer);
-  }, [authUser, pushToast]);
+  }, [authUser, pushToast, reloadNotifications]);
 
   const flushDirtyProjects = useCallback(async () => {
     if (!authUser || !authUser.emailVerified || accountStatus !== 'active') return;
@@ -1338,6 +1392,7 @@ export default function App() {
                 onOpenAuById={handleOpenAuById}
                 onViewProfile={(uid) => handleOpenProfile(uid)}
                 onOpenAppeals={() => setAppealsModalOpen(true)}
+                onRespondRoleInvite={handleRespondRoleInvite}
               />
               <PrivacySettingsModal
                 authUserUid={authUser.uid}

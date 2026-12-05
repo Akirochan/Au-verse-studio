@@ -1948,6 +1948,9 @@ export async function createUserNotification(input: {
   message: string;
   targetType?: UserNotificationRecord['targetType'];
   targetId?: string;
+  invitedRole?: UserRole;
+  inviteStatus?: 'pending' | 'accepted' | 'declined';
+  inviteEmail?: string;
   deterministicId?: string;
 }): Promise<string> {
   const notifId = input.deterministicId
@@ -1977,6 +1980,9 @@ export async function createUserNotification(input: {
         message: input.message.trim().slice(0, 500),
         targetType: input.targetType,
         targetId: input.targetId ? cleanId(input.targetId) : undefined,
+        invitedRole: input.invitedRole,
+        inviteStatus: input.inviteStatus,
+        inviteEmail: input.inviteEmail ? input.inviteEmail.trim().toLowerCase().slice(0, 200) : undefined,
         read: false,
         archived: false,
         createdAt: serverTimestamp(),
@@ -2007,6 +2013,14 @@ export async function listMyNotifications(uid: string): Promise<UserNotification
           message: String(data.message || ''),
           targetType: data.targetType as UserNotificationRecord['targetType'],
           targetId: typeof data.targetId === 'string' ? data.targetId : undefined,
+          invitedRole: typeof data.invitedRole === 'string' ? (data.invitedRole as UserRole) : undefined,
+          inviteStatus:
+            data.inviteStatus === 'pending' ||
+            data.inviteStatus === 'accepted' ||
+            data.inviteStatus === 'declined'
+              ? data.inviteStatus
+              : undefined,
+          inviteEmail: typeof data.inviteEmail === 'string' ? data.inviteEmail : undefined,
           read: Boolean(data.read),
           archived: Boolean(data.archived),
           createdAt: toIso(data.createdAt),
@@ -2020,7 +2034,7 @@ export async function listMyNotifications(uid: string): Promise<UserNotification
 
 export async function markUserNotification(
   notifId: string,
-  patch: { read?: boolean; archived?: boolean }
+  patch: { read?: boolean; archived?: boolean; inviteStatus?: 'accepted' | 'declined' }
 ): Promise<void> {
   const clean = cleanId(notifId);
   await updateDoc(doc(db, 'notifications', clean), stripUndefinedDeep(patch));

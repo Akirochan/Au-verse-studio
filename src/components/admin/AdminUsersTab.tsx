@@ -190,6 +190,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   // Owner-only Firebase Auth backfill state
   const [syncingAuthUsers, setSyncingAuthUsers] = useState(false);
+  const [authSyncError, setAuthSyncError] = useState<string | null>(null);
 
   const isFullAdmin = isFullAdminRole(ctx.userRole);
   const isActorOwner = isOwnerEmail(ctx.authUser.email) || ctx.userRole === 'owner';
@@ -563,35 +564,35 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const handleSyncFromFirebaseAuth = async () => {
     if (!isActorOwner || syncingAuthUsers) return;
     setSyncingAuthUsers(true);
+    setAuthSyncError(null);
     try {
-      const idToken = await auth.currentUser?.getIdToken(true);
-      if (!idToken) {
-        throw new Error('Could not obtain your Firebase ID token.');
-      }
-      const res = await syncAuthUsersToFirestore(idToken);
+      const res = await syncAuthUsersToFirestore();
       await writeAuditLog({
         actorId: ctx.authUser.uid,
         actorName: ctx.authUser.displayName || 'Owner',
         actorRole: ctx.userRole,
         action: 'sync_auth_users',
         targetType: 'user',
-        targetId: 'firebase_auth_backfill',
-        targetLabel: 'Firebase Auth Backfill',
-        reason: `Scanned ${res.scanned} Auth users: created ${res.created}, skipped ${res.skipped}.`,
+        targetId: 'firestore_user_backfill',
+        targetLabel: 'Sign-in Log & Profile Backfill',
+        reason: `Scanned ${res.scanned} accounts: created ${res.created}, skipped ${res.skipped}.`,
       }).catch(() => undefined);
       pushToast({
         type: 'success',
-        title: 'Firebase Auth sync complete',
-        message: `Scanned ${res.scanned} accounts: created ${res.created} missing records, skipped ${res.skipped} existing.`,
+        title: 'User directory sync complete',
+        message: `Scanned ${res.scanned} accounts from sign-in logs & profiles: created ${res.created} missing records, skipped ${res.skipped} existing.`,
       });
       setListenerKey((k) => k + 1);
       await ctx.refreshAll();
     } catch (err) {
-      console.error('[AdminUsersTab] Sync from Firebase Authentication failed:', err);
+      const message =
+        err instanceof Error ? err.message : 'Unable to sync user records.';
+      console.error('[AdminUsersTab] Sync user records failed:', err);
+      setAuthSyncError(message);
       pushToast({
         type: 'error',
-        title: 'Auth sync failed',
-        message: err instanceof Error ? err.message : 'Unable to sync users from Firebase Auth.',
+        title: 'User sync failed',
+        message,
       });
     } finally {
       setSyncingAuthUsers(false);
@@ -634,14 +635,14 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       pushToast({
         type: 'success',
         title:
-          res.status === 'promoted'
-            ? 'Staff account promoted & notified'
-            : res.status === 'already_owner'
-              ? 'Email is already a Studio Owner'
-              : 'Staff invite authorized',
+          res.status === 'already_owner'
+            ? 'Email is already a Studio Owner'
+            : 'Role invitation sent',
         message:
           res.status === 'invited'
-            ? `They will automatically receive the ${formatRoleLabel(inviteRole)} role and notification upon sign-in.`
+            ? res.uid
+              ? `Sent a ${formatRoleLabel(inviteRole)} invite to ${inviteEmail.trim()}. They can accept or decline it in their notifications.`
+              : `They will receive an accept/decline ${formatRoleLabel(inviteRole)} invite upon sign-in.`
             : undefined,
       });
       setInviteEmail('');
@@ -1153,14 +1154,30 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               variant="secondary"
               loading={syncingAuthUsers}
               onClick={handleSyncFromFirebaseAuth}
-              title="Backfill missing Firestore user documents from Firebase Authentication"
+              title="Backfill missing Firestore user documents from sign-in logs and public profiles"
             >
               {!syncingAuthUsers && <RefreshCw className="w-4 h-4 text-sky-400 shrink-0" />}
-              {syncingAuthUsers ? 'Syncing Auth...' : 'Sync from Firebase Authentication'}
+              {syncingAuthUsers ? 'Syncing Users...' : 'Sync Missing Users'}
             </AdminActionButton>
           )}
         </div>
       </div>
+
+      {authSyncError && (
+        <div className="p-3.5 rounded-[14px] bg-rose-500/10 border border-rose-400/35 text-xs text-rose-200 flex items-start justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="font-semibold text-rose-100">Firebase Authentication Sync Failed</div>
+            <div className="text-rose-200/90 leading-relaxed">{authSyncError}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuthSyncError(null)}
+            className="text-rose-300 hover:text-white shrink-0 px-1.5 py-0.5 rounded"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Staff Invite Bar (Owner / Super Admin / Admin for Mod Roles) */}
       {canInviteStaff && subView === 'directory' && (
@@ -1211,29 +1228,43 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
             {ctx.invites.length > 0 && (
               <div className="pt-2.5 border-t border-white/10 flex flex-wrap gap-2">
-                {ctx.invites.map((inv) => (
-                  <div
-                    key={inv.email}
-                    className="inline-flex items-center gap-2 pl-3 pr-1 py-1 rounded-[12px] bg-white/[0.04] border border-sky-400/15 text-xs text-slate-200"
-                  >
-                    <span className="truncate max-w-[200px]">{inv.email}</span>
-                    <span className="text-[10px] text-sky-300 uppercase font-semibold">
-                      {inv.role.replace('_', ' ')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await removeAdminInvite(inv.email);
-                        pushToast({ type: 'info', title: `Revoked invite for ${inv.email}` });
-                        await ctx.refreshAll();
-                      }}
-                      className="min-h-[44px] min-w-[44px] rounded-[12px] flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 active:scale-[0.97] transition-[transform,color,background-color] duration-200 ease-out"
-                      title="Revoke invite"
+                {ctx.invites.map((inv) => {
+                  const invStatus = inv.status || 'pending';
+                  return (
+                    <div
+                      key={inv.email}
+                      className="inline-flex items-center gap-2 pl-3 pr-1 py-1 rounded-[12px] bg-white/[0.04] border border-sky-400/15 text-xs text-slate-200"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <span className="truncate max-w-[200px]">{inv.email}</span>
+                      <span className="text-[10px] text-sky-300 uppercase font-semibold">
+                        {inv.role.replace('_', ' ')}
+                      </span>
+                      <span
+                        className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded-md ${
+                          invStatus === 'accepted'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : invStatus === 'declined'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {invStatus}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await removeAdminInvite(inv.email);
+                          pushToast({ type: 'info', title: `Revoked invite for ${inv.email}` });
+                          await ctx.refreshAll();
+                        }}
+                        className="min-h-[44px] min-w-[44px] rounded-[12px] flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 active:scale-[0.97] transition-[transform,color,background-color] duration-200 ease-out"
+                        title="Revoke invite"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </form>
@@ -1411,11 +1442,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               }
               description={
                 mergedUsers.length === 0
-                  ? 'Accounts created before this update can be backfilled using "Sync from Firebase Authentication", or will be added automatically on next sign-in.'
+                  ? 'Accounts from sign-in logs and profiles can be backfilled using "Sync Missing Users", or will be added automatically on next sign-in.'
                   : 'Try clearing your search query or switching the provider, verification, or role filters.'
               }
               actionLabel={
-                mergedUsers.length > 0 ? 'Reset Filters' : isActorOwner ? 'Sync Auth Users' : undefined
+                mergedUsers.length > 0 ? 'Reset Filters' : isActorOwner ? 'Sync Missing Users' : undefined
               }
               onAction={
                 mergedUsers.length > 0

@@ -144,7 +144,8 @@ service cloud.firestore {
     function hasAdminInvite() {
       return isSignedIn()
         && request.auth.token.email is string
-        && exists(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower()));
+        && exists(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.get('status', 'pending') == 'pending';
     }
 
     function validRoleEnum(roleVal) {
@@ -667,10 +668,13 @@ service cloud.firestore {
 
     function isValidAdminInvite(data, inviteId) {
       return data.keys().hasAll(['email', 'invitedBy', 'role', 'createdAt'])
-        && data.keys().hasOnly(['email', 'invitedBy', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'invitedBy', 'invitedById', 'role', 'status', 'respondedAt', 'createdAt', 'updatedAt'])
         && data.email is string && data.email.lower() == inviteId && isValidInviteEmail(data.email)
         && data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 100
+        && (!('invitedById' in data) || (data.invitedById is string && isValidId(data.invitedById)))
         && data.role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager']
+        && (!('status' in data) || data.status in ['pending', 'accepted', 'declined'])
+        && (!('respondedAt' in data) || data.respondedAt is timestamp)
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -882,7 +886,12 @@ service cloud.firestore {
 
     function isValidUserNotification(data, notifId) {
       return data.keys().hasAll(['id', 'userId', 'type', 'title', 'message', 'read', 'archived', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userId', 'type', 'actorId', 'actorName', 'actorPhotoUrl', 'title', 'message', 'targetType', 'targetId', 'read', 'archived', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'type', 'actorId', 'actorName', 'actorPhotoUrl',
+          'title', 'message', 'targetType', 'targetId',
+          'invitedRole', 'inviteStatus', 'inviteEmail',
+          'read', 'archived', 'createdAt'
+        ])
         && data.id is string && data.id == notifId && isValidId(data.id)
         && data.userId is string && isValidId(data.userId)
         && data.type is string && data.type.size() >= 1 && data.type.size() <= 32
@@ -893,6 +902,9 @@ service cloud.firestore {
         && data.message is string && data.message.size() <= 500
         && (!('targetType' in data) || (data.targetType is string && data.targetType.size() <= 32))
         && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && (!('invitedRole' in data) || validRoleEnum(data.invitedRole))
+        && (!('inviteStatus' in data) || data.inviteStatus in ['pending', 'accepted', 'declined'])
+        && (!('inviteEmail' in data) || (data.inviteEmail is string && data.inviteEmail.size() <= 200))
         && data.read is bool
         && data.archived is bool
         && data.createdAt is timestamp;
@@ -1219,7 +1231,7 @@ service cloud.firestore {
                   'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
                 ]))
               || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
-              || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().role == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
+              || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader', 'verified_creator', 'moderator', 'content_moderator', 'community_manager', 'admin']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().role == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
               || (isSuperAdmin() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
                 && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
                 && (!('role' in incoming()) || ('role' in existing() && incoming().role == existing().role) || incoming().role != 'owner' || isOwnerAccount())
@@ -1397,7 +1409,7 @@ service cloud.firestore {
               ]))
             || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verifiedCreator', 'status', 'updatedAt']))
             || (isOwner(userId) && hasAdminInvite()
-              && existing().get('role', 'creator') in ['user', 'creator', 'reader']
+              && existing().get('role', 'creator') in ['user', 'creator', 'reader', 'verified_creator', 'moderator', 'content_moderator', 'community_manager', 'admin']
               && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager']
               && incoming().role == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role
               && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verifiedCreator', 'status', 'online', 'lastActiveAt', 'updatedAt']))
@@ -1645,18 +1657,39 @@ service cloud.firestore {
           isSuperAdmin()
           || (isAdmin() && incoming().role in ['moderator', 'content_moderator', 'community_manager'])
         )
+        && (!('invitedById' in incoming()) || incoming().invitedById == request.auth.uid)
+        && (!('status' in incoming()) || incoming().status == 'pending')
+        && !('respondedAt' in incoming())
         && incoming().createdAt == request.time;
       allow update: if isValidInviteEmail(inviteId)
         && isValidAdminInvite(incoming(), inviteId)
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
-        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['invitedBy', 'role', 'updatedAt'])
         && (
-          isSuperAdmin()
-          || (isAdmin()
-            && existing().role in ['moderator', 'content_moderator', 'community_manager']
-            && incoming().role in ['moderator', 'content_moderator', 'community_manager'])
+          (
+            (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['invitedBy', 'invitedById', 'role', 'status', 'respondedAt', 'updatedAt'])
+            && (!('invitedById' in incoming()) || incoming().invitedById == request.auth.uid)
+            && (
+              isSuperAdmin()
+              || (isAdmin()
+                && existing().role in ['moderator', 'content_moderator', 'community_manager']
+                && incoming().role in ['moderator', 'content_moderator', 'community_manager'])
+            )
+          )
+          || (
+            isSignedIn()
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == inviteId
+            && existing().get('status', 'pending') == 'pending'
+            && incoming().role == existing().role
+            && incoming().invitedBy == existing().invitedBy
+            && incoming().get('invitedById', '') == existing().get('invitedById', '')
+            && incoming().status in ['accepted', 'declined']
+            && incoming().respondedAt == request.time
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'respondedAt', 'updatedAt'])
+          )
         );
       allow delete: if isValidInviteEmail(inviteId) && (
         isSuperAdmin()
@@ -2096,6 +2129,13 @@ service cloud.firestore {
             && incoming().actorId == request.auth.uid
             && incoming().userId != request.auth.uid
             && incoming().type in ['like', 'comment', 'reply', 'follow'])
+          || (isActiveUser()
+            && 'actorId' in incoming()
+            && incoming().actorId == request.auth.uid
+            && incoming().userId != request.auth.uid
+            && incoming().type == 'role_invite_response'
+            && request.auth.token.email is string
+            && exists(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())))
           || (incoming().userId == request.auth.uid
             && incoming().type in ['announcement', 'maintenance']
             && incoming().get('targetType', '') == 'announcement'
@@ -2106,7 +2146,9 @@ service cloud.firestore {
             && incoming().type == 'role_invite'
             && incoming().get('targetType', '') == 'profile'
             && incoming().get('targetId', '') == request.auth.uid
-            && hasAdminInvite())
+            && hasAdminInvite()
+            && incoming().get('inviteStatus', 'pending') == 'pending'
+            && (!('invitedRole' in incoming()) || incoming().invitedRole == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role))
         );
       allow update: if isValidId(notificationId)
         && isSignedIn()
@@ -2115,7 +2157,20 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'archived']);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'archived'])
+          || (
+            existing().type == 'role_invite'
+            && existing().get('inviteStatus', 'pending') == 'pending'
+            && incoming().get('inviteStatus', 'pending') in ['accepted', 'declined']
+            && incoming().type == existing().type
+            && incoming().title == existing().title
+            && incoming().message == existing().message
+            && incoming().get('invitedRole', '') == existing().get('invitedRole', '')
+            && incoming().get('actorId', '') == existing().get('actorId', '')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'archived', 'inviteStatus'])
+          )
+        );
       allow delete: if isValidId(notificationId) && (isStaff() || (isSignedIn() && existing().userId == request.auth.uid));
     }
 

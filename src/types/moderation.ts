@@ -782,7 +782,8 @@ export type UserNotificationType =
   | 'appeal_update'
   | 'verification'
   | 'role_update'
-  | 'role_invite';
+  | 'role_invite'
+  | 'role_invite_response';
 
 export interface UserNotificationRecord {
   id: string;
@@ -795,6 +796,9 @@ export interface UserNotificationRecord {
   message: string;
   targetType?: 'au' | 'profile' | 'report' | 'appeal' | 'announcement';
   targetId?: string;
+  invitedRole?: UserRole;
+  inviteStatus?: 'pending' | 'accepted' | 'declined';
+  inviteEmail?: string;
   read: boolean;
   archived: boolean;
   createdAt: string;
