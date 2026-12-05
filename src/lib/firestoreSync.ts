@@ -3,13 +3,18 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   increment,
+  limit,
+  onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
+  Unsubscribe,
   updateDoc,
   where,
   writeBatch,
@@ -21,11 +26,14 @@ import {
   AdminUserRecord,
   AnnouncementCategory,
   AnnouncementRecord,
+  AuthProvider,
   AuStoryStatus,
   AuVisibility,
   DEFAULT_PRIVACY_SETTINGS,
   isFullAdminRole,
   isStaffRole,
+  LoginEventMethod,
+  LoginEventRecord,
   LoginHistoryEntry,
   ModerationContentStatus,
   PermissionKey,
@@ -38,8 +46,11 @@ export type {
   AdminUserRecord,
   AnnouncementCategory,
   AnnouncementRecord,
+  AuthProvider,
   AuStoryStatus,
   AuVisibility,
+  LoginEventMethod,
+  LoginEventRecord,
   ModerationContentStatus,
   ReadingDirection,
   UserRole,
@@ -317,12 +328,7 @@ export function estimatePanelsWordCount(panels: Panel[]): number {
   return words;
 }
 
-export async function syncUserProfileToCloud(user: {
-  uid: string;
-  displayName: string | null;
-  email: string | null;
-  photoURL: string | null;
-}): Promise<{
+export interface UserSyncResult {
   role: UserRole;
   status: AccountStatus;
   forceLogoutAt?: string;
@@ -331,257 +337,449 @@ export async function syncUserProfileToCloud(user: {
   suspendedUntil?: string | null;
   banType?: string | null;
   banReason?: string | null;
-} | undefined> {
-  if (!user.email) return undefined;
-  const userPath = `users/${user.uid}`;
-  const userRef = doc(db, 'users', user.uid);
-  const publicRef = doc(db, 'public_profiles', user.uid);
-  const cleanEmail = user.email.trim().slice(0, 200);
-  const lowerEmail = cleanEmail.toLowerCase();
-  const ownerAccount = isOwnerEmail(cleanEmail);
-  const nowIso = new Date().toISOString();
-  const deviceInfo = detectClientDeviceLabel();
-  const loginEntry: LoginHistoryEntry = {
-    timestamp: nowIso,
-    device: deviceInfo.device,
-    platform: deviceInfo.platform,
-    userAgent: deviceInfo.userAgent,
-  };
+  warning?: string;
+}
 
-  let snap;
-  try {
-    snap = await getDoc(userRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, userPath);
+interface PendingAuthIntent {
+  method: LoginEventMethod;
+  email: string;
+  displayName?: string;
+  at: number;
+}
+
+let pendingAuthIntent: PendingAuthIntent | null = null;
+
+export function setPendingAuthIntent(
+  intent: { method: LoginEventMethod; email: string; displayName?: string } | null
+): void {
+  if (!intent) {
+    pendingAuthIntent = null;
+    return;
   }
+  pendingAuthIntent = {
+    method: intent.method,
+    email: intent.email.trim().toLowerCase(),
+    displayName: intent.displayName?.trim(),
+    at: Date.now(),
+  };
+}
 
-  let resolvedRole: UserRole = ownerAccount ? 'owner' : 'creator';
-  let resolvedStatus: AccountStatus = 'active';
-  let resolvedForceLogoutAt: string | undefined;
-  let resolvedPublishingRestricted = false;
-  let resolvedCommentingRestricted = false;
-  let resolvedSuspendedUntil: string | null = null;
-  let resolvedBanType: string | null = null;
-  let resolvedBanReason: string | null = null;
-  let expiredSanctionLifted = false;
-  let resolvedUsername = deriveDefaultUsername(user.displayName || '', cleanEmail);
-  let resolvedDisplayName = (user.displayName || 'AU Creator').trim().slice(0, 100) || 'AU Creator';
-  let resolvedPhoto = user.photoURL ? user.photoURL.slice(0, 2000) : undefined;
-  let resolvedVerifiedCreator = ownerAccount;
+export function inferSignInMethod(
+  user: {
+    email?: string | null;
+    providerData?: Array<{ providerId?: string | null; email?: string | null }> | null;
+  },
+  explicitMethod?: LoginEventMethod
+): LoginEventMethod {
+  if (explicitMethod) return explicitMethod;
+  const email = (
+    user.email ||
+    user.providerData?.find((p) => p?.email)?.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (
+    pendingAuthIntent &&
+    Date.now() - pendingAuthIntent.at < 15_000 &&
+    (!email || !pendingAuthIntent.email || pendingAuthIntent.email === email)
+  ) {
+    return pendingAuthIntent.method;
+  }
+  if (user.providerData?.some((p) => p?.providerId === 'google.com')) {
+    return 'google';
+  }
+  return 'password';
+}
 
+const recordSignInLocks = new Map<string, Promise<UserSyncResult | undefined>>();
+const recentRecordedAuthByUid = new Map<
+  string,
+  { at: number; method: LoginEventMethod; emailVerified: boolean; result?: UserSyncResult }
+>();
+
+async function withSingleRetry<T>(fn: () => Promise<T>, delayMs = 350): Promise<T> {
   try {
-    if (!snap.exists()) {
-      const invitedRole = !ownerAccount ? await checkAdminInvite(lowerEmail) : null;
-      resolvedRole = ownerAccount ? 'owner' : invitedRole ?? 'creator';
-      await setDoc(userRef, {
-        uid: user.uid,
-        displayName: resolvedDisplayName,
-        username: resolvedUsername,
-        email: cleanEmail,
-        ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
-        role: resolvedRole,
-        verifiedCreator: false,
-        status: 'active',
-        lastLoginAt: nowIso,
-        lastActiveAt: nowIso,
-        lastDeviceLabel: deviceInfo.device,
-        loginHistory: [loginEntry],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const existingData = snap.data() || {};
-      const existingRole = normalizeRole(existingData.role, cleanEmail);
-      const rawStatus = (existingData.status as AccountStatus) || 'active';
-      const rawSuspendedUntil = existingData.suspendedUntil;
-      const suspendedUntilIso =
-        rawSuspendedUntil &&
-        typeof rawSuspendedUntil === 'object' &&
-        'toDate' in rawSuspendedUntil &&
-        typeof (rawSuspendedUntil as { toDate: () => Date }).toDate === 'function'
-          ? (rawSuspendedUntil as { toDate: () => Date }).toDate().toISOString()
-          : typeof rawSuspendedUntil === 'string' && rawSuspendedUntil.trim()
-            ? rawSuspendedUntil
-            : null;
-      const suspendedUntilMs = suspendedUntilIso ? Date.parse(suspendedUntilIso) : NaN;
-      const isTemporarySanctionExpired =
-        Number.isFinite(suspendedUntilMs) &&
-        suspendedUntilMs <= Date.now() &&
-        (rawStatus === 'banned' ||
-          rawStatus === 'suspended' ||
-          Boolean(existingData.publishingRestricted) ||
-          Boolean(existingData.commentingRestricted));
+    return await fn();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return await fn();
+  }
+}
 
-      if (isTemporarySanctionExpired) {
-        resolvedStatus = 'active';
-        resolvedPublishingRestricted = false;
-        resolvedCommentingRestricted = false;
-        resolvedSuspendedUntil = null;
-        resolvedBanType = null;
-        resolvedBanReason = null;
-        expiredSanctionLifted = true;
-      } else {
-        resolvedStatus = rawStatus;
-        resolvedPublishingRestricted = Boolean(existingData.publishingRestricted);
-        resolvedCommentingRestricted = Boolean(existingData.commentingRestricted);
-        resolvedSuspendedUntil = suspendedUntilIso;
-        resolvedBanType = typeof existingData.banType === 'string' ? existingData.banType : null;
-        resolvedBanReason = typeof existingData.banReason === 'string' ? existingData.banReason : null;
-      }
+export async function recordSignIn(
+  user: {
+    uid: string;
+    displayName: string | null;
+    email: string | null;
+    photoURL: string | null;
+    emailVerified?: boolean;
+    providerData?: Array<{ providerId?: string | null; email?: string | null }> | null;
+  },
+  method?: LoginEventMethod,
+  options?: {
+    source?: 'auth_action' | 'auth_state' | 'verify_refresh';
+    onWarning?: (msg: string) => void;
+  }
+): Promise<UserSyncResult | undefined> {
+  if (!user?.uid) return undefined;
 
-      resolvedForceLogoutAt =
-        typeof existingData.forceLogoutAt === 'string'
-          ? existingData.forceLogoutAt
+  const previousLock = recordSignInLocks.get(user.uid) || Promise.resolve(undefined);
+  const currentPromise = previousLock
+    .catch(() => undefined)
+    .then(async (): Promise<UserSyncResult | undefined> => {
+      const rawEmail =
+        user.email || user.providerData?.find((p) => p?.email)?.email || '';
+      const cleanEmail = rawEmail.trim().slice(0, 200);
+      if (!cleanEmail) return undefined;
+
+      const lowerEmail = cleanEmail.toLowerCase();
+      const resolvedMethod = inferSignInMethod(user, method);
+      const isGoogleProvider =
+        resolvedMethod === 'google' ||
+        Boolean(user.providerData?.some((p) => p?.providerId === 'google.com'));
+      const authProvider: AuthProvider = isGoogleProvider ? 'google' : 'password';
+      const isEmailVerified = Boolean(user.emailVerified);
+      const ownerAccount = isEmailVerified && isOwnerEmail(cleanEmail);
+      const source = options?.source || 'auth_action';
+
+      // Use pending displayName hint if createUserWithEmailAndPassword fired onAuthStateChanged before updateProfile finished
+      const hintedName =
+        pendingAuthIntent &&
+        Date.now() - pendingAuthIntent.at < 15_000 &&
+        pendingAuthIntent.email === lowerEmail
+          ? pendingAuthIntent.displayName
           : undefined;
-      resolvedUsername =
-        typeof existingData.username === 'string' && existingData.username.trim()
-          ? existingData.username
-          : resolvedUsername;
-      resolvedDisplayName =
-        typeof existingData.displayName === 'string' && existingData.displayName.trim()
-          ? existingData.displayName
-          : resolvedDisplayName;
-      resolvedPhoto =
-        typeof existingData.photoURL === 'string'
-          ? existingData.photoURL
-          : resolvedPhoto;
-      resolvedVerifiedCreator = ownerAccount || Boolean(existingData.verifiedCreator);
 
-      const prevHistory = Array.isArray(existingData.loginHistory)
-        ? (existingData.loginHistory as LoginHistoryEntry[])
-        : [];
-      const lastRecorded = prevHistory[0];
-      const shouldAppendHistory =
-        !lastRecorded ||
-        Date.now() - new Date(lastRecorded.timestamp).getTime() > 5 * 60 * 1000;
-      const nextHistory = shouldAppendHistory
-        ? [loginEntry, ...prevHistory].slice(0, 15)
-        : prevHistory.slice(0, 15);
+      // Avoid duplicate Firestore writes / duplicate login_events when explicit action + onAuthStateChanged fire together
+      const recent = recentRecordedAuthByUid.get(user.uid);
+      const isDuplicateBurst =
+        Boolean(recent) &&
+        Date.now() - (recent?.at || 0) < 10_000 &&
+        recent?.emailVerified === isEmailVerified &&
+        (source === 'auth_state' || recent?.method === resolvedMethod);
 
-      const liftFields = isTemporarySanctionExpired
-        ? {
-            status: 'active',
-            publishingRestricted: false,
-            commentingRestricted: false,
-            suspendedUntil: null,
-            banType: null,
-            banReason: null,
+      if (isDuplicateBurst && recent?.result) {
+        return recent.result;
+      }
+
+      const userPath = `users/${user.uid}`;
+      const userRef = doc(db, 'users', user.uid);
+      const publicRef = doc(db, 'public_profiles', user.uid);
+      const nowIso = new Date().toISOString();
+      const deviceInfo = detectClientDeviceLabel();
+      const loginEntry: LoginHistoryEntry = {
+        time: nowIso,
+        method: resolvedMethod,
+        device: deviceInfo.device,
+      };
+
+      const rawName = (user.displayName || hintedName || cleanEmail.split('@')[0] || 'AU Creator')
+        .trim()
+        .slice(0, 100);
+      let resolvedDisplayName = rawName || 'AU Creator';
+      let resolvedUsername = deriveDefaultUsername(resolvedDisplayName, cleanEmail);
+      let resolvedPhoto = user.photoURL ? user.photoURL.slice(0, 2000) : undefined;
+      let resolvedRole: UserRole = ownerAccount ? 'owner' : 'creator';
+      let resolvedStatus: AccountStatus = 'active';
+      let resolvedForceLogoutAt: string | undefined;
+      let resolvedPublishingRestricted = false;
+      let resolvedCommentingRestricted = false;
+      let resolvedSuspendedUntil: string | null = null;
+      let resolvedBanType: string | null = null;
+      let resolvedBanReason: string | null = null;
+      let expiredSanctionLifted = false;
+      let hadWriteFailure = false;
+
+      try {
+        const snap = await withSingleRetry(() => getDoc(userRef));
+
+        if (!snap.exists()) {
+          if (isEmailVerified) {
+            const invitedRole = !ownerAccount ? await checkAdminInvite(lowerEmail) : null;
+            resolvedRole = ownerAccount ? 'owner' : invitedRole ?? 'creator';
+          } else {
+            // Unverified accounts are strictly created as standard 'creator' with status 'active'
+            resolvedRole = 'creator';
           }
-        : {};
 
-      const baseUpdate: Record<string, unknown> = {
-        displayName: resolvedDisplayName,
-        email: cleanEmail,
-        ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
-        ...liftFields,
-        lastLoginAt: nowIso,
-        lastActiveAt: nowIso,
-        lastDeviceLabel: deviceInfo.device,
-        loginHistory: nextHistory,
-        updatedAt: serverTimestamp(),
-      };
-
-      if (ownerAccount && (existingData.role !== 'owner' || !existingData.verifiedCreator)) {
-        resolvedRole = 'owner';
-        await updateDoc(userRef, {
-          displayName: resolvedDisplayName,
-          email: cleanEmail,
-          ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
-          ...liftFields,
-          role: 'owner',
-          verifiedCreator: true,
-          updatedAt: serverTimestamp(),
-        });
-      } else if (
-        !ownerAccount &&
-        (existingRole === 'user' || existingRole === 'creator' || existingRole === 'reader')
-      ) {
-        const invitedRole = await checkAdminInvite(lowerEmail);
-        if (invitedRole) {
-          resolvedRole = invitedRole;
-          await updateDoc(userRef, {
-            displayName: resolvedDisplayName,
-            email: cleanEmail,
-            ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
-            ...liftFields,
-            role: invitedRole,
-            updatedAt: serverTimestamp(),
-          });
+          await withSingleRetry(() =>
+            setDoc(userRef, {
+              uid: user.uid,
+              displayName: resolvedDisplayName,
+              username: resolvedUsername,
+              email: cleanEmail,
+              ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+              role: resolvedRole,
+              verifiedCreator: false,
+              status: 'active',
+              authProvider,
+              emailVerified: isEmailVerified,
+              lastLoginAt: nowIso,
+              lastActiveAt: nowIso,
+              lastDeviceLabel: deviceInfo.device,
+              loginHistory: [loginEntry],
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
         } else {
+          const existingData = snap.data() || {};
+          const existingRole = normalizeRole(existingData.role, cleanEmail);
+          const rawStatus = (existingData.status as AccountStatus) || 'active';
+          const rawSuspendedUntil = existingData.suspendedUntil;
+          const suspendedUntilIso =
+            rawSuspendedUntil &&
+            typeof rawSuspendedUntil === 'object' &&
+            'toDate' in rawSuspendedUntil &&
+            typeof (rawSuspendedUntil as { toDate: () => Date }).toDate === 'function'
+              ? (rawSuspendedUntil as { toDate: () => Date }).toDate().toISOString()
+              : typeof rawSuspendedUntil === 'string' && rawSuspendedUntil.trim()
+                ? rawSuspendedUntil
+                : null;
+          const suspendedUntilMs = suspendedUntilIso ? Date.parse(suspendedUntilIso) : NaN;
+          const isTemporarySanctionExpired =
+            Number.isFinite(suspendedUntilMs) &&
+            suspendedUntilMs <= Date.now() &&
+            (rawStatus === 'banned' ||
+              rawStatus === 'suspended' ||
+              Boolean(existingData.publishingRestricted) ||
+              Boolean(existingData.commentingRestricted));
+
+          if (isTemporarySanctionExpired) {
+            resolvedStatus = 'active';
+            resolvedPublishingRestricted = false;
+            resolvedCommentingRestricted = false;
+            resolvedSuspendedUntil = null;
+            resolvedBanType = null;
+            resolvedBanReason = null;
+            expiredSanctionLifted = true;
+          } else {
+            resolvedStatus = rawStatus;
+            resolvedPublishingRestricted = Boolean(existingData.publishingRestricted);
+            resolvedCommentingRestricted = Boolean(existingData.commentingRestricted);
+            resolvedSuspendedUntil = suspendedUntilIso;
+            resolvedBanType =
+              typeof existingData.banType === 'string' ? existingData.banType : null;
+            resolvedBanReason =
+              typeof existingData.banReason === 'string' ? existingData.banReason : null;
+          }
+
+          resolvedForceLogoutAt =
+            typeof existingData.forceLogoutAt === 'string'
+              ? existingData.forceLogoutAt
+              : undefined;
+          resolvedUsername =
+            typeof existingData.username === 'string' && existingData.username.trim()
+              ? existingData.username
+              : resolvedUsername;
+          resolvedDisplayName =
+            typeof existingData.displayName === 'string' && existingData.displayName.trim()
+              ? existingData.displayName
+              : resolvedDisplayName;
+          resolvedPhoto =
+            typeof existingData.photoURL === 'string'
+              ? existingData.photoURL
+              : resolvedPhoto;
           resolvedRole = existingRole;
-          await updateDoc(userRef, baseUpdate);
+
+          const prevHistory = Array.isArray(existingData.loginHistory)
+            ? (existingData.loginHistory as LoginHistoryEntry[])
+            : [];
+          const nextHistory =
+            source === 'verify_refresh'
+              ? prevHistory.slice(0, 20)
+              : [loginEntry, ...prevHistory].slice(0, 20);
+
+          // Strictly update only login telemetry fields; never overwrite role, status, ban fields, or staff flags
+          await withSingleRetry(() =>
+            updateDoc(userRef, {
+              lastLoginAt: nowIso,
+              lastActiveAt: nowIso,
+              emailVerified: isEmailVerified,
+              authProvider,
+              loginHistory: nextHistory,
+            })
+          );
+
+          // Existing verified owner/admin-invite checks & expired sanction lift stay intact
+          if (isEmailVerified) {
+            if (isTemporarySanctionExpired) {
+              await updateDoc(userRef, {
+                status: 'active',
+                publishingRestricted: false,
+                commentingRestricted: false,
+                suspendedUntil: null,
+                banType: null,
+                banReason: null,
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+            if (ownerAccount && (existingData.role !== 'owner' || !existingData.verifiedCreator)) {
+              resolvedRole = 'owner';
+              await updateDoc(userRef, {
+                displayName: resolvedDisplayName,
+                email: cleanEmail,
+                ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
+                role: 'owner',
+                verifiedCreator: true,
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            } else if (
+              !ownerAccount &&
+              (existingRole === 'user' || existingRole === 'creator' || existingRole === 'reader')
+            ) {
+              const invitedRole = await checkAdminInvite(lowerEmail);
+              if (invitedRole) {
+                resolvedRole = invitedRole;
+                await updateDoc(userRef, {
+                  displayName: resolvedDisplayName,
+                  email: cleanEmail,
+                  ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
+                  role: invitedRole,
+                  updatedAt: serverTimestamp(),
+                }).catch(() => undefined);
+              }
+            }
+          }
         }
-      } else {
-        resolvedRole = existingRole;
-        await updateDoc(userRef, baseUpdate);
+      } catch (err) {
+        hadWriteFailure = true;
+        console.error(`[recordSignIn] Failed updating ${userPath}:`, err);
       }
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
-  }
 
-  // Ensure PII-free public profile exists & reflects fresh active status
-  try {
-    const pubSnap = await getDoc(publicRef);
-    if (!pubSnap.exists()) {
-      await setDoc(publicRef, {
-        uid: user.uid,
-        displayName: resolvedDisplayName,
-        username: resolvedUsername,
-        ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
-        bio: '',
+      // Record sign-in / sign-up audit entry in login_events/{eventId}
+      if (source !== 'verify_refresh' && !isDuplicateBurst) {
+        const eventId = cleanId(
+          `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+        );
+        try {
+          await withSingleRetry(() =>
+            setDoc(doc(db, 'login_events', eventId), {
+              uid: user.uid,
+              email: cleanEmail,
+              displayName: resolvedDisplayName,
+              method: resolvedMethod,
+              emailVerified: isEmailVerified,
+              deviceLabel: deviceInfo.device,
+              createdAt: serverTimestamp(),
+            })
+          );
+        } catch (err) {
+          hadWriteFailure = true;
+          console.error(`[recordSignIn] Failed creating login_events/${eventId}:`, err);
+        }
+      }
+
+      // Only create or refresh public_profiles/{uid} once email is verified
+      if (isEmailVerified) {
+        try {
+          const pubSnap = await getDoc(publicRef);
+          if (!pubSnap.exists()) {
+            await setDoc(publicRef, {
+              uid: user.uid,
+              displayName: resolvedDisplayName,
+              username: resolvedUsername,
+              ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
+              bio: '',
+              role: resolvedRole,
+              verifiedCreator: false,
+              status: resolvedStatus,
+              privacy: DEFAULT_PRIVACY_SETTINGS,
+              followersCount: 0,
+              followingCount: 0,
+              online: true,
+              lastActiveAt: nowIso,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            if (ownerAccount) {
+              await updateDoc(publicRef, {
+                role: 'owner',
+                verifiedCreator: true,
+                status: 'active',
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          } else {
+            const pubData = pubSnap.data() || {};
+            const patch: Record<string, unknown> = {
+              lastActiveAt: nowIso,
+              online: pubData.privacy?.showOnlineStatus !== false,
+              ...(expiredSanctionLifted ? { status: 'active' } : {}),
+              updatedAt: serverTimestamp(),
+            };
+            if (ownerAccount && (pubData.role !== 'owner' || !pubData.verifiedCreator)) {
+              await updateDoc(publicRef, {
+                role: 'owner',
+                verifiedCreator: true,
+                status: 'active',
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              await updateDoc(publicRef, patch);
+            }
+          }
+        } catch (err) {
+          console.warn('Public profile sync notice:', err);
+        }
+      }
+
+      const warningMessage = hadWriteFailure
+        ? 'Signed in, but your cloud sign-in record could not be saved right now.'
+        : undefined;
+      if (warningMessage) {
+        options?.onWarning?.(warningMessage);
+      }
+
+      const result: UserSyncResult = {
         role: resolvedRole,
-        verifiedCreator: false,
         status: resolvedStatus,
-        privacy: DEFAULT_PRIVACY_SETTINGS,
-        followersCount: 0,
-        followingCount: 0,
-        online: true,
-        lastActiveAt: nowIso,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      if (ownerAccount) {
-        await updateDoc(publicRef, {
-          role: 'owner',
-          verifiedCreator: true,
-          status: 'active',
-          updatedAt: serverTimestamp(),
-        }).catch(() => undefined);
-      }
-    } else {
-      const pubData = pubSnap.data() || {};
-      const patch: Record<string, unknown> = {
-        lastActiveAt: nowIso,
-        online: pubData.privacy?.showOnlineStatus !== false,
-        ...(expiredSanctionLifted ? { status: 'active' } : {}),
-        updatedAt: serverTimestamp(),
+        forceLogoutAt: resolvedForceLogoutAt,
+        publishingRestricted: resolvedPublishingRestricted,
+        commentingRestricted: resolvedCommentingRestricted,
+        suspendedUntil: resolvedSuspendedUntil,
+        banType: resolvedBanType,
+        banReason: resolvedBanReason,
+        ...(warningMessage ? { warning: warningMessage } : {}),
       };
-      if (ownerAccount && (pubData.role !== 'owner' || !pubData.verifiedCreator)) {
-        await updateDoc(publicRef, {
-          role: 'owner',
-          verifiedCreator: true,
-          status: 'active',
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await updateDoc(publicRef, patch);
-      }
-    }
-  } catch (err) {
-    console.warn('Public profile sync notice:', err);
-  }
 
-  return {
-    role: resolvedRole,
-    status: resolvedStatus,
-    forceLogoutAt: resolvedForceLogoutAt,
-    publishingRestricted: resolvedPublishingRestricted,
-    commentingRestricted: resolvedCommentingRestricted,
-    suspendedUntil: resolvedSuspendedUntil,
-    banType: resolvedBanType,
-    banReason: resolvedBanReason,
-  };
+      recentRecordedAuthByUid.set(user.uid, {
+        at: Date.now(),
+        method: resolvedMethod,
+        emailVerified: isEmailVerified,
+        result,
+      });
+
+      return result;
+    });
+
+  recordSignInLocks.set(user.uid, currentPromise);
+  try {
+    return await currentPromise;
+  } finally {
+    if (recordSignInLocks.get(user.uid) === currentPromise) {
+      recordSignInLocks.delete(user.uid);
+    }
+  }
+}
+
+export async function syncUserProfileToCloud(user: {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+  emailVerified?: boolean;
+  providerData?: Array<{ providerId?: string | null; email?: string | null }> | null;
+}): Promise<UserSyncResult | undefined> {
+  return recordSignIn(
+    {
+      ...user,
+      emailVerified: user.emailVerified ?? true,
+    },
+    inferSignInMethod(user),
+    { source: 'auth_state' }
+  );
 }
 
 export async function fetchCurrentUserRole(
@@ -1231,7 +1429,20 @@ function mapAdminUser(id: string, data: Record<string, unknown>): AdminUserRecor
     lastLoginAt: typeof data.lastLoginAt === 'string' ? data.lastLoginAt : undefined,
     lastActiveAt: typeof data.lastActiveAt === 'string' ? data.lastActiveAt : undefined,
     lastDeviceLabel:
-      typeof data.lastDeviceLabel === 'string' ? data.lastDeviceLabel : undefined,
+      typeof data.lastDeviceLabel === 'string'
+        ? data.lastDeviceLabel
+        : Array.isArray(data.loginHistory) && typeof data.loginHistory[0]?.device === 'string'
+          ? String(data.loginHistory[0].device)
+          : undefined,
+    authProvider:
+      data.authProvider === 'google' || data.authProvider === 'password'
+        ? data.authProvider
+        : Array.isArray(data.loginHistory) &&
+            data.loginHistory.some((h) => (h as Record<string, unknown>)?.method === 'google')
+          ? 'google'
+          : undefined,
+    emailVerified:
+      typeof data.emailVerified === 'boolean' ? data.emailVerified : undefined,
     loginHistory: Array.isArray(data.loginHistory)
       ? (data.loginHistory as LoginHistoryEntry[])
       : [],
@@ -1279,6 +1490,226 @@ export async function listAllUsersAdmin(): Promise<AdminUserRecord[]> {
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeUsersAdmin(opts: {
+  pageSize: number;
+  onData: (payload: {
+    users: AdminUserRecord[];
+    hasMore: boolean;
+    totalCount: number | null;
+    joinedTodayCount: number | null;
+  }) => void;
+  onError: (err: unknown) => void;
+}): Unsubscribe {
+  const fetchLimit = Math.max(10, opts.pageSize + 1);
+  const q = query(
+    collection(db, 'users'),
+    orderBy('createdAt', 'desc'),
+    limit(fetchLimit)
+  );
+
+  let cancelled = false;
+
+  const refreshCounts = async (fallbackUsers: AdminUserRecord[]) => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayTs = Timestamp.fromDate(startOfToday);
+
+    const [totalRes, todayRes] = await Promise.allSettled([
+      getCountFromServer(collection(db, 'users')),
+      getCountFromServer(
+        query(collection(db, 'users'), where('createdAt', '>=', todayTs))
+      ),
+    ]);
+
+    if (cancelled) return;
+    const totalCount =
+      totalRes.status === 'fulfilled' ? totalRes.value.data().count : null;
+    const joinedTodayCount =
+      todayRes.status === 'fulfilled'
+        ? todayRes.value.data().count
+        : fallbackUsers.filter((u) => new Date(u.createdAt).getTime() >= startOfToday.getTime()).length;
+    return { totalCount, joinedTodayCount };
+  };
+
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      const hasMore = snap.docs.length > opts.pageSize;
+      const slicedDocs = hasMore ? snap.docs.slice(0, opts.pageSize) : snap.docs;
+      const users = slicedDocs.map((d) =>
+        mapAdminUser(d.id, d.data() as Record<string, unknown>)
+      );
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      const fallbackTodayCount = users.filter(
+        (u) => new Date(u.createdAt).getTime() >= startOfToday.getTime()
+      ).length;
+
+      opts.onData({
+        users,
+        hasMore,
+        totalCount: null,
+        joinedTodayCount: fallbackTodayCount,
+      });
+
+      void refreshCounts(users).then((counts) => {
+        if (!counts || cancelled) return;
+        opts.onData({
+          users,
+          hasMore,
+          totalCount: counts.totalCount,
+          joinedTodayCount: counts.joinedTodayCount,
+        });
+      });
+    },
+    (error) => {
+      console.error('[subscribeUsersAdmin] Listener error:', error);
+      opts.onError(error);
+    }
+  );
+
+  return () => {
+    cancelled = true;
+    unsub();
+  };
+}
+
+function mapLoginEvent(id: string, data: Record<string, unknown>): LoginEventRecord {
+  const methodRaw = data.method;
+  const method: LoginEventMethod =
+    methodRaw === 'google' || methodRaw === 'signup' ? methodRaw : 'password';
+  return {
+    id,
+    uid: String(data.uid || ''),
+    email: String(data.email || ''),
+    displayName: String(data.displayName || 'AU Creator'),
+    method,
+    emailVerified: Boolean(data.emailVerified),
+    deviceLabel: String(data.deviceLabel || 'Web Client'),
+    createdAt: toIso(data.createdAt),
+  };
+}
+
+export function subscribeUserLoginEvents(
+  uid: string,
+  opts: {
+    maxEvents?: number;
+    onData: (events: LoginEventRecord[]) => void;
+    onError: (err: unknown) => void;
+  }
+): Unsubscribe {
+  const maxEvents = opts.maxEvents ?? 50;
+  let activeUnsub: Unsubscribe = () => undefined;
+  let usingFallback = false;
+
+  const startFallback = () => {
+    usingFallback = true;
+    const fallbackQ = query(
+      collection(db, 'login_events'),
+      where('uid', '==', uid),
+      limit(Math.max(maxEvents, 100))
+    );
+    activeUnsub = onSnapshot(
+      fallbackQ,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => mapLoginEvent(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+          .slice(0, maxEvents);
+        opts.onData(list);
+      },
+      (err) => opts.onError(err)
+    );
+  };
+
+  const primaryQ = query(
+    collection(db, 'login_events'),
+    where('uid', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(maxEvents)
+  );
+
+  activeUnsub = onSnapshot(
+    primaryQ,
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        mapLoginEvent(d.id, d.data() as Record<string, unknown>)
+      );
+      opts.onData(list);
+    },
+    (err) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (!usingFallback && code === 'failed-precondition') {
+        activeUnsub();
+        startFallback();
+        return;
+      }
+      opts.onError(err);
+    }
+  );
+
+  return () => activeUnsub();
+}
+
+export function subscribeRecentLoginEvents(opts: {
+  maxEvents?: number;
+  onData: (events: LoginEventRecord[]) => void;
+  onError: (err: unknown) => void;
+}): Unsubscribe {
+  const maxEvents = opts.maxEvents ?? 100;
+  const q = query(
+    collection(db, 'login_events'),
+    orderBy('createdAt', 'desc'),
+    limit(maxEvents)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      opts.onData(
+        snap.docs.map((d) => mapLoginEvent(d.id, d.data() as Record<string, unknown>))
+      );
+    },
+    (err) => {
+      console.error('[subscribeRecentLoginEvents] Listener error:', err);
+      opts.onError(err);
+    }
+  );
+}
+
+export async function syncAuthUsersToFirestore(idToken: string): Promise<{
+  ok: boolean;
+  scanned: number;
+  created: number;
+  skipped: number;
+}> {
+  const res = await fetch('/api/admin/sync-auth-users', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    scanned?: number;
+    created?: number;
+    skipped?: number;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(json.error || `Sync failed (${res.status})`);
+  }
+  return {
+    ok: Boolean(json.ok),
+    scanned: Number(json.scanned || 0),
+    created: Number(json.created || 0),
+    skipped: Number(json.skipped || 0),
+  };
 }
 
 export async function updateUserRoleAdmin(uid: string, role: UserRole): Promise<void> {

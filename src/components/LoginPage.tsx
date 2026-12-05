@@ -19,6 +19,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
+import { recordSignIn, setPendingAuthIntent } from '../lib/firestoreSync';
 import { BrandLogo } from './BrandLogo';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -62,9 +63,11 @@ export function mapAuthError(err: unknown): string {
 
 export function LoginPage({
   onSuccessToast,
+  onWarningToast,
   initialError,
 }: {
   onSuccessToast: (title: string, message?: string) => void;
+  onWarningToast?: (title: string, message?: string) => void;
   initialError?: string;
 }) {
   const [mode, setMode] = useState<AuthMode>('signin');
@@ -80,13 +83,18 @@ export function LoginPage({
     setErrorMsg('');
     setInfoMsg('');
     setSubmitting(true);
+    setPendingAuthIntent({ method: 'google', email: '' });
     try {
       await setPersistence(auth, browserLocalPersistence);
       if (preferRedirect) {
         await signInWithRedirect(auth, googleAuthProvider);
         return;
       }
-      await signInWithPopup(auth, googleAuthProvider);
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      await recordSignIn(cred.user, 'google', {
+        source: 'auth_action',
+        onWarning: (msg) => onWarningToast?.('Sign-in record warning', msg),
+      });
       onSuccessToast('Welcome back', 'Signed in with Google');
     } catch (err) {
       const code =
@@ -101,9 +109,11 @@ export function LoginPage({
           await signInWithRedirect(auth, googleAuthProvider);
           return;
         } catch (redirectErr) {
+          setPendingAuthIntent(null);
           setErrorMsg(mapAuthError(redirectErr));
         }
       } else {
+        setPendingAuthIntent(null);
         setErrorMsg(mapAuthError(err));
       }
     } finally {
@@ -140,8 +150,17 @@ export function LoginPage({
 
       if (mode === 'signup') {
         const cleanName = name.trim() || cleanEmail.split('@')[0] || 'AU Creator';
+        setPendingAuthIntent({
+          method: 'signup',
+          email: cleanEmail,
+          displayName: cleanName,
+        });
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         await updateProfile(cred.user, { displayName: cleanName });
+        await recordSignIn(cred.user, 'signup', {
+          source: 'auth_action',
+          onWarning: (msg) => onWarningToast?.('Sign-in record warning', msg),
+        });
         try {
           await sendEmailVerification(cred.user);
         } catch {
@@ -154,9 +173,15 @@ export function LoginPage({
         return;
       }
 
-      await signInWithEmailAndPassword(auth, cleanEmail, password);
+      setPendingAuthIntent({ method: 'password', email: cleanEmail });
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      await recordSignIn(cred.user, 'password', {
+        source: 'auth_action',
+        onWarning: (msg) => onWarningToast?.('Sign-in record warning', msg),
+      });
       onSuccessToast('Welcome back', 'Signed in to AUVERSE Studio');
     } catch (err) {
+      setPendingAuthIntent(null);
       setErrorMsg(mapAuthError(err));
     } finally {
       setSubmitting(false);

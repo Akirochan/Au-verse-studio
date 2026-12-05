@@ -1,14 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import {
+  AlertTriangle,
   BadgeCheck,
   Ban,
   BookOpen,
+  CalendarClock,
   CheckCircle2,
+  Clock,
   KeyRound,
   Laptop,
   LogOut,
+  MailWarning,
+  RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   UserCog,
   UserPlus,
@@ -21,8 +27,13 @@ import {
   AdminInviteRecord,
   AdminUserRecord,
   isOwnerEmail,
+  LoginEventRecord,
   PRIMARY_OWNER_EMAIL,
   removeAdminInvite,
+  subscribeRecentLoginEvents,
+  subscribeUserLoginEvents,
+  subscribeUsersAdmin,
+  syncAuthUsersToFirestore,
 } from '../../lib/firestoreSync';
 import {
   adminUpdateUser,
@@ -56,26 +67,219 @@ import {
   useSuccessPulse,
 } from './AdminPrimitives';
 
+type DirectoryFilterKey =
+  | 'all'
+  | 'google'
+  | 'password'
+  | 'unverified'
+  | 'banned'
+  | 'staff';
+
+function formatShortDate(iso?: string): string {
+  if (!iso) return 'N/A';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'N/A';
+  return d.toLocaleDateString();
+}
+
+function formatDateTime(iso?: string): string {
+  if (!iso) return 'Never';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Never';
+  return d.toLocaleString();
+}
+
+function ProviderBadge({ provider }: { provider?: 'google' | 'password' }) {
+  const isGoogle = provider === 'google';
+  return (
+    <span
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+        isGoogle
+          ? 'bg-sky-500/15 text-sky-300 border-sky-400/30'
+          : 'bg-slate-700/40 text-slate-300 border-white/15'
+      }`}
+    >
+      {isGoogle ? 'Google' : 'Email'}
+    </span>
+  );
+}
+
+function MethodBadge({ method }: { method: LoginEventRecord['method'] }) {
+  if (method === 'google') {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-400/30">
+        Google
+      </span>
+    );
+  }
+  if (method === 'signup') {
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+        Sign up
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-700/40 text-slate-300 border border-white/15">
+      Email
+    </span>
+  );
+}
+
+function formatFirestoreListenerError(err: unknown): {
+  isPermission: boolean;
+  message: string;
+} {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err || 'Unknown error');
+  const isPermission =
+    code.includes('permission-denied') ||
+    rawMessage.toLowerCase().includes('missing or insufficient permissions');
+  if (isPermission) {
+    return {
+      isPermission: true,
+      message:
+        'Permission denied by Firestore security rules. Make sure your account is verified staff and the updated Firestore rules are published.',
+    };
+  }
+  return {
+    isPermission: false,
+    message: getFriendlyProfileErrorMessage(err) || rawMessage,
+  };
+}
+
 export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const { pushToast } = useStudioStore();
-  const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [subView, setSubView] = useState<'directory' | 'recent_signins'>('directory');
 
+  // Live users listener + pagination state
+  const [pageSize, setPageSize] = useState(25);
+  const [listenerKey, setListenerKey] = useState(0);
+  const [liveUsers, setLiveUsers] = useState<AdminUserRecord[]>(ctx.users);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError, setUsersError] = useState<{ isPermission: boolean; message: string } | null>(
+    null
+  );
+  const [hasMore, setHasMore] = useState(false);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
+  const [joinedTodayCount, setJoinedTodayCount] = useState<number | null>(null);
+
+  // Recent sign-ins (all users) live listener state
+  const [recentEvents, setRecentEvents] = useState<LoginEventRecord[]>([]);
+  const [recentEventsLoading, setRecentEventsLoading] = useState(false);
+  const [recentEventsError, setRecentEventsError] = useState<string | null>(null);
+  const [eventsSearch, setEventsSearch] = useState('');
+
+  // Filters
+  const [search, setSearch] = useState('');
+  const [quickFilter, setQuickFilter] = useState<DirectoryFilterKey>('all');
+  const [roleFilter, setRoleFilter] = useState<string>('all');
+
+  // Owner-only Firebase Auth backfill state
+  const [syncingAuthUsers, setSyncingAuthUsers] = useState(false);
+
+  // Staff invite state
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<AdminInviteRecord['role']>('admin');
   const [addingInvite, setAddingInvite] = useState(false);
   const invitePulse = useSuccessPulse();
 
+  // Detail drawer state
   const [selectedUser, setSelectedUser] = useState<AdminUserRecord | null>(null);
   const [detailTab, setDetailTab] = useState<'profile' | 'security' | 'content' | 'moderation'>(
     'profile'
   );
+  const [userLoginEvents, setUserLoginEvents] = useState<LoginEventRecord[]>([]);
+  const [userLoginEventsLoading, setUserLoginEventsLoading] = useState(false);
+  const [userLoginEventsError, setUserLoginEventsError] = useState<string | null>(null);
 
   const isFullAdmin = isFullAdminRole(ctx.userRole);
   const isActorOwner = isOwnerEmail(ctx.authUser.email) || ctx.userRole === 'owner';
   const isActorSuperAdmin = isActorOwner || ctx.userRole === 'super_admin';
   const canManageAdmins = isActorSuperAdmin && ctx.can('manage_admins');
+
+  // Live users onSnapshot subscription ordered by createdAt desc
+  useEffect(() => {
+    setUsersError(null);
+    setUsersLoading(true);
+    const unsub = subscribeUsersAdmin({
+      pageSize,
+      onData: ({ users, hasMore: nextHasMore, totalCount: nextTotal, joinedTodayCount: nextToday }) => {
+        setLiveUsers(users);
+        setHasMore(nextHasMore);
+        if (nextTotal !== null) {
+          setTotalCount(nextTotal);
+        }
+        if (nextToday !== null) {
+          setJoinedTodayCount(nextToday);
+        }
+        setUsersLoading(false);
+        setUsersError(null);
+      },
+      onError: (err) => {
+        const parsed = formatFirestoreListenerError(err);
+        setUsersError(parsed);
+        setUsersLoading(false);
+      },
+    });
+    return () => unsub();
+  }, [pageSize, listenerKey]);
+
+  // Keep selected user fresh when live snapshot updates
+  useEffect(() => {
+    if (!selectedUser) return;
+    const latest = liveUsers.find((u) => u.uid === selectedUser.uid);
+    if (latest && latest !== selectedUser) {
+      setSelectedUser(latest);
+    }
+  }, [liveUsers, selectedUser]);
+
+  // Live subscription to recent sign-ins across all users when subView is active
+  useEffect(() => {
+    if (subView !== 'recent_signins') return;
+    setRecentEventsLoading(true);
+    setRecentEventsError(null);
+    const unsub = subscribeRecentLoginEvents({
+      maxEvents: 100,
+      onData: (events) => {
+        setRecentEvents(events);
+        setRecentEventsLoading(false);
+        setRecentEventsError(null);
+      },
+      onError: (err) => {
+        setRecentEventsError(formatFirestoreListenerError(err).message);
+        setRecentEventsLoading(false);
+      },
+    });
+    return () => unsub();
+  }, [subView]);
+
+  // Live subscription to selected user's last 50 login_events
+  useEffect(() => {
+    if (!selectedUser) {
+      setUserLoginEvents([]);
+      setUserLoginEventsError(null);
+      return;
+    }
+    setUserLoginEventsLoading(true);
+    setUserLoginEventsError(null);
+    const unsub = subscribeUserLoginEvents(selectedUser.uid, {
+      maxEvents: 50,
+      onData: (events) => {
+        setUserLoginEvents(events);
+        setUserLoginEventsLoading(false);
+        setUserLoginEventsError(null);
+      },
+      onError: (err) => {
+        setUserLoginEventsError(formatFirestoreListenerError(err).message);
+        setUserLoginEventsLoading(false);
+      },
+    });
+    return () => unsub();
+  }, [selectedUser?.uid]);
 
   // Editable detail fields
   const [editName, setEditName] = useState('');
@@ -121,13 +325,19 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return ctx.users.filter((u) => {
+    return liveUsers.filter((u) => {
+      if (quickFilter === 'google' && u.authProvider !== 'google') return false;
+      if (quickFilter === 'password' && u.authProvider === 'google') return false;
+      if (quickFilter === 'unverified' && u.emailVerified !== false) return false;
+      if (quickFilter === 'banned' && u.status !== 'banned') return false;
+      if (quickFilter === 'staff' && !isStaffRole(u.role)) return false;
+
       if (roleFilter === 'staff_only') {
         if (!isStaffRole(u.role)) return false;
       } else if (roleFilter !== 'all' && u.role !== roleFilter) {
         return false;
       }
-      if (statusFilter !== 'all' && u.status !== statusFilter) return false;
+
       if (!q) return true;
       return (
         u.displayName.toLowerCase().includes(q) ||
@@ -137,18 +347,76 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         u.role.toLowerCase().includes(q)
       );
     });
-  }, [ctx.users, search, roleFilter, statusFilter]);
+  }, [liveUsers, search, quickFilter, roleFilter]);
 
-  const statusCounts = useMemo(
+  const filteredRecentEvents = useMemo(() => {
+    const q = eventsSearch.trim().toLowerCase();
+    if (!q) return recentEvents;
+    return recentEvents.filter(
+      (ev) =>
+        ev.displayName.toLowerCase().includes(q) ||
+        ev.email.toLowerCase().includes(q) ||
+        ev.uid.toLowerCase().includes(q) ||
+        ev.deviceLabel.toLowerCase().includes(q)
+    );
+  }, [recentEvents, eventsSearch]);
+
+  const filterCounts = useMemo(
     () => ({
-      all: ctx.users.length,
-      active: ctx.users.filter((u) => u.status === 'active').length,
-      suspended: ctx.users.filter((u) => u.status === 'suspended').length,
-      banned: ctx.users.filter((u) => u.status === 'banned').length,
-      disabled: ctx.users.filter((u) => u.status === 'disabled').length,
+      all: liveUsers.length,
+      google: liveUsers.filter((u) => u.authProvider === 'google').length,
+      password: liveUsers.filter((u) => u.authProvider !== 'google').length,
+      unverified: liveUsers.filter((u) => u.emailVerified === false).length,
+      banned: liveUsers.filter((u) => u.status === 'banned').length,
+      staff: liveUsers.filter((u) => isStaffRole(u.role)).length,
     }),
-    [ctx.users]
+    [liveUsers]
   );
+
+  const computedJoinedToday = useMemo(() => {
+    if (joinedTodayCount !== null) return joinedTodayCount;
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    return liveUsers.filter((u) => new Date(u.createdAt).getTime() >= startOfToday.getTime()).length;
+  }, [joinedTodayCount, liveUsers]);
+
+  const handleSyncFromFirebaseAuth = async () => {
+    if (!isActorOwner || syncingAuthUsers) return;
+    setSyncingAuthUsers(true);
+    try {
+      const idToken = await auth.currentUser?.getIdToken(true);
+      if (!idToken) {
+        throw new Error('Could not obtain your Firebase ID token.');
+      }
+      const res = await syncAuthUsersToFirestore(idToken);
+      await writeAuditLog({
+        actorId: ctx.authUser.uid,
+        actorName: ctx.authUser.displayName || 'Owner',
+        actorRole: ctx.userRole,
+        action: 'sync_auth_users',
+        targetType: 'user',
+        targetId: 'firebase_auth_backfill',
+        targetLabel: 'Firebase Auth Backfill',
+        reason: `Scanned ${res.scanned} Auth users: created ${res.created}, skipped ${res.skipped}.`,
+      }).catch(() => undefined);
+      pushToast({
+        type: 'success',
+        title: 'Firebase Auth sync complete',
+        message: `Scanned ${res.scanned} accounts: created ${res.created} missing records, skipped ${res.skipped} existing.`,
+      });
+      setListenerKey((k) => k + 1);
+      await ctx.refreshAll();
+    } catch (err) {
+      console.error('[AdminUsersTab] Sync from Firebase Authentication failed:', err);
+      pushToast({
+        type: 'error',
+        title: 'Auth sync failed',
+        message: err instanceof Error ? err.message : 'Unable to sync users from Firebase Auth.',
+      });
+    } finally {
+      setSyncingAuthUsers(false);
+    }
+  };
 
   const handleAddInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -512,18 +780,63 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     });
   };
 
-  if (ctx.loading) {
-    return (
-      <div className="space-y-5">
-        <AdminSkeleton variant="list" count={6} />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-5">
+      {/* Top Sub-View Switcher, Live Counters, and Owner Backfill Action */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <AdminSlidingTabs
+          layoutId="adminUsersSubView"
+          value={subView}
+          onChange={setSubView}
+          items={[
+            {
+              key: 'directory',
+              label: 'Users Directory',
+              Icon: Users,
+              badge: totalCount ?? liveUsers.length,
+            },
+            {
+              key: 'recent_signins',
+              label: 'Recent sign-ins',
+              Icon: Clock,
+              badge: recentEvents.length > 0 ? recentEvents.length : undefined,
+            },
+          ]}
+        />
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[#0C172E]/90 border border-sky-400/20 text-xs">
+            <Users className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="text-slate-400">Total:</span>
+            <span className="font-bold text-white font-mono-nums">
+              {totalCount !== null ? totalCount : liveUsers.length}
+            </span>
+          </div>
+
+          <div className="inline-flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[#0C172E]/90 border border-emerald-400/25 text-xs">
+            <CalendarClock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="text-slate-400">Joined today:</span>
+            <span className="font-bold text-emerald-300 font-mono-nums">
+              {computedJoinedToday}
+            </span>
+          </div>
+
+          {isActorOwner && (
+            <AdminActionButton
+              variant="secondary"
+              loading={syncingAuthUsers}
+              onClick={handleSyncFromFirebaseAuth}
+              title="Backfill missing Firestore user documents from Firebase Authentication"
+            >
+              {!syncingAuthUsers && <RefreshCw className="w-4 h-4 text-sky-400 shrink-0" />}
+              {syncingAuthUsers ? 'Syncing Auth...' : 'Sync from Firebase Authentication'}
+            </AdminActionButton>
+          )}
+        </div>
+      </div>
+
       {/* Staff Invite Bar (Owner / Super Admin Only) */}
-      {canManageAdmins && (
+      {canManageAdmins && subView === 'directory' && (
         <AdminCard className="p-4 sm:p-5 space-y-3">
           <form onSubmit={handleAddInvite} className="space-y-3">
             <div>
@@ -598,178 +911,217 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         </AdminCard>
       )}
 
-      {/* Search & Filter Controls */}
-      <div className="space-y-3">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+      {subView === 'recent_signins' ? (
+        <div className="space-y-4">
           <AdminSearchInput
-            value={search}
-            onChange={setSearch}
-            placeholder="Instant search by name, @username, email, UID, or role..."
-            className="flex-1"
+            value={eventsSearch}
+            onChange={setEventsSearch}
+            placeholder="Search recent sign-ins by name, email, UID, or device..."
           />
-          <select
-            value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            className="min-h-[44px] px-3.5 py-2 rounded-[12px] bg-[#0C172E]/90 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
-          >
-            <option value="all">All Roles</option>
-            <option value="staff_only">Staff Only</option>
-            {CONFIGURABLE_ROLES.map((r) => (
-              <option key={r.role} value={r.role}>
-                {r.label}
-              </option>
-            ))}
-          </select>
+
+          {recentEventsError ? (
+            <AdminCard className="p-5 border-rose-500/35 bg-rose-500/10 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-rose-200">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>Could not load recent sign-in logs</span>
+              </div>
+              <p className="text-xs text-rose-200/80 leading-relaxed">{recentEventsError}</p>
+            </AdminCard>
+          ) : recentEventsLoading ? (
+            <AdminSkeleton variant="list" count={6} />
+          ) : filteredRecentEvents.length === 0 ? (
+            <AdminEmptyState
+              Icon={Clock}
+              title={eventsSearch ? 'No matching sign-in events' : 'No sign-in events recorded yet'}
+              description={
+                eventsSearch
+                  ? 'Try clearing your search query to see all recent sign-ins.'
+                  : 'New Google and Email/Password sign-ins and sign-ups will appear here in real time.'
+              }
+              actionLabel={eventsSearch ? 'Clear Search' : undefined}
+              onAction={eventsSearch ? () => setEventsSearch('') : undefined}
+            />
+          ) : (
+            <AdminCard className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400 bg-[#091326]/70">
+                      <th className="py-3 px-4 font-semibold">User</th>
+                      <th className="py-3 px-4 font-semibold">Method & Verification</th>
+                      <th className="py-3 px-4 font-semibold">Device</th>
+                      <th className="py-3 px-4 font-semibold text-right">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {filteredRecentEvents.map((ev) => (
+                      <tr key={ev.id} className="hover:bg-white/[0.03] transition-colors">
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-white truncate max-w-[220px]">
+                            {ev.displayName}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate max-w-[240px]">
+                            {ev.email}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <MethodBadge method={ev.method} />
+                            {ev.emailVerified ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-400/25">
+                                Verified
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                                Not verified
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-[11px] text-slate-300">{ev.deviceLabel}</td>
+                        <td className="py-3 px-4 text-right text-[11px] text-slate-400 font-mono-nums whitespace-nowrap">
+                          {formatDateTime(ev.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </AdminCard>
+          )}
         </div>
-
-        <AdminFilterChips
-          layoutId="adminUsersStatusChips"
-          value={statusFilter}
-          onChange={setStatusFilter}
-          options={[
-            { value: 'all', label: 'All Statuses', count: statusCounts.all },
-            { value: 'active', label: 'Active', count: statusCounts.active },
-            { value: 'suspended', label: 'Suspended', count: statusCounts.suspended },
-            { value: 'banned', label: 'Banned', count: statusCounts.banned },
-            { value: 'disabled', label: 'Disabled', count: statusCounts.disabled },
-            { value: 'deleted', label: 'Deleted' },
-          ]}
-        />
-      </div>
-
-      {filteredUsers.length === 0 ? (
-        <AdminEmptyState
-          Icon={Users}
-          title="No matching user accounts"
-          description="Try clearing your search query or switching the role and account status filters."
-          actionLabel="Reset Filters"
-          onAction={() => {
-            setSearch('');
-            setRoleFilter('all');
-            setStatusFilter('all');
-          }}
-        />
       ) : (
         <>
-          {/* Mobile Phone Stacked User Cards */}
-          <div className="md:hidden space-y-3">
-            {filteredUsers.map((u) => {
-              const isOwnerAcc = isOwnerEmail(u.email) || u.role === 'owner';
-              const isPrimary = u.email.trim().toLowerCase() === PRIMARY_OWNER_EMAIL;
-              return (
-                <AdminCard key={u.uid} className="p-4 space-y-3">
-                  <div className="flex items-start gap-3">
-                    {u.photoURL ? (
-                      <img
-                        src={u.photoURL}
-                        alt={u.displayName}
-                        referrerPolicy="no-referrer"
-                        className="w-11 h-11 rounded-full object-cover border border-white/15 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-11 h-11 rounded-full bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sm font-bold text-sky-300 shrink-0">
-                        {u.displayName[0]?.toUpperCase() || 'U'}
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
-                        <span className="truncate">{u.displayName}</span>
-                        <span className="text-[11px] font-normal text-slate-400">
-                          @{u.username}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <RoleTag
-                          role={u.role}
-                          verifiedCreator={u.verifiedCreator}
-                          verifiedAdminBadge={u.verifiedAdminBadge}
-                          ownerBadge={u.ownerBadge}
-                          moderatorBadge={u.moderatorBadge}
-                          roleBadge={u.roleBadge}
-                          compact
-                        />
-                        {isOwnerAcc && (
-                          <span className="text-[10px] text-amber-300 font-semibold">
-                            {isPrimary ? 'Main Owner' : 'Owner'}
-                          </span>
-                        )}
-                        {u.status !== 'active' && (
-                          <span className="text-[10px] font-bold uppercase text-rose-400">
-                            · {u.status}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate">
-                        {u.email}
-                      </div>
-                      <div className="text-[10px] text-slate-500 font-mono-nums">
-                        {u.lastDeviceLabel || 'Web'} · Active{' '}
-                        {new Date(u.lastActiveAt || u.updatedAt).toLocaleDateString()}
-                      </div>
-                    </div>
-                  </div>
-                  <AdminActionButton
-                    variant="secondary"
-                    onClick={() => openDetail(u)}
-                    className="w-full"
-                  >
-                    <UserCog className="w-4 h-4 text-sky-400" />
-                    Inspect & Edit User
-                  </AdminActionButton>
-                </AdminCard>
-              );
-            })}
+          {/* Search & Filter Controls */}
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <AdminSearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Instant search by name, @username, email, UID, or role..."
+                className="flex-1"
+              />
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                className="min-h-[44px] px-3.5 py-2 rounded-[12px] bg-[#0C172E]/90 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
+              >
+                <option value="all">All Roles</option>
+                <option value="staff_only">Staff Only</option>
+                {CONFIGURABLE_ROLES.map((r) => (
+                  <option key={r.role} value={r.role}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <AdminFilterChips<DirectoryFilterKey>
+              layoutId="adminUsersQuickChips"
+              value={quickFilter}
+              onChange={setQuickFilter}
+              options={[
+                { value: 'all', label: 'All', count: filterCounts.all },
+                { value: 'google', label: 'Google', count: filterCounts.google },
+                { value: 'password', label: 'Email/password', count: filterCounts.password },
+                { value: 'unverified', label: 'Not verified', count: filterCounts.unverified },
+                { value: 'banned', label: 'Banned', count: filterCounts.banned },
+                { value: 'staff', label: 'Staff', count: filterCounts.staff },
+              ]}
+            />
           </div>
 
-          {/* Desktop Structured User Table */}
-          <AdminCard className="hidden md:block overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400 bg-[#091326]/70">
-                    <th className="py-3 px-4 font-semibold">User</th>
-                    <th className="py-3 px-4 font-semibold">Role & Badges</th>
-                    <th className="py-3 px-4 font-semibold">Standing & Device</th>
-                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {filteredUsers.map((u) => {
-                    const isOwnerAcc = isOwnerEmail(u.email) || u.role === 'owner';
-                    const isPrimary = u.email.trim().toLowerCase() === PRIMARY_OWNER_EMAIL;
-                    return (
-                      <tr key={u.uid} className="hover:bg-white/[0.03] transition-colors">
-                        <td className="py-3.5 px-4">
-                          <button
-                            type="button"
-                            onClick={() => openDetail(u)}
-                            className="min-h-[44px] rounded-[12px] flex items-center gap-3 text-left min-w-0 group active:scale-[0.97] transition-transform duration-200 ease-out"
-                          >
-                            {u.photoURL ? (
-                              <img
-                                src={u.photoURL}
-                                alt={u.displayName}
-                                referrerPolicy="no-referrer"
-                                className="w-10 h-10 rounded-full object-cover border border-white/15 shrink-0"
-                              />
-                            ) : (
-                              <div className="w-10 h-10 rounded-full bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sm font-bold text-sky-300 shrink-0">
-                                {u.displayName[0]?.toUpperCase() || 'U'}
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-white group-hover:text-sky-300 transition-colors flex items-center gap-1.5">
-                                <span className="truncate">{u.displayName}</span>
-                                <span className="text-[11px] font-normal text-slate-400">
-                                  @{u.username}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-slate-400 truncate">{u.email}</div>
-                            </div>
-                          </button>
-                        </td>
-                        <td className="py-3.5 px-4">
+          {usersError ? (
+            <AdminCard className="p-5 sm:p-6 border-rose-500/35 bg-rose-500/10 space-y-3">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-rose-200">
+                    {usersError.isPermission
+                      ? 'Unable to load users due to Firestore permissions'
+                      : 'Unable to load user directory'}
+                  </div>
+                  <p className="text-xs text-rose-200/85 leading-relaxed">{usersError.message}</p>
+                </div>
+              </div>
+              <div>
+                <AdminActionButton
+                  variant="secondary"
+                  onClick={() => setListenerKey((k) => k + 1)}
+                >
+                  <RefreshCw className="w-4 h-4 text-sky-400" />
+                  Retry Loading Users
+                </AdminActionButton>
+              </div>
+            </AdminCard>
+          ) : usersLoading && liveUsers.length === 0 ? (
+            <AdminSkeleton variant="list" count={6} />
+          ) : filteredUsers.length === 0 ? (
+            <AdminEmptyState
+              Icon={Users}
+              title={
+                liveUsers.length === 0
+                  ? 'No user accounts in Firestore yet'
+                  : 'No matching user accounts'
+              }
+              description={
+                liveUsers.length === 0
+                  ? 'Accounts created before this update can be backfilled using "Sync from Firebase Authentication", or will be added automatically on next sign-in.'
+                  : 'Try clearing your search query or switching the provider, verification, or role filters.'
+              }
+              actionLabel={
+                liveUsers.length > 0 ? 'Reset Filters' : isActorOwner ? 'Sync Auth Users' : undefined
+              }
+              onAction={
+                liveUsers.length > 0
+                  ? () => {
+                      setSearch('');
+                      setQuickFilter('all');
+                      setRoleFilter('all');
+                    }
+                  : isActorOwner
+                    ? handleSyncFromFirebaseAuth
+                    : undefined
+              }
+            />
+          ) : (
+            <>
+              {/* Mobile Phone Stacked User Cards */}
+              <div className="md:hidden space-y-3">
+                {filteredUsers.map((u) => {
+                  const isOwnerAcc = isOwnerEmail(u.email) || u.role === 'owner';
+                  const isPrimary = u.email.trim().toLowerCase() === PRIMARY_OWNER_EMAIL;
+                  return (
+                    <AdminCard key={u.uid} className="p-4 space-y-3">
+                      <div className="flex items-start gap-3">
+                        {u.photoURL ? (
+                          <img
+                            src={u.photoURL}
+                            alt={u.displayName}
+                            referrerPolicy="no-referrer"
+                            className="w-11 h-11 rounded-full object-cover border border-white/15 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-full bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sm font-bold text-sky-300 shrink-0">
+                            {u.displayName[0]?.toUpperCase() || 'U'}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                            <span className="truncate">{u.displayName}</span>
+                            <span className="text-[11px] font-normal text-slate-400">
+                              @{u.username}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 truncate">{u.email}</div>
                           <div className="flex items-center gap-1.5 flex-wrap">
+                            <ProviderBadge provider={u.authProvider} />
+                            {u.emailVerified === false && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                                <MailWarning className="w-3 h-3" />
+                                Not verified
+                              </span>
+                            )}
                             <RoleTag
                               role={u.role}
                               verifiedCreator={u.verifiedCreator}
@@ -784,34 +1136,154 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                                 {isPrimary ? 'Main Owner' : 'Owner'}
                               </span>
                             )}
+                            <span
+                              className={`text-[10px] font-bold uppercase ${
+                                u.status === 'active' ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              · {u.status}
+                            </span>
                           </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-[11px]">
-                          <div
-                            className={`font-semibold uppercase ${
-                              u.status === 'active' ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {u.status}
+                          <div className="text-[10px] text-slate-400 font-mono-nums">
+                            Joined {formatShortDate(u.createdAt)} · Last login{' '}
+                            {formatDateTime(u.lastLoginAt)}
                           </div>
-                          <div className="text-slate-400 font-mono-nums">
-                            {u.lastDeviceLabel || 'Web'} ·{' '}
-                            {new Date(u.lastActiveAt || u.updatedAt).toLocaleDateString()}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <AdminActionButton variant="secondary" onClick={() => openDetail(u)}>
-                            <UserCog className="w-4 h-4 text-sky-400" />
-                            Inspect & Edit
-                          </AdminActionButton>
-                        </td>
+                        </div>
+                      </div>
+                      <AdminActionButton
+                        variant="secondary"
+                        onClick={() => openDetail(u)}
+                        className="w-full"
+                      >
+                        <UserCog className="w-4 h-4 text-sky-400" />
+                        Inspect & Edit User
+                      </AdminActionButton>
+                    </AdminCard>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Structured User Table */}
+              <AdminCard className="hidden md:block overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400 bg-[#091326]/70">
+                        <th className="py-3 px-4 font-semibold">User</th>
+                        <th className="py-3 px-4 font-semibold">Provider & Verify</th>
+                        <th className="py-3 px-4 font-semibold">Role & Status</th>
+                        <th className="py-3 px-4 font-semibold">Joined & Last Login</th>
+                        <th className="py-3 px-4 font-semibold text-right">Actions</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </AdminCard>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      {filteredUsers.map((u) => {
+                        const isOwnerAcc = isOwnerEmail(u.email) || u.role === 'owner';
+                        const isPrimary = u.email.trim().toLowerCase() === PRIMARY_OWNER_EMAIL;
+                        return (
+                          <tr key={u.uid} className="hover:bg-white/[0.03] transition-colors">
+                            <td className="py-3.5 px-4">
+                              <button
+                                type="button"
+                                onClick={() => openDetail(u)}
+                                className="min-h-[44px] rounded-[12px] flex items-center gap-3 text-left min-w-0 group active:scale-[0.97] transition-transform duration-200 ease-out"
+                              >
+                                {u.photoURL ? (
+                                  <img
+                                    src={u.photoURL}
+                                    alt={u.displayName}
+                                    referrerPolicy="no-referrer"
+                                    className="w-10 h-10 rounded-full object-cover border border-white/15 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-10 h-10 rounded-full bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sm font-bold text-sky-300 shrink-0">
+                                    {u.displayName[0]?.toUpperCase() || 'U'}
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-white group-hover:text-sky-300 transition-colors flex items-center gap-1.5">
+                                    <span className="truncate">{u.displayName}</span>
+                                    <span className="text-[11px] font-normal text-slate-400">
+                                      @{u.username}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate max-w-[240px]">
+                                    {u.email}
+                                  </div>
+                                </div>
+                              </button>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <ProviderBadge provider={u.authProvider} />
+                                {u.emailVerified === false && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                                    Not verified
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <RoleTag
+                                  role={u.role}
+                                  verifiedCreator={u.verifiedCreator}
+                                  verifiedAdminBadge={u.verifiedAdminBadge}
+                                  ownerBadge={u.ownerBadge}
+                                  moderatorBadge={u.moderatorBadge}
+                                  roleBadge={u.roleBadge}
+                                  compact
+                                />
+                                {isOwnerAcc && (
+                                  <span className="text-[10px] text-amber-300 font-semibold">
+                                    {isPrimary ? 'Main Owner' : 'Owner'}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className={`mt-1 text-[10px] font-semibold uppercase ${
+                                  u.status === 'active' ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {u.status}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 text-[11px] font-mono-nums">
+                              <div className="text-slate-200">
+                                Joined: {formatShortDate(u.createdAt)}
+                              </div>
+                              <div className="text-slate-400">
+                                Last login: {formatDateTime(u.lastLoginAt)}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <AdminActionButton variant="secondary" onClick={() => openDetail(u)}>
+                                <UserCog className="w-4 h-4 text-sky-400" />
+                                Inspect & Edit
+                              </AdminActionButton>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </AdminCard>
+
+              {/* Pagination Load More */}
+              {hasMore && (
+                <div className="flex justify-center pt-1">
+                  <AdminActionButton
+                    variant="secondary"
+                    loading={usersLoading}
+                    onClick={() => setPageSize((s) => s + 25)}
+                  >
+                    Load more users
+                  </AdminActionButton>
+                </div>
+              )}
+            </>
+          )}
         </>
       )}
 
@@ -842,6 +1314,12 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
                     <span className="truncate">{selectedUser.displayName}</span>
+                    <ProviderBadge provider={selectedUser.authProvider} />
+                    {selectedUser.emailVerified === false && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                        Not verified
+                      </span>
+                    )}
                     <RoleTag
                       role={selectedUser.role}
                       verifiedCreator={selectedUser.verifiedCreator}
@@ -874,7 +1352,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 onChange={setDetailTab}
                 items={[
                   { key: 'profile', label: 'Profile & Role' },
-                  { key: 'security', label: 'Sessions' },
+                  { key: 'security', label: 'Sessions & Logs' },
                   { key: 'content', label: 'AUs' },
                   { key: 'moderation', label: 'Moderation' },
                 ]}
@@ -1133,16 +1611,31 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 <div className="space-y-4">
                   <div className="p-4 rounded-xl bg-white/[0.04] border border-white/10 space-y-2 text-xs">
                     <div className="font-bold text-white flex items-center gap-2">
-                      <Laptop className="w-4 h-4 text-sky-400" /> Active Session Overview
+                      <Laptop className="w-4 h-4 text-sky-400" /> Active Session & Auth Overview
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <ProviderBadge provider={selectedUser.authProvider} />
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                          selectedUser.emailVerified === false
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        {selectedUser.emailVerified === false
+                          ? 'Email Not Verified'
+                          : 'Email Verified'}
+                      </span>
                     </div>
                     <div className="text-slate-300">
                       Current Device: {selectedUser.lastDeviceLabel || 'Unknown'}
                     </div>
                     <div className="text-slate-400">
-                      Last Login:{' '}
-                      {selectedUser.lastLoginAt
-                        ? new Date(selectedUser.lastLoginAt).toLocaleString()
-                        : 'N/A'}
+                      Joined: {formatDateTime(selectedUser.createdAt)}
+                    </div>
+                    <div className="text-slate-400">
+                      Last Login: {formatDateTime(selectedUser.lastLoginAt)}
                     </div>
                     <div className="text-slate-400">
                       2FA Gate Enabled: {selectedUser.twoFactorEnabled ? 'Yes' : 'No'}
@@ -1168,27 +1661,86 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                     </AdminActionButton>
                   </div>
 
+                  {/* Last 50 login_events for this user */}
                   <div className="space-y-2">
+                    <div className="text-xs font-bold text-slate-200 flex items-center justify-between">
+                      <span>Sign-In Audit Log (Last 50 Events)</span>
+                      <span className="text-[10px] font-mono-nums text-slate-400">
+                        {userLoginEvents.length} events
+                      </span>
+                    </div>
+                    {userLoginEventsError ? (
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-400/25 text-xs text-rose-200">
+                        {userLoginEventsError}
+                      </div>
+                    ) : userLoginEventsLoading ? (
+                      <AdminSkeleton variant="list" count={3} />
+                    ) : userLoginEvents.length === 0 ? (
+                      <div className="text-xs text-slate-500">
+                        No login events recorded in login_events yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {userLoginEvents.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="p-3 rounded-xl bg-white/[0.03] border border-white/10 text-[11px] flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <MethodBadge method={ev.method} />
+                                {ev.emailVerified ? (
+                                  <span className="text-[10px] text-emerald-300 font-semibold">
+                                    Verified
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-amber-300 font-semibold">
+                                    Not verified
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-white font-semibold truncate">
+                                {ev.deviceLabel}
+                              </div>
+                            </div>
+                            <span className="text-slate-400 font-mono-nums shrink-0">
+                              {formatDateTime(ev.createdAt)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-white/10">
                     <div className="text-xs font-bold text-slate-300">
-                      Recent Login & Device History
+                      Profile Login History (Newest 20)
                     </div>
                     {(selectedUser.loginHistory || []).length === 0 ? (
                       <div className="text-xs text-slate-500">No login entries recorded yet.</div>
                     ) : (
-                      (selectedUser.loginHistory || []).map((h, i) => (
-                        <div
-                          key={`${h.timestamp}-${i}`}
-                          className="p-3 rounded-xl bg-white/[0.03] border border-white/10 text-[11px] flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-white font-semibold">{h.device}</div>
-                            <div className="text-slate-400 truncate">{h.platform}</div>
+                      (selectedUser.loginHistory || []).map((h, i) => {
+                        const when = h.time || h.timestamp;
+                        return (
+                          <div
+                            key={`${when || i}-${i}`}
+                            className="p-3 rounded-xl bg-white/[0.03] border border-white/10 text-[11px] flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-white font-semibold flex items-center gap-1.5">
+                                <span>{h.device}</span>
+                                {h.method && <MethodBadge method={h.method} />}
+                              </div>
+                              {h.platform && (
+                                <div className="text-slate-400 truncate">{h.platform}</div>
+                              )}
+                            </div>
+                            <span className="text-slate-400 font-mono-nums shrink-0">
+                              {when ? formatDateTime(when) : 'N/A'}
+                            </span>
                           </div>
-                          <span className="text-slate-400 font-mono-nums shrink-0">
-                            {new Date(h.timestamp).toLocaleString()}
-                          </span>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>

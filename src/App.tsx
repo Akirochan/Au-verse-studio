@@ -21,6 +21,7 @@ import {
   deleteProjectFromCloud,
   fetchCurrentUserRole,
   getPublishedAuById,
+  inferSignInMethod,
   isOwnerEmail,
   isPublishedAuAccessibleViaDirectLink,
   isPublishedAuScheduledFuture,
@@ -28,9 +29,10 @@ import {
   listPublishedAus,
   loadCloudProjects,
   PublishedAuRecord,
+  recordSignIn,
   saveProjectToCloud,
-  syncUserProfileToCloud,
   UserRole,
+  UserSyncResult,
 } from './lib/firestoreSync';
 import {
   DEFAULT_WEBSITE_SETTINGS,
@@ -265,7 +267,7 @@ export default function App() {
   }, []);
 
   const hydrateVerifiedUser = useCallback(
-    async (user: User) => {
+    async (user: User, preSyncedResult?: UserSyncResult) => {
       const userEmail =
         user.email || user.providerData?.find((p) => p?.email)?.email || null;
       if (isOwnerEmail(userEmail)) {
@@ -273,15 +275,20 @@ export default function App() {
       }
       try {
         setSaveStatus('syncing');
-        const syncRes = await syncUserProfileToCloud({
-          uid: user.uid,
-          displayName: user.displayName,
-          email: userEmail,
-          photoURL: user.photoURL,
-        }).catch((err) => {
-          console.error('User profile sync error:', err);
-          return undefined;
-        });
+        const syncRes =
+          preSyncedResult ??
+          (await recordSignIn(user, inferSignInMethod(user), {
+            source: 'auth_state',
+            onWarning: (msg) =>
+              pushToast({
+                type: 'warning',
+                title: 'Sign-in record warning',
+                message: msg,
+              }),
+          }).catch((err) => {
+            console.error('User profile sync error:', err);
+            return undefined;
+          }));
 
         // Track session start timestamp to enforce staff Force-Logout
         const existingSessionStart = sessionStorage.getItem(SESSION_START_KEY);
@@ -416,11 +423,25 @@ export default function App() {
 
   useEffect(() => {
     hydrateFromStorage();
-    getRedirectResult(auth).catch((err) => {
-      if (err) {
-        setAuthRedirectError(mapAuthError(err));
-      }
-    });
+    getRedirectResult(auth)
+      .then(async (cred) => {
+        if (cred?.user) {
+          await recordSignIn(cred.user, 'google', {
+            source: 'auth_action',
+            onWarning: (msg) =>
+              pushToast({
+                type: 'warning',
+                title: 'Sign-in record warning',
+                message: msg,
+              }),
+          });
+        }
+      })
+      .catch((err) => {
+        if (err) {
+          setAuthRedirectError(mapAuthError(err));
+        }
+      });
     const unsub = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
       setAuthLoading(false);
@@ -445,16 +466,26 @@ export default function App() {
         return;
       }
 
+      const syncRes = await recordSignIn(user, inferSignInMethod(user), {
+        source: 'auth_state',
+        onWarning: (msg) =>
+          pushToast({
+            type: 'warning',
+            title: 'Sign-in record warning',
+            message: msg,
+          }),
+      });
+
       if (!user.emailVerified) {
         setUserRole('creator');
         setSaveStatus('offline');
         return;
       }
 
-      await hydrateVerifiedUser(user);
+      await hydrateVerifiedUser(user, syncRes);
     });
     return () => unsub();
-  }, [hydrateFromStorage, hydrateVerifiedUser, setUserUid, setSaveStatus]);
+  }, [hydrateFromStorage, hydrateVerifiedUser, pushToast, setUserUid, setSaveStatus]);
 
   const canViewAuthorWorks = useCallback(
     (authorId: string, authorProfileOverride?: PublicProfileRecord | null): boolean => {
@@ -885,7 +916,16 @@ export default function App() {
       setVerifyTick((t) => t + 1);
       if (refreshed.emailVerified) {
         pushToast({ type: 'success', title: 'Email verified', message: 'Loading your studio...' });
-        await hydrateVerifiedUser(refreshed);
+        const syncRes = await recordSignIn(refreshed, inferSignInMethod(refreshed), {
+          source: 'verify_refresh',
+          onWarning: (msg) =>
+            pushToast({
+              type: 'warning',
+              title: 'Sign-in record warning',
+              message: msg,
+            }),
+        });
+        await hydrateVerifiedUser(refreshed, syncRes);
       } else {
         pushToast({
           type: 'info',
@@ -920,7 +960,16 @@ export default function App() {
 
   const handleVerifyWithGoogle = async () => {
     try {
-      await signInWithPopup(auth, googleAuthProvider);
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      await recordSignIn(cred.user, 'google', {
+        source: 'auth_action',
+        onWarning: (msg) =>
+          pushToast({
+            type: 'warning',
+            title: 'Sign-in record warning',
+            message: msg,
+          }),
+      });
       pushToast({ type: 'success', title: 'Signed in with Google' });
     } catch (err) {
       const code =
@@ -1044,6 +1093,9 @@ export default function App() {
           initialError={authRedirectError}
           onSuccessToast={(title, message) =>
             pushToast({ type: 'success', title, message })
+          }
+          onWarningToast={(title, message) =>
+            pushToast({ type: 'warning', title, message })
           }
         />
       ) : !authUser.emailVerified ? (

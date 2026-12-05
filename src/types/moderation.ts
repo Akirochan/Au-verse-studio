@@ -399,11 +399,27 @@ export const DEFAULT_PRIVACY_SETTINGS: UserPrivacySettings = {
   emailNotifications: false,
 };
 
+export type AuthProvider = 'google' | 'password';
+export type LoginEventMethod = 'google' | 'password' | 'signup';
+
 export interface LoginHistoryEntry {
-  timestamp: string;
+  time?: string;
+  timestamp?: string;
+  method?: LoginEventMethod;
   device: string;
-  platform: string;
-  userAgent: string;
+  platform?: string;
+  userAgent?: string;
+}
+
+export interface LoginEventRecord {
+  id: string;
+  uid: string;
+  email: string;
+  displayName: string;
+  method: LoginEventMethod;
+  emailVerified: boolean;
+  deviceLabel: string;
+  createdAt: string;
 }
 
 export interface StaffProfileFields {
@@ -489,6 +505,8 @@ export interface AdminUserRecord extends StaffProfileFields {
   lastLoginAt?: string;
   lastActiveAt?: string;
   lastDeviceLabel?: string;
+  authProvider?: AuthProvider;
+  emailVerified?: boolean;
   loginHistory?: LoginHistoryEntry[];
   forceLogoutAt?: string;
   createdAt: string;

@@ -450,6 +450,7 @@ export function EditableImage({
   imgClassName = 'w-full h-full object-cover',
   placeholder,
   componentId,
+  actionClassName = 'top-2 right-2',
 }: {
   src?: string;
   alt?: string;
@@ -458,6 +459,7 @@ export function EditableImage({
   imgClassName?: string;
   placeholder?: React.ReactNode;
   componentId?: string;
+  actionClassName?: string;
 }) {
   const autoId = useId();
   const resolvedId = componentId || `img:${autoId}`;
@@ -500,6 +502,8 @@ export function EditableImage({
     onSelectComponent(null);
   };
 
+  const hasExplicitPos = /\b(absolute|fixed|sticky)\b/.test(className);
+
   return (
     <div
       ref={boxRef}
@@ -513,7 +517,7 @@ export function EditableImage({
           : undefined
       }
       data-stop-canvas-drag={editable ? 'true' : undefined}
-      className={`relative group/img ${animClass} ${className} ${
+      className={`${hasExplicitPos ? '' : 'relative'} group/img ${animClass} ${className} ${
         editable
           ? isSelected
             ? 'ring-2 ring-sky-400 cursor-pointer'
@@ -545,7 +549,7 @@ export function EditableImage({
               onSelectComponent(resolvedId);
               fileRef.current?.click();
             }}
-            className="opacity-0 group-hover/img:opacity-100 transition-opacity absolute top-2 right-2 z-20 px-2 py-1 rounded-lg bg-black/75 backdrop-blur-md text-white text-[10px] font-semibold flex items-center gap-1 border border-white/20 shadow-lg"
+            className={`opacity-0 group-hover/img:opacity-100 transition-opacity absolute ${actionClassName} z-20 px-2 py-1 rounded-lg bg-black/75 backdrop-blur-md text-white text-[10px] font-semibold flex items-center gap-1 border border-white/20 shadow-lg`}
           >
             <Camera className="w-3 h-3" />
             <span>{src ? 'Replace' : 'Upload'}</span>

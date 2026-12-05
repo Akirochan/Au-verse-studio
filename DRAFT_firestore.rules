@@ -162,7 +162,8 @@ service cloud.firestore {
           'staffRoleTitle', 'staffSignature', 'permissions', 'customPermissions',
           'suspendedUntil', 'banType', 'banReason', 'appealEligible', 'warningCount', 'reportCount',
           'publishingRestricted', 'commentingRestricted', 'messagingRestricted', 'shadowBanned', 'sessionEpoch',
-          'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory',
+          'twoFactorEnabled', 'authProvider', 'emailVerified',
+          'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory',
           'forceLogoutAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
@@ -231,6 +232,8 @@ service cloud.firestore {
         && (!('shadowBanned' in data) || data.shadowBanned is bool)
         && (!('sessionEpoch' in data) || (data.sessionEpoch is number && data.sessionEpoch >= 0) || (data.sessionEpoch is string && data.sessionEpoch.size() <= 64))
         && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
+        && (!('authProvider' in data) || data.authProvider in ['google', 'password'])
+        && (!('emailVerified' in data) || data.emailVerified is bool)
         && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64))
         && (!('lastActiveAt' in data) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 64))
         && (!('lastDeviceLabel' in data) || (data.lastDeviceLabel is string && data.lastDeviceLabel.size() <= 160))
@@ -733,6 +736,19 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidLoginEvent(data, eventId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'method', 'emailVerified', 'deviceLabel', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'method', 'emailVerified', 'deviceLabel', 'createdAt'])
+        && isValidId(eventId)
+        && data.uid is string && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.method in ['google', 'password', 'signup']
+        && data.emailVerified is bool
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
     function isValidVerificationRequest(data, reqId) {
       return data.keys().hasAll(['id', 'userId', 'userName', 'username', 'reason', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'userId', 'userName', 'username', 'portfolioUrl', 'reason', 'status', 'reviewedBy', 'reviewNote', 'createdAt', 'updatedAt'])
@@ -777,20 +793,32 @@ service cloud.firestore {
 
     // Users & Private Creator Resources (PII Strictly Isolated)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
+      allow get: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isStaff());
       allow list: if isStaff();
-      allow create: if isOwner(userId)
+      allow create: if request.auth != null
+        && request.auth.uid == userId
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == request.auth.uid
+        && incoming().email is string
+        && request.auth.token.email is string
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && (!('emailVerified' in incoming()) || incoming().emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true))
+        && (!('authProvider' in incoming()) || incoming().authProvider in ['google', 'password'])
         && (!('verifiedCreator' in incoming()) || incoming().verifiedCreator == false)
         && (!('status' in incoming()) || incoming().status == 'active')
         && hasNoStaffSettingsFields(incoming())
         && (
           !('role' in incoming())
-          || incoming().role in ['creator', 'user', 'reader']
-          || (incoming().role == 'owner' && isOwnerAccount())
-          || (incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && hasAdminInvite())
+          || incoming().role == 'creator'
+          || (
+            isSignedIn()
+            && (
+              incoming().role in ['user', 'reader']
+              || (incoming().role == 'owner' && isOwnerAccount())
+              || (incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && hasAdminInvite())
+            )
+          )
         )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -798,61 +826,76 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
         && (
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'email', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
-            'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
-            'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
-            'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
-            'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
-            'twoFactorEnabled', 'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
-          ]))
-          || (isOwner(userId) && isAdmin()
-            && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge']) || isOwnerAccount())
+          (
+            request.auth != null
+            && request.auth.uid == userId
+            && incoming().updatedAt == existing().updatedAt
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'username', 'email', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
-              'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
-              'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
-              'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
-              'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
-              'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
-              'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
-              'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
-              'staffRoleTitle', 'staffSignature', 'twoFactorEnabled',
-              'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
-            ]))
-          || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
-          || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'updatedAt']))
-          || (isAdmin() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
-            && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
-            && (!('role' in incoming()) || ('role' in existing() && incoming().role == existing().role) || incoming().role != 'owner' || isOwnerAccount())
-            && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']) || incoming().role == 'owner')
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
-              'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
-              'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
-              'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
-              'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
-              'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
-              'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
-              'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
-              'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
-              'staffRoleTitle', 'staffSignature', 'permissions', 'customPermissions',
-              'suspendedUntil', 'banType', 'banReason', 'appealEligible', 'warningCount', 'reportCount',
-              'publishingRestricted', 'commentingRestricted', 'messagingRestricted', 'shadowBanned',
-              'sessionEpoch', 'forceLogoutAt', 'updatedAt'
-            ]))
-          || (isStaff()
-            && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
-            && (!('role' in existing()) || existing().role in ['creator', 'verified_creator', 'user', 'reader'])
-            && incoming().role in ['creator', 'verified_creator']
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'role', 'verifiedCreator', 'updatedAt'
-            ]))
-          || (isStaff() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'verifiedCreator', 'forceLogoutAt', 'updatedAt'
-          ]))
+              'lastLoginAt', 'lastActiveAt', 'loginHistory', 'emailVerified', 'authProvider'
+            ])
+            && (!('emailVerified' in incoming()) || incoming().emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true))
+            && (!('authProvider' in incoming()) || incoming().authProvider in ['google', 'password'])
+          )
+          || (
+            incoming().updatedAt == request.time
+            && (
+              (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'username', 'email', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
+                'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+                'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+                'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
+                'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
+                'twoFactorEnabled', 'authProvider', 'emailVerified',
+                'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
+              ]))
+              || (isOwner(userId) && isAdmin()
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge']) || isOwnerAccount())
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'username', 'email', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition',
+                  'bio', 'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+                  'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+                  'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme', 'profileVisibility',
+                  'notificationPrefs', 'privacySettings', 'privacy', 'writingStatus',
+                  'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+                  'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+                  'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+                  'staffRoleTitle', 'staffSignature', 'twoFactorEnabled', 'authProvider', 'emailVerified',
+                  'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
+                ]))
+              || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
+              || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'updatedAt']))
+              || (isAdmin() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
+                && (!('role' in incoming()) || ('role' in existing() && incoming().role == existing().role) || incoming().role != 'owner' || isOwnerAccount())
+                && (!('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']) || incoming().role == 'owner')
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'displayName', 'username', 'photoURL', 'avatarUrl', 'bannerUrl', 'bannerPosition', 'bio',
+                  'pronouns', 'statusMessage', 'favoriteQuote', 'website', 'carrd',
+                  'socialLinks', 'twitter', 'instagram', 'tiktok', 'discord', 'tumblr', 'youtube', 'pinterest',
+                  'writingStatus', 'accentColor', 'favoriteGenres', 'themePreference', 'profileTheme',
+                  'profileVisibility', 'notificationPrefs', 'privacySettings', 'privacy',
+                  'role', 'owner', 'super_admin', 'admin', 'moderator', 'verifiedCreator', 'status',
+                  'staffStatus', 'staffStatusBadge', 'customAdminBanner', 'staffBanner',
+                  'verifiedAdminBadge', 'roleBadge', 'ownerBadge', 'moderatorBadge',
+                  'staffAccentColor', 'staffDepartment', 'department', 'staffDescription',
+                  'staffRoleTitle', 'staffSignature', 'permissions', 'customPermissions',
+                  'suspendedUntil', 'banType', 'banReason', 'appealEligible', 'warningCount', 'reportCount',
+                  'publishingRestricted', 'commentingRestricted', 'messagingRestricted', 'shadowBanned',
+                  'sessionEpoch', 'forceLogoutAt', 'updatedAt'
+                ]))
+              || (isStaff()
+                && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
+                && (!('role' in existing()) || existing().role in ['creator', 'verified_creator', 'user', 'reader'])
+                && incoming().role in ['creator', 'verified_creator']
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'role', 'verifiedCreator', 'updatedAt'
+                ]))
+              || (isStaff() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])) && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'verifiedCreator', 'forceLogoutAt', 'updatedAt'
+              ]))
+            )
+          )
         );
       allow delete: if isValidId(userId) && (isOwner(userId) || (isAdmin() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))));
 
@@ -1425,6 +1468,22 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if false;
+    }
+
+    // Sign-In & Sign-Up Login Events
+    match /login_events/{eventId} {
+      allow get: if isValidId(eventId) && (isAdmin() || (isSignedIn() && callerRole() in ['moderator', 'content_moderator']));
+      allow list: if isAdmin() || (isSignedIn() && callerRole() in ['moderator', 'content_moderator']);
+      allow create: if isValidId(eventId)
+        && request.auth != null
+        && isValidLoginEvent(incoming(), eventId)
+        && incoming().uid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(eventId) && isAdmin();
     }
 
     // Verification Requests

@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import {
   ArrowLeft,
   Camera,
+  ChevronDown,
   Eye,
   Film,
   Globe,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Share2,
+  Star,
   Timer,
   Trash2,
   X,
@@ -233,22 +235,39 @@ function getStoryThemeMeta(
   }
 }
 
+function hasStoryVisualMedia(panel: Panel, cleanPayload: Panel['payload']): boolean {
+  const compStyles = panel.style.componentStyles || {};
+  const showMedia = cleanPayload.storyShowMedia !== false && !compStyles['story-bg']?.hidden;
+  if (!showMedia) return false;
+  const mediaType =
+    cleanPayload.storyMediaType ||
+    (cleanPayload.storyVideoUrl ? 'video' : cleanPayload.storyMediaUrl ? 'image' : 'color');
+  if (mediaType === 'image') return Boolean(cleanPayload.storyMediaUrl);
+  if (mediaType === 'video') return Boolean(cleanPayload.storyVideoUrl);
+  return false;
+}
+
 function StoryTopHeader({
   panel,
   cleanPayload,
   char,
   theme,
   version,
+  hasVisualMedia = false,
+  rightChrome,
 }: {
   panel: Panel;
   cleanPayload: Panel['payload'];
   char?: Character;
   theme: StoryThemeMeta;
   version: StoryNotesVersion;
+  hasVisualMedia?: boolean;
+  rightChrome?: React.ReactNode;
 }) {
   const { style, skin } = panel;
   const { onUpdatePayload, onUpdateCharacter } = useLiveEdit();
   const isDark = panel.appearance === 'dark';
+  const forceLightInk = isDark || hasVisualMedia;
   const compStyles = style.componentStyles || {};
 
   const showAvatar =
@@ -258,7 +277,7 @@ function StoryTopHeader({
   const showTimestamp =
     cleanPayload.storyShowTimestamp !== false && !compStyles['story-header-timestamp']?.hidden;
 
-  if (!showAvatar && !showUsername && !showTimestamp) return null;
+  if (!showAvatar && !showUsername && !showTimestamp && !rightChrome) return null;
 
   const align: StoryHeaderAlign = cleanPayload.storyHeaderAlign || 'left';
   const isSnap = skin === 'snapchat-story';
@@ -296,7 +315,7 @@ function StoryTopHeader({
           />
           <span
             className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#23A55A] border-2 ${
-              isDark ? 'border-[#1E1F22]' : 'border-white'
+              forceLightInk ? 'border-[#1E1F22]' : 'border-white'
             }`}
           />
         </div>
@@ -306,7 +325,7 @@ function StoryTopHeader({
             version === 'minimal' ? 'bg-current/25' : theme.ringClass
           }`}
         >
-          <div className={`p-[1.5px] rounded-full ${isDark ? 'bg-slate-950' : 'bg-white'}`}>
+          <div className={`p-[1.5px] rounded-full ${forceLightInk ? 'bg-slate-950' : 'bg-white'}`}>
             <AvatarCircle character={char} size={version === 'minimal' ? 28 : 34} />
           </div>
         </div>
@@ -330,7 +349,7 @@ function StoryTopHeader({
           label="Username"
           className="flex items-center gap-1.5 text-[13.5px] font-bold leading-tight min-w-0 max-w-full"
         >
-          {theme.useHandle && <span className="opacity-70 text-[12px]">@</span>}
+          {theme.useHandle && <span className="opacity-75 text-[12px]">@</span>}
           <LiveText
             componentId="story-username-text"
             value={displayHandle}
@@ -344,7 +363,7 @@ function StoryTopHeader({
             }}
             className="truncate"
           />
-          <VerifiedOrPrivateBadge character={char} isDark={isDark} />
+          <VerifiedOrPrivateBadge character={char} isDark={forceLightInk} />
           {isDiscord && version !== 'minimal' && (
             <DiscordGamepadSvg className="w-3.5 h-3.5 text-[#5865F2] shrink-0" />
           )}
@@ -354,7 +373,9 @@ function StoryTopHeader({
         <EditableComponent
           componentId="story-header-timestamp"
           label="Timestamp"
-          className={`text-[11px] leading-tight mt-0.5 flex items-center gap-1.5 ${theme.mutedTextColor}`}
+          className={`text-[11px] leading-tight mt-0.5 flex items-center gap-1.5 ${
+            hasVisualMedia ? 'text-white/80' : theme.mutedTextColor
+          }`}
         >
           <LiveText
             componentId="story-timestamp-text"
@@ -393,7 +414,9 @@ function StoryTopHeader({
     <EditableComponent
       componentId="story-header"
       label="Story Header"
-      className={`relative z-10 shrink-0 w-full flex items-center gap-2.5 ${justifyClass} ${theme.headerSurface}`}
+      className={`relative z-20 shrink-0 w-full flex items-center gap-2.5 ${justifyClass} ${
+        hasVisualMedia ? 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]' : theme.headerSurface
+      }`}
     >
       {align === 'right' ? (
         <div className="flex items-center gap-2.5 min-w-0">
@@ -411,8 +434,13 @@ function StoryTopHeader({
             {avatarNode}
             {textStack}
           </div>
-          {version === 'classic' && isMessenger && (
-            <span className="w-2 h-2 rounded-full bg-[#31A24C] shrink-0" title="Active" />
+          {rightChrome ? (
+            <div className="flex items-center gap-2 shrink-0">{rightChrome}</div>
+          ) : (
+            version === 'classic' &&
+            isMessenger && (
+              <span className="w-2 h-2 rounded-full bg-[#31A24C] shrink-0" title="Active" />
+            )
           )}
         </>
       )}
@@ -462,7 +490,7 @@ function StoryMediaBackground({
               : undefined
           }
           data-stop-canvas-drag={editable ? 'true' : undefined}
-          className="absolute inset-0 w-full h-full group/vid"
+          className="absolute inset-0 z-0 w-full h-full overflow-hidden group/vid"
         >
           {cleanPayload.storyVideoUrl ? (
             <video
@@ -504,7 +532,7 @@ function StoryMediaBackground({
                     e.stopPropagation();
                     onUpdatePayload({ storyVideoUrl: '' });
                   }}
-                  className="opacity-0 group-hover/vid:opacity-100 transition-opacity absolute top-2 right-2 z-20 px-2 py-1 rounded-lg bg-black/75 text-rose-300 text-[10px] font-semibold border border-white/20"
+                  className="opacity-0 group-hover/vid:opacity-100 transition-opacity absolute bottom-16 right-2 z-20 px-2 py-1 rounded-lg bg-black/75 text-rose-300 text-[10px] font-semibold border border-white/20"
                 >
                   Remove Video
                 </button>
@@ -515,23 +543,27 @@ function StoryMediaBackground({
       )}
 
       {showMedia && mediaType === 'image' && (
-        <EditableImage
-          componentId="story-bg"
-          src={cleanPayload.storyMediaUrl}
-          alt="Story background"
-          onChangeUrl={(url) =>
-            onUpdatePayload({ storyMediaUrl: url, storyMediaType: url ? 'image' : 'color' })
-          }
-          className="absolute inset-0 w-full h-full"
-        />
+        <div className="absolute inset-0 z-0 overflow-hidden">
+          <EditableImage
+            componentId="story-bg"
+            src={cleanPayload.storyMediaUrl}
+            alt="Story background"
+            onChangeUrl={(url) =>
+              onUpdatePayload({ storyMediaUrl: url, storyMediaType: url ? 'image' : 'color' })
+            }
+            className="w-full h-full"
+            imgClassName="w-full h-full object-cover"
+            actionClassName="bottom-14 right-3"
+          />
+        </div>
       )}
 
       {hasVisualMedia && (
         <div
-          className={`absolute inset-0 pointer-events-none ${
+          className={`absolute inset-0 z-[1] pointer-events-none ${
             cleanPayload.storyVersion === 'pov'
-              ? 'bg-gradient-to-b from-black/70 via-black/55 to-black/75'
-              : 'bg-gradient-to-b from-black/55 via-black/15 to-black/70'
+              ? 'bg-gradient-to-b from-black/75 via-black/50 to-black/80'
+              : 'bg-gradient-to-b from-black/65 via-black/10 to-black/75'
           }`}
         />
       )}
@@ -1366,6 +1398,15 @@ export function StoryTemplatesRenderer({
   const isSnap = skin === 'snapchat-story';
   const isDiscord = skin === 'discord-story';
 
+  const hasVisualMedia = hasStoryVisualMedia(panel, payload);
+  const showHeaderAvatar =
+    payload.storyShowAvatar !== false && !compStyles['story-header-avatar']?.hidden;
+  const showHeaderUsername =
+    payload.storyShowUsername !== false && !compStyles['story-header-username']?.hidden;
+  const showHeaderTimestamp =
+    payload.storyShowTimestamp !== false && !compStyles['story-header-timestamp']?.hidden;
+  const headerAlign: StoryHeaderAlign = payload.storyHeaderAlign || 'left';
+
   const containerMinHeight =
     version === 'pov'
       ? 'min-h-[480px]'
@@ -1373,19 +1414,83 @@ export function StoryTemplatesRenderer({
         ? 'min-h-[480px]'
         : 'min-h-[640px]';
 
-  // STYLE 2 · TIKTOK STORY (Classic Native Layout — Distinct from Instagram)
+  // STYLE 2 · TIKTOK STORY (Top Profile + Username Placement, Distinct TikTok Vertical Rail & Sound UI)
   if (isTikTok && version === 'classic') {
     const ttHandle = getCharacterHandle(char, 'tiktok-story');
+    const ttAvatarNode = showHeaderAvatar && (
+      <EditableComponent
+        componentId="story-header-avatar"
+        label="Profile Picture"
+        className="shrink-0"
+      >
+        <div className="relative">
+          <div className="p-[1.5px] rounded-full bg-gradient-to-tr from-[#25F4EE] via-[#FE2C55] to-[#25F4EE]">
+            <div className="p-[1.5px] rounded-full bg-[#0B0B0F]">
+              <AvatarCircle character={char} size={32} />
+            </div>
+          </div>
+          <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#FE2C55] text-white flex items-center justify-center border border-[#0B0B0F]">
+            <Plus className="w-2 h-2 stroke-[3]" />
+          </span>
+        </div>
+      </EditableComponent>
+    );
+    const ttTextNode = (showHeaderUsername || showHeaderTimestamp) && (
+      <div
+        className={`min-w-0 flex flex-col ${
+          headerAlign === 'center'
+            ? 'items-center text-center'
+            : headerAlign === 'right'
+              ? 'items-end text-right'
+              : 'items-start text-left'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+          {showHeaderUsername && (
+            <EditableComponent
+              componentId="story-header-username"
+              label="Username"
+              className="flex items-center gap-1 text-[13.5px] font-bold leading-tight min-w-0"
+            >
+              <span>@</span>
+              <LiveText
+                componentId="story-username-text"
+                value={ttHandle}
+                onCommit={(val) =>
+                  char && onUpdateCharacter(char.id, { username: val.replace(/^@+/, '') })
+                }
+                className="truncate"
+              />
+              <VerifiedOrPrivateBadge character={char} isDark />
+            </EditableComponent>
+          )}
+          {showHeaderTimestamp && (
+            <EditableComponent
+              componentId="story-header-timestamp"
+              label="Timestamp"
+              className="text-[11.5px] text-white/70 font-normal shrink-0"
+            >
+              <LiveText
+                componentId="story-timestamp-text"
+                value={payload.storyTimestamp || '15h ago'}
+                onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
+              />
+            </EditableComponent>
+          )}
+        </div>
+      </div>
+    );
+
     return (
       <div
-        className={`w-full ${containerMinHeight} h-auto relative flex flex-col justify-between select-none bg-[#0B0B0F] text-white`}
+        className={`w-full ${containerMinHeight} h-auto relative overflow-hidden flex flex-col justify-between select-none bg-[#0B0B0F] text-white`}
       >
         <StoryMediaBackground panel={panel} cleanPayload={payload} theme={theme} />
 
-        {/* Top Bar: Progress + Back / Story Pill / Search */}
-        <div className="relative z-10 shrink-0 px-3.5 pt-2 space-y-2.5">
+        {/* Top Bar: Progress + Profile & Username + TikTok Story Controls */}
+        <div className="relative z-20 shrink-0 px-3.5 pt-3 pb-1 space-y-2.5">
           {style.showStatusBar && (
-            <div className="-mx-3.5 -mt-2 mb-1">
+            <div className="-mx-3.5 -mt-3 mb-1">
               <IosStatusBar time={style.statusBarTime} isDark style={style} />
             </div>
           )}
@@ -1406,26 +1511,59 @@ export function StoryTemplatesRenderer({
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-0.5">
-            <ArrowLeft className="w-5 h-5 text-white" strokeWidth={2} />
-            <span className="px-3 py-0.5 rounded-full bg-white/15 backdrop-blur-md text-[12px] font-bold tracking-wide">
-              <LiveUiLabel labelKey="tt_story_badge" fallback="Story" />
-            </span>
-            <Search className="w-5 h-5 text-white" strokeWidth={2} />
-          </div>
+          {(showHeaderAvatar || showHeaderUsername || showHeaderTimestamp) ? (
+            <EditableComponent
+              componentId="story-header"
+              label="Story Header"
+              className={`flex items-center gap-2.5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)] ${
+                headerAlign === 'center'
+                  ? 'justify-center'
+                  : headerAlign === 'right'
+                    ? 'justify-end'
+                    : 'justify-between'
+              }`}
+            >
+              {headerAlign === 'right' ? (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {ttTextNode}
+                  {ttAvatarNode}
+                </div>
+              ) : headerAlign === 'center' ? (
+                <div className="flex items-center gap-2.5 min-w-0 justify-center">
+                  {ttAvatarNode}
+                  {ttTextNode}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {ttAvatarNode}
+                    {ttTextNode}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-white/15 backdrop-blur-md text-[10.5px] font-bold tracking-wide">
+                      <LiveUiLabel labelKey="tt_story_badge" fallback="Story" />
+                    </span>
+                    <Search className="w-4 h-4 text-white/90" strokeWidth={2} />
+                    <X className="w-5 h-5 text-white/95" strokeWidth={2.2} />
+                  </div>
+                </>
+              )}
+            </EditableComponent>
+          ) : (
+            <div className="flex items-center justify-between pt-0.5">
+              <ArrowLeft className="w-5 h-5 text-white" strokeWidth={2} />
+              <span className="px-3 py-0.5 rounded-full bg-white/15 backdrop-blur-md text-[12px] font-bold tracking-wide">
+                <LiveUiLabel labelKey="tt_story_badge" fallback="Story" />
+              </span>
+              <Search className="w-5 h-5 text-white" strokeWidth={2} />
+            </div>
+          )}
         </div>
 
         {/* Center/Bottom Stage + TikTok Vertical Action Rail */}
         <div className="relative z-10 flex-1 flex items-end justify-between px-3.5 pb-3 pt-6 gap-2">
           {/* Bottom-Left TikTok Caption & Music Info */}
           <div className="flex-1 min-w-0 space-y-2 pb-1">
-            <div className="flex items-center gap-1.5 text-[14px] font-bold">
-              <span>@{ttHandle}</span>
-              <span className="text-white/65 font-normal text-[12px]">
-                · {payload.storyTimestamp || '15h ago'}
-              </span>
-            </div>
-
             {showText && (
               <LiveText
                 componentId="story-caption-text"
@@ -1451,13 +1589,6 @@ export function StoryTemplatesRenderer({
 
           {/* Right Vertical TikTok Rail */}
           <div className="flex flex-col items-center gap-4 shrink-0 pb-1">
-            <div className="relative mb-1">
-              <AvatarCircle character={char} size={42} className="ring-[1.5px] ring-white" />
-              <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-[#FE2C55] text-white flex items-center justify-center">
-                <Plus className="w-2.5 h-2.5 stroke-[3]" />
-              </span>
-            </div>
-
             <div className="flex flex-col items-center gap-0.5">
               <TikTokHeartFilledSvg className="w-7 h-7 text-white drop-shadow" />
               <LiveText
@@ -1515,17 +1646,146 @@ export function StoryTemplatesRenderer({
     );
   }
 
+  const headerTextInk = hasVisualMedia || isDark ? 'text-white' : theme.headerSurface;
+  const headerMutedInk = hasVisualMedia || isDark ? 'text-white/75' : theme.mutedTextColor;
+  const hasTopMusicSubtitle =
+    payload.storyShowMusicSticker !== false &&
+    Boolean(payload.storyMusicTrack || payload.storyMusicArtist);
+
+  const igFbAvatarNode = showHeaderAvatar && (
+    <EditableComponent
+      componentId="story-header-avatar"
+      label="Profile Picture"
+      className="shrink-0"
+    >
+      <div
+        className={`p-[2px] rounded-full shrink-0 ${
+          isFb
+            ? 'bg-[#1877F2]'
+            : payload.storyCloseFriends
+              ? 'bg-[#22C55E]'
+              : 'bg-gradient-to-tr from-[#FEDA75] via-[#D62976] to-[#4F5BD5]'
+        }`}
+      >
+        <div
+          className={`p-[1.5px] rounded-full ${
+            hasVisualMedia || isDark ? 'bg-[#121216]' : 'bg-white'
+          }`}
+        >
+          <AvatarCircle character={char} size={32} />
+        </div>
+      </div>
+    </EditableComponent>
+  );
+
+  const igFbTextNode = (showHeaderUsername || showHeaderTimestamp || (isIg && hasTopMusicSubtitle)) && (
+    <div
+      className={`min-w-0 flex flex-col ${
+        headerAlign === 'center'
+          ? 'items-center text-center'
+          : headerAlign === 'right'
+            ? 'items-end text-right'
+            : 'items-start text-left'
+      }`}
+    >
+      {(showHeaderUsername || (isIg && showHeaderTimestamp)) && (
+        <div className="flex items-center gap-1.5 text-[13.5px] font-bold leading-tight min-w-0 max-w-full">
+          {showHeaderUsername && (
+            <EditableComponent
+              componentId="story-header-username"
+              label="Username"
+              className="flex items-center gap-1 min-w-0"
+            >
+              <LiveText
+                componentId="story-username-text"
+                value={
+                  isIg
+                    ? getCharacterHandle(char, 'ig-story')
+                    : char?.displayName || char?.name || 'Author'
+                }
+                onCommit={(val) => {
+                  if (!char) return;
+                  if (isIg) {
+                    onUpdateCharacter(char.id, { username: val.replace(/^@+/, '') });
+                  } else {
+                    onUpdateCharacter(char.id, { displayName: val });
+                  }
+                }}
+                className="truncate"
+              />
+              <VerifiedOrPrivateBadge character={char} isDark={hasVisualMedia || isDark} />
+            </EditableComponent>
+          )}
+          {isIg && showHeaderTimestamp && (
+            <EditableComponent
+              componentId="story-header-timestamp"
+              label="Timestamp"
+              className={`text-[12px] font-normal shrink-0 ${headerMutedInk}`}
+            >
+              <LiveText
+                componentId="story-timestamp-text"
+                value={payload.storyTimestamp || '16h'}
+                onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
+              />
+            </EditableComponent>
+          )}
+        </div>
+      )}
+
+      {isIg && hasTopMusicSubtitle && (
+        <div className={`flex items-center gap-1 text-[11px] leading-tight mt-0.5 min-w-0 max-w-full ${headerMutedInk}`}>
+          <Music2 className="w-2.5 h-2.5 shrink-0 opacity-90" />
+          <span className="truncate">
+            {payload.storyMusicArtist ? (
+              <>
+                <LiveText
+                  value={payload.storyMusicArtist}
+                  onCommit={(val) => onUpdatePayload({ storyMusicArtist: val })}
+                />
+                {payload.storyMusicTrack ? ' · ' : ''}
+              </>
+            ) : null}
+            {payload.storyMusicTrack && (
+              <LiveText
+                value={payload.storyMusicTrack}
+                onCommit={(val) => onUpdatePayload({ storyMusicTrack: val })}
+              />
+            )}
+          </span>
+        </div>
+      )}
+
+      {isFb && showHeaderTimestamp && (
+        <EditableComponent
+          componentId="story-header-timestamp"
+          label="Timestamp"
+          className={`flex items-center gap-1 text-[11px] mt-0.5 ${headerMutedInk}`}
+        >
+          <LiveText
+            componentId="story-timestamp-text"
+            value={payload.storyTimestamp || '4h'}
+            onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
+          />
+          <span>·</span>
+          <Globe className="w-3 h-3 opacity-80" />
+        </EditableComponent>
+      )}
+    </div>
+  );
+
   return (
     <div
-      className={`w-full ${containerMinHeight} h-auto relative flex flex-col justify-between select-none ${theme.textColor}`}
+      className={`w-full ${containerMinHeight} h-auto relative overflow-hidden flex flex-col justify-between select-none ${
+        hasVisualMedia ? 'text-white' : theme.textColor
+      }`}
     >
       <StoryMediaBackground panel={panel} cleanPayload={payload} theme={theme} />
 
-      {/* Top Section: Status Bar + Segmented Progress Bars + Native Header */}
-      <div className="relative z-10 shrink-0 px-3.5 pt-3 pb-2 space-y-2.5">
+      {/* Top Section: Status Bar + Segmented Progress Bars + Profile & Username Header */}
+      <div className="relative z-20 shrink-0 px-3.5 pt-3 pb-2 space-y-2.5">
         {style.showStatusBar && (
           <div className="-mx-3.5 -mt-3 mb-1">
-            <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />
+            <IosStatusBar time={style.statusBarTime} isDark={isDark || hasVisualMedia} style={style} />
           </div>
         )}
 
@@ -1541,8 +1801,8 @@ export function StoryTemplatesRenderer({
                   backgroundColor:
                     idx <= activeSeg
                       ? '#FFFFFF'
-                      : isDark
-                        ? 'rgba(255,255,255,0.3)'
+                      : isDark || hasVisualMedia
+                        ? 'rgba(255,255,255,0.34)'
                         : 'rgba(15,23,42,0.2)',
                 }}
               />
@@ -1550,72 +1810,52 @@ export function StoryTemplatesRenderer({
           </div>
         )}
 
-        {/* Native Header row: Avatar/User/Time + Right Chrome for IG / FB */}
+        {/* Native Header row: Avatar/User/Time at Top + Right Chrome for IG / FB */}
         {version === 'classic' && (isIg || isFb) ? (
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className={`p-[2px] rounded-full shrink-0 ${
-                  isFb
-                    ? 'bg-[#1877F2]'
-                    : payload.storyCloseFriends
-                      ? 'bg-[#22C55E]'
-                      : 'bg-gradient-to-tr from-[#FEDA75] via-[#D62976] to-[#4F5BD5]'
-                }`}
-              >
-                <div className={`p-[1.5px] rounded-full ${isDark ? 'bg-[#121216]' : 'bg-white'}`}>
-                  <AvatarCircle character={char} size={32} />
+          (showHeaderAvatar || showHeaderUsername || showHeaderTimestamp) && (
+            <EditableComponent
+              componentId="story-header"
+              label="Story Header"
+              className={`flex items-center gap-2.5 ${headerTextInk} ${
+                hasVisualMedia ? 'drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]' : ''
+              } ${
+                headerAlign === 'center'
+                  ? 'justify-center'
+                  : headerAlign === 'right'
+                    ? 'justify-end'
+                    : 'justify-between'
+              }`}
+            >
+              {headerAlign === 'right' ? (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {igFbTextNode}
+                  {igFbAvatarNode}
                 </div>
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[13.5px] font-bold leading-tight">
-                  <LiveText
-                    componentId="story-username-text"
-                    value={isIg ? getCharacterHandle(char, 'ig-story') : char?.displayName || char?.name || 'Author'}
-                    onCommit={(val) => {
-                      if (!char) return;
-                      if (isIg) {
-                        onUpdateCharacter(char.id, { username: val.replace(/^@+/, '') });
-                      } else {
-                        onUpdateCharacter(char.id, { displayName: val });
-                      }
-                    }}
-                    className="truncate"
-                  />
-                  {isIg && (
-                    <span className="text-[12px] font-normal text-white/70 shrink-0">
-                      ·{' '}
-                      <LiveText
-                        componentId="story-timestamp-text"
-                        value={payload.storyTimestamp || '15h ago'}
-                        onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
-                      />
-                    </span>
-                  )}
+              ) : headerAlign === 'center' ? (
+                <div className="flex items-center gap-2.5 min-w-0 justify-center">
+                  {igFbAvatarNode}
+                  {igFbTextNode}
                 </div>
-                {isFb && (
-                  <div className="flex items-center gap-1 text-[11px] text-white/75 mt-0.5">
-                    <LiveText
-                      value={payload.storyTimestamp || '4h'}
-                      onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
-                    />
-                    <span>·</span>
-                    <Globe className="w-3 h-3 opacity-80" />
+              ) : (
+                <>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {igFbAvatarNode}
+                    {igFbTextNode}
                   </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 shrink-0 text-white">
-              {isIg && payload.storyShowMusicSticker && (
-                <div className="w-7 h-7 rounded-md bg-white/15 border border-white/20 flex items-center justify-center relative">
-                  <Music2 className="w-3.5 h-3.5" />
-                </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isIg && payload.storyCloseFriends && (
+                      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#22C55E] text-white shadow-sm">
+                        <Star className="w-3 h-3 fill-white" />
+                        <ChevronDown className="w-3 h-3" strokeWidth={2.5} />
+                      </span>
+                    )}
+                    <MoreHorizontal className="w-5 h-5 opacity-90" strokeWidth={2} />
+                    <X className="w-5 h-5 opacity-95" strokeWidth={2.2} />
+                  </div>
+                </>
               )}
-              {isFb && <MoreHorizontal className="w-5 h-5 opacity-90" strokeWidth={2} />}
-              <X className="w-5 h-5 opacity-95" strokeWidth={2.2} />
-            </div>
-          </div>
+            </EditableComponent>
+          )
         ) : (
           <StoryTopHeader
             panel={panel}
@@ -1623,6 +1863,7 @@ export function StoryTemplatesRenderer({
             char={char}
             theme={theme}
             version={version}
+            hasVisualMedia={hasVisualMedia}
           />
         )}
       </div>
