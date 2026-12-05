@@ -19,7 +19,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { Character, MediaAsset, Panel, Project, ProjectFolder } from '../types/studio';
 import {
   AccountStatus,
@@ -30,6 +30,7 @@ import {
   AuStoryStatus,
   AuVisibility,
   DEFAULT_PRIVACY_SETTINGS,
+  formatRoleLabel,
   isFullAdminRole,
   isStaffRole,
   LoginEventMethod,
@@ -37,7 +38,9 @@ import {
   LoginHistoryEntry,
   ModerationContentStatus,
   PermissionKey,
+  ProfileEffectSettings,
   ReadingDirection,
+  sanitizeProfileEffectPayload,
   UserRole,
 } from '../types/moderation';
 
@@ -489,6 +492,7 @@ export async function recordSignIn(
       let resolvedBanType: string | null = null;
       let resolvedBanReason: string | null = null;
       let expiredSanctionLifted = false;
+      let claimedInvitedRole: AdminInviteRecord['role'] | null = null;
       let hadWriteFailure = false;
 
       try {
@@ -497,6 +501,7 @@ export async function recordSignIn(
         if (!snap.exists()) {
           if (isEmailVerified) {
             const invitedRole = !ownerAccount ? await checkAdminInvite(lowerEmail) : null;
+            if (invitedRole) claimedInvitedRole = invitedRole;
             resolvedRole = ownerAccount ? 'owner' : invitedRole ?? 'creator';
           } else {
             // Unverified accounts are strictly created as standard 'creator' with status 'active'
@@ -511,7 +516,7 @@ export async function recordSignIn(
               email: cleanEmail,
               ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
               role: resolvedRole,
-              verifiedCreator: false,
+              verifiedCreator: ownerAccount || Boolean(claimedInvitedRole),
               status: 'active',
               authProvider,
               emailVerified: isEmailVerified,
@@ -631,12 +636,14 @@ export async function recordSignIn(
             ) {
               const invitedRole = await checkAdminInvite(lowerEmail);
               if (invitedRole) {
+                claimedInvitedRole = invitedRole;
                 resolvedRole = invitedRole;
                 await updateDoc(userRef, {
                   displayName: resolvedDisplayName,
                   email: cleanEmail,
                   ...(resolvedPhoto !== undefined ? { photoURL: resolvedPhoto } : {}),
                   role: invitedRole,
+                  verifiedCreator: true,
                   updatedAt: serverTimestamp(),
                 }).catch(() => undefined);
               }
@@ -683,7 +690,7 @@ export async function recordSignIn(
               ...(resolvedPhoto ? { photoURL: resolvedPhoto } : {}),
               bio: '',
               role: resolvedRole,
-              verifiedCreator: false,
+              verifiedCreator: ownerAccount || Boolean(claimedInvitedRole),
               status: resolvedStatus,
               privacy: DEFAULT_PRIVACY_SETTINGS,
               followersCount: 0,
@@ -716,12 +723,46 @@ export async function recordSignIn(
                 status: 'active',
                 updatedAt: serverTimestamp(),
               });
+            } else if (
+              claimedInvitedRole &&
+              (pubData.role !== claimedInvitedRole || !pubData.verifiedCreator)
+            ) {
+              await updateDoc(publicRef, {
+                ...patch,
+                role: claimedInvitedRole,
+                verifiedCreator: true,
+              });
             } else {
               await updateDoc(publicRef, patch);
             }
           }
         } catch (err) {
           console.warn('Public profile sync notice:', err);
+        }
+
+        if (claimedInvitedRole) {
+          try {
+            const inviteNotifId = cleanId(`invite_${user.uid}_${claimedInvitedRole}`).slice(0, 128);
+            const inviteNotifRef = doc(db, 'notifications', inviteNotifId);
+            const existingNotif = await getDoc(inviteNotifRef).catch(() => null);
+            if (!existingNotif?.exists()) {
+              const roleLabel = formatRoleLabel(claimedInvitedRole);
+              await setDoc(inviteNotifRef, {
+                id: inviteNotifId,
+                userId: user.uid,
+                type: 'role_invite',
+                title: `Role invitation activated: ${roleLabel}`,
+                message: `You were invited to the ${roleLabel} role on AUVERSE Studio. Your new permissions are now active.`,
+                targetType: 'profile',
+                targetId: user.uid,
+                read: false,
+                archived: false,
+                createdAt: serverTimestamp(),
+              });
+            }
+          } catch (err) {
+            console.warn('Role invite notification notice:', err);
+          }
         }
       }
 
@@ -1401,6 +1442,10 @@ function mapAdminUser(id: string, data: Record<string, unknown>): AdminUserRecor
       data.privacy && typeof data.privacy === 'object'
         ? { ...DEFAULT_PRIVACY_SETTINGS, ...(data.privacy as Record<string, unknown>) }
         : undefined,
+    profileEffect:
+      data.profileEffect && typeof data.profileEffect === 'object'
+        ? sanitizeProfileEffectPayload(data.profileEffect as Partial<ProfileEffectSettings>)
+        : undefined,
     role,
     verifiedCreator: role === 'owner' || role === 'verified_creator' || Boolean(data.verifiedCreator),
     status,
@@ -1661,7 +1706,7 @@ export function subscribeRecentLoginEvents(opts: {
   onData: (events: LoginEventRecord[]) => void;
   onError: (err: unknown) => void;
 }): Unsubscribe {
-  const maxEvents = opts.maxEvents ?? 100;
+  const maxEvents = opts.maxEvents ?? 250;
   const q = query(
     collection(db, 'login_events'),
     orderBy('createdAt', 'desc'),
@@ -1712,21 +1757,138 @@ export async function syncAuthUsersToFirestore(idToken: string): Promise<{
   };
 }
 
-export async function updateUserRoleAdmin(uid: string, role: UserRole): Promise<void> {
+export async function updateUserRoleAdmin(
+  uid: string,
+  role: UserRole,
+  actor?: {
+    actorId?: string;
+    actorName?: string;
+    actorPhotoUrl?: string;
+    skipNotification?: boolean;
+  }
+): Promise<void> {
   const clean = cleanId(uid);
   const path = `users/${clean}`;
   const verifiedFlag = role === 'verified_creator' || isStaffRole(role);
   try {
-    await updateDoc(doc(db, 'users', clean), {
-      role,
-      verifiedCreator: verifiedFlag,
-      updatedAt: serverTimestamp(),
-    });
-    await updateDoc(doc(db, 'public_profiles', clean), {
-      role,
-      verifiedCreator: verifiedFlag,
-      updatedAt: serverTimestamp(),
-    }).catch(() => undefined);
+    const userRef = doc(db, 'users', clean);
+    let userSnap = await getDoc(userRef);
+    const prevRole = userSnap.exists() ? String(userSnap.data().role || 'creator') : 'creator';
+    if (userSnap.exists()) {
+      await updateDoc(userRef, {
+        role,
+        verifiedCreator: verifiedFlag,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const evSnap = await getDocs(
+        query(collection(db, 'login_events'), where('uid', '==', clean), limit(5))
+      ).catch(() => null);
+      const latestEv = evSnap && !evSnap.empty
+        ? (evSnap.docs[0].data() as Record<string, unknown>)
+        : {};
+      const email = String(latestEv.email || `${clean}@auverse.local`).trim().slice(0, 200);
+      const displayName =
+        String(latestEv.displayName || email.split('@')[0] || 'AU Creator')
+          .trim()
+          .slice(0, 100) || 'AU Creator';
+      const username = deriveDefaultUsername(displayName, email);
+      await setDoc(
+        userRef,
+        stripUndefinedDeep({
+          uid: clean,
+          displayName,
+          username,
+          email,
+          role,
+          verifiedCreator: verifiedFlag,
+          status: 'active',
+          authProvider: latestEv.method === 'google' ? 'google' : 'password',
+          ...(typeof latestEv.emailVerified === 'boolean'
+            ? { emailVerified: latestEv.emailVerified }
+            : {}),
+          loginHistory: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      userSnap = await getDoc(userRef);
+    }
+    const pubRef = doc(db, 'public_profiles', clean);
+    const pubSnap = await getDoc(pubRef).catch(() => null);
+    if (pubSnap?.exists()) {
+      await updateDoc(pubRef, {
+        role,
+        verifiedCreator: verifiedFlag,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    } else if (userSnap.exists()) {
+      const u = userSnap.data() || {};
+      const displayName = String(u.displayName || 'AU Creator').slice(0, 100);
+      const email = String(u.email || '');
+      const username =
+        typeof u.username === 'string' && u.username.trim()
+          ? u.username.trim().slice(0, 64)
+          : deriveDefaultUsername(displayName, email);
+      await setDoc(
+        pubRef,
+        stripUndefinedDeep({
+          uid: clean,
+          displayName,
+          username,
+          ...(typeof u.photoURL === 'string' && u.photoURL ? { photoURL: u.photoURL } : {}),
+          ...(typeof u.bannerUrl === 'string' ? { bannerUrl: u.bannerUrl } : {}),
+          ...(typeof u.bannerPosition === 'string' ? { bannerPosition: u.bannerPosition } : {}),
+          bio: typeof u.bio === 'string' ? u.bio : '',
+          role,
+          verifiedCreator: verifiedFlag,
+          status: typeof u.status === 'string' ? u.status : 'active',
+          privacy:
+            u.privacy && typeof u.privacy === 'object' ? u.privacy : DEFAULT_PRIVACY_SETTINGS,
+          ...(u.profileEffect && typeof u.profileEffect === 'object'
+            ? {
+                profileEffect: sanitizeProfileEffectPayload(
+                  u.profileEffect as Partial<ProfileEffectSettings>
+                ),
+              }
+            : {}),
+          followersCount: 0,
+          followingCount: 0,
+          online: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      ).catch(() => undefined);
+    }
+
+    if (!actor?.skipNotification && prevRole !== role) {
+      const notifId = cleanId(
+        `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      );
+      const roleLabel = formatRoleLabel(role);
+      const actorName = (actor?.actorName || auth.currentUser?.displayName || 'AUVERSE Staff').slice(
+        0,
+        100
+      );
+      await setDoc(
+        doc(db, 'notifications', notifId),
+        stripUndefinedDeep({
+          id: notifId,
+          userId: clean,
+          type: 'role_update',
+          actorId: actor?.actorId || auth.currentUser?.uid,
+          actorName,
+          actorPhotoUrl: actor?.actorPhotoUrl ? actor.actorPhotoUrl.slice(0, 200000) : undefined,
+          title: `Your role has been updated to ${roleLabel}`,
+          message: `${actorName} updated your account role to ${roleLabel}.`,
+          targetType: 'profile',
+          targetId: clean,
+          read: false,
+          archived: false,
+          createdAt: serverTimestamp(),
+        })
+      ).catch(() => undefined);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1764,8 +1926,10 @@ export async function listAdminInvites(): Promise<AdminInviteRecord[]> {
 export async function addOrPromoteAdminByEmail(input: {
   email: string;
   invitedBy: string;
+  actorId?: string;
+  actorPhotoUrl?: string;
   role?: AdminInviteRecord['role'];
-}): Promise<{ status: 'promoted' | 'invited' | 'already_owner' }> {
+}): Promise<{ status: 'promoted' | 'invited' | 'already_owner'; uid?: string }> {
   const cleanEmail = input.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     throw new Error('Please enter a valid email address.');
@@ -1776,26 +1940,81 @@ export async function addOrPromoteAdminByEmail(input: {
 
   const targetRole: AdminInviteRecord['role'] = input.role || 'admin';
   const invitePath = `admin_invites/${cleanEmail}`;
+  const inviteRef = doc(db, 'admin_invites', cleanEmail);
+  const invitedByName = (input.invitedBy.trim() || 'arce').slice(0, 100);
   try {
-    await setDoc(doc(db, 'admin_invites', cleanEmail), {
-      email: cleanEmail,
-      invitedBy: (input.invitedBy.trim() || 'arce').slice(0, 100),
-      role: targetRole,
-      createdAt: serverTimestamp(),
-    });
+    const existingInvite = await getDoc(inviteRef);
+    if (existingInvite.exists()) {
+      await updateDoc(inviteRef, {
+        invitedBy: invitedByName,
+        role: targetRole,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(inviteRef, {
+        email: cleanEmail,
+        invitedBy: invitedByName,
+        role: targetRole,
+        createdAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, invitePath);
   }
 
   try {
-    const existingUsers = await listAllUsersAdmin();
-    const matched = existingUsers.find((u) => u.email.trim().toLowerCase() === cleanEmail);
-    if (matched && !isOwnerEmail(matched.email)) {
-      await updateUserRoleAdmin(matched.uid, targetRole);
-      return { status: 'promoted' };
+    let matchedUid: string | null = null;
+    let matchedEmail = cleanEmail;
+    const emailQuerySnap = await getDocs(
+      query(collection(db, 'users'), where('email', '==', cleanEmail))
+    ).catch(() => null);
+    if (emailQuerySnap && !emailQuerySnap.empty) {
+      matchedUid = emailQuerySnap.docs[0].id;
+      matchedEmail = String(emailQuerySnap.docs[0].data().email || cleanEmail);
+    } else {
+      const existingUsers = await listAllUsersAdmin();
+      const matched = existingUsers.find((u) => u.email.trim().toLowerCase() === cleanEmail);
+      if (matched) {
+        matchedUid = matched.uid;
+        matchedEmail = matched.email;
+      }
     }
-  } catch {
-    // Invite is still stored
+
+    if (matchedUid && !isOwnerEmail(matchedEmail)) {
+      await updateUserRoleAdmin(matchedUid, targetRole, {
+        actorId: input.actorId,
+        actorName: invitedByName,
+        actorPhotoUrl: input.actorPhotoUrl,
+        skipNotification: true,
+      });
+
+      const roleLabel = formatRoleLabel(targetRole);
+      const notifId = cleanId(
+        `ntf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      );
+      await setDoc(
+        doc(db, 'notifications', notifId),
+        stripUndefinedDeep({
+          id: notifId,
+          userId: cleanId(matchedUid),
+          type: 'role_invite',
+          actorId: input.actorId || auth.currentUser?.uid,
+          actorName: invitedByName,
+          actorPhotoUrl: input.actorPhotoUrl ? input.actorPhotoUrl.slice(0, 200000) : undefined,
+          title: `You've been invited & promoted to ${roleLabel}`,
+          message: `${invitedByName} granted you the ${roleLabel} role on AUVERSE Studio.`,
+          targetType: 'profile',
+          targetId: cleanId(matchedUid),
+          read: false,
+          archived: false,
+          createdAt: serverTimestamp(),
+        })
+      ).catch(() => undefined);
+
+      return { status: 'promoted', uid: matchedUid };
+    }
+  } catch (err) {
+    console.warn('Immediate role promotion check notice:', err);
   }
 
   return { status: 'invited' };

@@ -126,6 +126,17 @@ export function isFullAdminRole(role: UserRole | string | undefined | null): boo
   return role === 'owner' || role === 'super_admin' || role === 'admin';
 }
 
+export function formatRoleLabel(role: UserRole | string | undefined | null): string {
+  if (!role) return 'Creator';
+  const match = CONFIGURABLE_ROLES.find((r) => r.role === role);
+  if (match) return match.label;
+  if (role === 'user') return 'Creator';
+  return String(role)
+    .split('_')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
 export function hasPermission(
   role: UserRole | string | undefined | null,
   permission: PermissionKey,
@@ -244,6 +255,58 @@ export const PROFILE_EFFECT_OPTIONS: {
   { id: 'golden_aura', label: 'Golden Aura', emoji: '👑', description: 'Warm gilded stardust filaments and halo luminescence', isNew: true },
   { id: 'flame_aura', label: 'Flame Aura', emoji: '🔥', description: 'Buoyant rising ember sparks and flickering heat wisps', isNew: true },
 ];
+
+const VALID_PROFILE_EFFECT_IDS = new Set<ProfileEffectType>([
+  'none',
+  ...PROFILE_EFFECT_OPTIONS.map((o) => o.id),
+]);
+
+export function sanitizeProfileEffectPayload(
+  input?: Partial<ProfileEffectSettings> | null
+): ProfileEffectSettings {
+  const src = input || {};
+  const effect: ProfileEffectType =
+    typeof src.effect === 'string' && VALID_PROFILE_EFFECT_IDS.has(src.effect as ProfileEffectType)
+      ? (src.effect as ProfileEffectType)
+      : DEFAULT_PROFILE_EFFECT.effect;
+  const intensity =
+    src.intensity === 'low' || src.intensity === 'medium' || src.intensity === 'high'
+      ? src.intensity
+      : DEFAULT_PROFILE_EFFECT.intensity;
+  const size: ProfileEffectSize =
+    src.size === 'small' || src.size === 'medium' || src.size === 'large' || src.size === 'huge'
+      ? src.size
+      : DEFAULT_PROFILE_EFFECT.size;
+  const speed =
+    typeof src.speed === 'number' && Number.isFinite(src.speed)
+      ? Math.max(0.4, Math.min(2.0, Number(src.speed.toFixed(2))))
+      : DEFAULT_PROFILE_EFFECT.speed;
+  const opacity =
+    typeof src.opacity === 'number' && Number.isFinite(src.opacity)
+      ? Math.max(0.15, Math.min(1.0, Number(src.opacity.toFixed(2))))
+      : DEFAULT_PROFILE_EFFECT.opacity;
+  const scope =
+    src.scope === 'site_wide' || src.scope === 'profile_only'
+      ? src.scope
+      : DEFAULT_PROFILE_EFFECT.scope;
+  return {
+    enabled: Boolean(src.enabled),
+    effect,
+    intensity,
+    size,
+    speed,
+    opacity,
+    scope,
+    respectReducedMotion:
+      typeof src.respectReducedMotion === 'boolean'
+        ? src.respectReducedMotion
+        : DEFAULT_PROFILE_EFFECT.respectReducedMotion,
+    confettiOnAchievement:
+      typeof src.confettiOnAchievement === 'boolean'
+        ? src.confettiOnAchievement
+        : DEFAULT_PROFILE_EFFECT.confettiOnAchievement,
+  };
+}
 
 export type WriterStatsPrivacyLevel = 'public' | 'followers' | 'private';
 
@@ -509,8 +572,23 @@ export interface AdminUserRecord extends StaffProfileFields {
   emailVerified?: boolean;
   loginHistory?: LoginHistoryEntry[];
   forceLogoutAt?: string;
+  fromLoginLogOnly?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AdminUserSeedProfile {
+  displayName?: string;
+  username?: string;
+  email?: string;
+  photoURL?: string;
+  authProvider?: AuthProvider;
+  emailVerified?: boolean;
+  lastLoginAt?: string;
+  lastDeviceLabel?: string;
+  loginHistory?: LoginHistoryEntry[];
+  role?: UserRole;
+  status?: AccountStatus;
 }
 
 export type AuStoryStatus = 'ongoing' | 'completed' | 'hiatus' | 'cancelled';
@@ -702,7 +780,9 @@ export type UserNotificationType =
   | 'maintenance'
   | 'warning'
   | 'appeal_update'
-  | 'verification';
+  | 'verification'
+  | 'role_update'
+  | 'role_invite';
 
 export interface UserNotificationRecord {
   id: string;

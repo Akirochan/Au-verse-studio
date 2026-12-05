@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   increment,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -16,6 +17,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   cleanId,
+  deriveDefaultUsername,
   normalizeRole,
   stripUndefinedDeep,
   toIso,
@@ -24,6 +26,7 @@ import {
   AccountStatus,
   AdminNotificationRecord,
   AdminNotificationType,
+  AdminUserSeedProfile,
   AnnouncementRecord,
   AppealRecord,
   AppealStatus,
@@ -36,16 +39,14 @@ import {
   ModerationContentStatus,
   ModerationReportRecord,
   PermissionKey,
-  PROFILE_EFFECT_OPTIONS,
   ProfileEffectSettings,
-  ProfileEffectSize,
-  ProfileEffectType,
   PublicProfileRecord,
   ReportCategory,
   ReportInternalNote,
   ReportPriority,
   ReportStatus,
   RolePermissionsMatrix,
+  sanitizeProfileEffectPayload,
   SocialLinks,
   StatsPrivacySettings,
   ThemePreference,
@@ -64,6 +65,7 @@ import {
   WriterStatsPrivacyLevel,
   isBanRecordActive,
 } from '../types/moderation';
+export { sanitizeProfileEffectPayload };
 
 export const DEFAULT_WEBSITE_SETTINGS: WebsiteSettingsRecord = {
   id: 'global',
@@ -327,58 +329,6 @@ export interface ProfileUpdatePatch {
   staffDescription: string;
   staffRoleTitle: string;
   staffSignature: string;
-}
-
-const VALID_EFFECT_IDS = new Set<ProfileEffectType>([
-  'none',
-  ...PROFILE_EFFECT_OPTIONS.map((o) => o.id),
-]);
-
-export function sanitizeProfileEffectPayload(
-  input?: Partial<ProfileEffectSettings> | null
-): ProfileEffectSettings {
-  const src = input || {};
-  const effect: ProfileEffectType =
-    typeof src.effect === 'string' && VALID_EFFECT_IDS.has(src.effect as ProfileEffectType)
-      ? (src.effect as ProfileEffectType)
-      : DEFAULT_PROFILE_EFFECT.effect;
-  const intensity =
-    src.intensity === 'low' || src.intensity === 'medium' || src.intensity === 'high'
-      ? src.intensity
-      : DEFAULT_PROFILE_EFFECT.intensity;
-  const size: ProfileEffectSize =
-    src.size === 'small' || src.size === 'medium' || src.size === 'large' || src.size === 'huge'
-      ? src.size
-      : DEFAULT_PROFILE_EFFECT.size;
-  const speed =
-    typeof src.speed === 'number' && Number.isFinite(src.speed)
-      ? Math.max(0.4, Math.min(2.0, Number(src.speed.toFixed(2))))
-      : DEFAULT_PROFILE_EFFECT.speed;
-  const opacity =
-    typeof src.opacity === 'number' && Number.isFinite(src.opacity)
-      ? Math.max(0.15, Math.min(1.0, Number(src.opacity.toFixed(2))))
-      : DEFAULT_PROFILE_EFFECT.opacity;
-  const scope =
-    src.scope === 'site_wide' || src.scope === 'profile_only'
-      ? src.scope
-      : DEFAULT_PROFILE_EFFECT.scope;
-  return {
-    enabled: Boolean(src.enabled),
-    effect,
-    intensity,
-    size,
-    speed,
-    opacity,
-    scope,
-    respectReducedMotion:
-      typeof src.respectReducedMotion === 'boolean'
-        ? src.respectReducedMotion
-        : DEFAULT_PROFILE_EFFECT.respectReducedMotion,
-    confettiOnAchievement:
-      typeof src.confettiOnAchievement === 'boolean'
-        ? src.confettiOnAchievement
-        : DEFAULT_PROFILE_EFFECT.confettiOnAchievement,
-  };
 }
 
 function normalizeVisibilityLevel(val: unknown): WriterStatsPrivacyLevel {
@@ -1571,6 +1521,95 @@ export async function acknowledgeWarning(warningId: string): Promise<void> {
   await updateDoc(doc(db, 'warnings', clean), { acknowledged: true });
 }
 
+export async function upsertUserDocByAdmin(
+  uid: string,
+  patchFields: Record<string, unknown>,
+  seedProfile?: AdminUserSeedProfile
+): Promise<void> {
+  const clean = cleanId(uid);
+  const userRef = doc(db, 'users', clean);
+  const userSnap = await getDoc(userRef);
+
+  if (userSnap.exists()) {
+    await updateDoc(
+      userRef,
+      stripUndefinedDeep({
+        ...patchFields,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    return;
+  }
+
+  let email = (seedProfile?.email || '').trim().slice(0, 200);
+  let displayName = (seedProfile?.displayName || '').trim().slice(0, 100);
+  let authProvider = seedProfile?.authProvider;
+  let emailVerified = seedProfile?.emailVerified;
+  let lastLoginAt = seedProfile?.lastLoginAt;
+  let lastDeviceLabel = seedProfile?.lastDeviceLabel;
+
+  if (!email) {
+    const eventsSnap = await getDocs(
+      query(collection(db, 'login_events'), where('uid', '==', clean), limit(10))
+    ).catch(() => null);
+    if (eventsSnap && !eventsSnap.empty) {
+      const sorted = eventsSnap.docs
+        .map((d) => d.data() as Record<string, unknown>)
+        .sort(
+          (a, b) =>
+            new Date(toIso(b.createdAt)).getTime() - new Date(toIso(a.createdAt)).getTime()
+        );
+      const latest = sorted[0];
+      email = String(latest.email || '').trim().slice(0, 200);
+      if (!displayName) {
+        displayName = String(latest.displayName || '').trim().slice(0, 100);
+      }
+      if (!authProvider) {
+        authProvider = latest.method === 'google' ? 'google' : 'password';
+      }
+      if (emailVerified === undefined && typeof latest.emailVerified === 'boolean') {
+        emailVerified = latest.emailVerified;
+      }
+      if (!lastLoginAt) {
+        lastLoginAt = toIso(latest.createdAt);
+      }
+      if (!lastDeviceLabel && typeof latest.deviceLabel === 'string') {
+        lastDeviceLabel = latest.deviceLabel.slice(0, 160);
+      }
+    }
+  }
+
+  const resolvedEmail = email || `${clean}@auverse.local`;
+  const resolvedDisplayName =
+    displayName || resolvedEmail.split('@')[0] || 'AU Creator';
+  const resolvedUsername =
+    (seedProfile?.username || '').trim().slice(0, 64) ||
+    deriveDefaultUsername(resolvedDisplayName, resolvedEmail);
+
+  const createDoc = stripUndefinedDeep({
+    uid: clean,
+    displayName: resolvedDisplayName,
+    username: resolvedUsername,
+    email: resolvedEmail,
+    ...(seedProfile?.photoURL ? { photoURL: seedProfile.photoURL.slice(0, 240000) } : {}),
+    role: seedProfile?.role || 'creator',
+    verifiedCreator: seedProfile?.role === 'verified_creator' || isStaffRole(seedProfile?.role),
+    status: seedProfile?.status || 'active',
+    ...(authProvider === 'google' || authProvider === 'password' ? { authProvider } : {}),
+    ...(typeof emailVerified === 'boolean' ? { emailVerified } : {}),
+    ...(lastLoginAt ? { lastLoginAt: lastLoginAt.slice(0, 64), lastActiveAt: lastLoginAt.slice(0, 64) } : {}),
+    ...(lastDeviceLabel ? { lastDeviceLabel: lastDeviceLabel.slice(0, 160) } : {}),
+    loginHistory: Array.isArray(seedProfile?.loginHistory)
+      ? seedProfile.loginHistory.slice(0, 20)
+      : [],
+    ...patchFields,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  await setDoc(userRef, createDoc);
+}
+
 export async function issueBan(input: {
   userId: string;
   userName: string;
@@ -1580,6 +1619,7 @@ export async function issueBan(input: {
   appealEligible: boolean;
   moderatorId: string;
   moderatorName: string;
+  seedProfile?: AdminUserSeedProfile;
 }): Promise<string> {
   const banId = cleanId(
     `ban_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
@@ -1625,7 +1665,6 @@ export async function issueBan(input: {
       banType: input.type,
       banReason: cleanReason,
       suspendedUntil: expiresDate ? Timestamp.fromDate(expiresDate) : null,
-      updatedAt: serverTimestamp(),
     };
     if (
       input.type === 'permanent_ban' ||
@@ -1641,7 +1680,7 @@ export async function issueBan(input: {
     }
 
     try {
-      await updateDoc(doc(db, 'users', cleanUid), userSanctionPatch);
+      await upsertUserDocByAdmin(cleanUid, userSanctionPatch, input.seedProfile);
     } catch (userErr) {
       // Roll back active ban record if applying sanction to /users failed so UI & rules never silently drift
       await updateDoc(doc(db, 'bans', banId), {
@@ -1725,14 +1764,13 @@ export async function revokeBan(banId: string, userId: string): Promise<void> {
     updatedAt: serverTimestamp(),
   });
   try {
-    await updateDoc(doc(db, 'users', cleanUid), {
+    await upsertUserDocByAdmin(cleanUid, {
       status: 'active',
       publishingRestricted: false,
       commentingRestricted: false,
       suspendedUntil: null,
       banType: null,
       banReason: null,
-      updatedAt: serverTimestamp(),
     });
   } catch (userErr) {
     const detail = userErr instanceof Error ? userErr.message : String(userErr);
@@ -2562,6 +2600,7 @@ export async function adminUpdateUser(
     bannerUrl: string;
     bannerPosition: string;
     bio: string;
+    profileEffect: ProfileEffectSettings;
     role: UserRole;
     verifiedCreator: boolean;
     status: AccountStatus;
@@ -2583,14 +2622,32 @@ export async function adminUpdateUser(
     banReason: string | null;
     publishingRestricted: boolean;
     commentingRestricted: boolean;
-  }>
+  }>,
+  seedProfile?: AdminUserSeedProfile
 ): Promise<void> {
   const clean = cleanId(uid);
-  const userPatch = stripUndefinedDeep({
-    ...patch,
-    updatedAt: serverTimestamp(),
-  });
-  await updateDoc(doc(db, 'users', clean), userPatch);
+  const path = `users/${clean}`;
+  const sanitizedPatch: Record<string, unknown> = { ...patch };
+  if (patch.bannerUrl !== undefined) {
+    sanitizedPatch.bannerUrl = patch.bannerUrl.trim().slice(0, 240000);
+  }
+  if (patch.bannerPosition !== undefined) {
+    const rawPos = patch.bannerPosition.trim().slice(0, 32);
+    sanitizedPatch.bannerPosition = /^\d{1,3}% \d{1,3}%$/.test(rawPos) ? rawPos : '50% 50%';
+  }
+  if (patch.customAdminBanner !== undefined) {
+    sanitizedPatch.customAdminBanner = patch.customAdminBanner.trim().slice(0, 240000);
+  }
+  if (patch.profileEffect !== undefined) {
+    sanitizedPatch.profileEffect = sanitizeProfileEffectPayload(patch.profileEffect);
+  }
+
+  const userRef = doc(db, 'users', clean);
+  try {
+    await upsertUserDocByAdmin(clean, sanitizedPatch, seedProfile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 
   const pubKeys = [
     'displayName',
@@ -2599,6 +2656,7 @@ export async function adminUpdateUser(
     'bannerUrl',
     'bannerPosition',
     'bio',
+    'profileEffect',
     'role',
     'verifiedCreator',
     'status',
@@ -2617,22 +2675,69 @@ export async function adminUpdateUser(
   const pubPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
   let hasPubField = false;
   for (const k of pubKeys) {
-    if (patch[k] !== undefined) {
-      pubPatch[k] = patch[k];
+    if (sanitizedPatch[k] !== undefined) {
+      pubPatch[k] = sanitizedPatch[k];
       hasPubField = true;
     }
   }
   if (hasPubField) {
-    await updateDoc(doc(db, 'public_profiles', clean), pubPatch).catch(() => undefined);
+    const pubRef = doc(db, 'public_profiles', clean);
+    try {
+      const pubSnap = await getDoc(pubRef);
+      if (pubSnap.exists()) {
+        await updateDoc(pubRef, pubPatch);
+      } else {
+        const userSnap = await getDoc(userRef);
+        const u = userSnap.data() || {};
+        const displayName = String(
+          sanitizedPatch.displayName || u.displayName || seedProfile?.displayName || 'AU Creator'
+        ).slice(0, 100);
+        const rawUsername = String(
+          sanitizedPatch.username || u.username || seedProfile?.username || displayName || 'au_creator'
+        )
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/g, '_')
+          .slice(0, 64);
+        await setDoc(
+          pubRef,
+          stripUndefinedDeep({
+            uid: clean,
+            displayName,
+            username: rawUsername || 'au_creator',
+            bio: typeof u.bio === 'string' ? u.bio : '',
+            role: (sanitizedPatch.role as UserRole) || (u.role as UserRole) || 'creator',
+            verifiedCreator:
+              sanitizedPatch.verifiedCreator !== undefined
+                ? Boolean(sanitizedPatch.verifiedCreator)
+                : Boolean(u.verifiedCreator),
+            status: (sanitizedPatch.status as AccountStatus) || (u.status as AccountStatus) || 'active',
+            privacy:
+              u.privacy && typeof u.privacy === 'object' ? u.privacy : DEFAULT_PRIVACY_SETTINGS,
+            followersCount: 0,
+            followingCount: 0,
+            online: false,
+            ...pubPatch,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+    } catch (err) {
+      console.warn('[adminUpdateUser] public_profiles sync notice:', err);
+    }
   }
 }
 
-export async function forceLogoutUser(uid: string): Promise<void> {
+export async function forceLogoutUser(
+  uid: string,
+  seedProfile?: AdminUserSeedProfile
+): Promise<void> {
   const clean = cleanId(uid);
-  await updateDoc(doc(db, 'users', clean), {
-    forceLogoutAt: new Date().toISOString(),
-    updatedAt: serverTimestamp(),
-  });
+  await upsertUserDocByAdmin(
+    clean,
+    { forceLogoutAt: new Date().toISOString() },
+    seedProfile
+  );
 }
 
 export async function createModerationLockForRemovedAu(input: {

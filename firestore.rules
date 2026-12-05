@@ -267,8 +267,9 @@ service cloud.firestore {
     }
 
     function targetIsOwner(userId) {
-      return get(/databases/$(database)/documents/users/$(userId)).data.get('email', '').lower() in [
-        'adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'];
+      return userDocExists(userId)
+        && userDoc(userId).get('email', '').lower() in [
+          'adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'];
     }
 
     function adminMayEdit(userId) {
@@ -368,8 +369,8 @@ service cloud.firestore {
         && (!('status' in changed) || data.status in ['active', 'disabled', 'suspended', 'banned', 'deleted'])
         && (!('staffStatus' in changed) || (data.staffStatus is string && data.staffStatus.size() <= 80))
         && (!('staffStatusBadge' in changed) || (data.staffStatusBadge is string && data.staffStatusBadge.size() <= 80))
-        && (!('customAdminBanner' in changed) || (data.customAdminBanner is string && data.customAdminBanner.size() <= 250000))
-        && (!('staffBanner' in changed) || (data.staffBanner is string && data.staffBanner.size() <= 250000))
+        && (!('customAdminBanner' in changed) || data.customAdminBanner == null || (data.customAdminBanner is string && data.customAdminBanner.size() <= 250000))
+        && (!('staffBanner' in changed) || data.staffBanner == null || (data.staffBanner is string && data.staffBanner.size() <= 250000))
         && (!('verifiedAdminBadge' in changed) || data.verifiedAdminBadge is bool)
         && (!('roleBadge' in changed) || (data.roleBadge is string && data.roleBadge.size() <= 60))
         && (!('ownerBadge' in changed) || data.ownerBadge is bool)
@@ -455,8 +456,8 @@ service cloud.firestore {
         && (!('status' in changed) || data.status in ['active', 'disabled', 'suspended', 'banned', 'deleted'])
         && (!('staffStatus' in changed) || (data.staffStatus is string && data.staffStatus.size() <= 80))
         && (!('staffStatusBadge' in changed) || (data.staffStatusBadge is string && data.staffStatusBadge.size() <= 80))
-        && (!('customAdminBanner' in changed) || (data.customAdminBanner is string && data.customAdminBanner.size() <= 250000))
-        && (!('staffBanner' in changed) || (data.staffBanner is string && data.staffBanner.size() <= 250000))
+        && (!('customAdminBanner' in changed) || data.customAdminBanner == null || (data.customAdminBanner is string && data.customAdminBanner.size() <= 250000))
+        && (!('staffBanner' in changed) || data.staffBanner == null || (data.staffBanner is string && data.staffBanner.size() <= 250000))
         && (!('verifiedAdminBadge' in changed) || data.verifiedAdminBadge is bool)
         && (!('roleBadge' in changed) || (data.roleBadge is string && data.roleBadge.size() <= 60))
         && (!('ownerBadge' in changed) || data.ownerBadge is bool)
@@ -666,11 +667,12 @@ service cloud.firestore {
 
     function isValidAdminInvite(data, inviteId) {
       return data.keys().hasAll(['email', 'invitedBy', 'role', 'createdAt'])
-        && data.keys().hasOnly(['email', 'invitedBy', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'invitedBy', 'role', 'createdAt', 'updatedAt'])
         && data.email is string && data.email.lower() == inviteId && isValidInviteEmail(data.email)
         && data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 100
         && data.role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager']
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidPublishedAU(data, publishId) {
@@ -1098,33 +1100,66 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isStaff());
       allow list: if isStaff();
-      allow create: if request.auth != null
-        && request.auth.uid == userId
-        && isValidId(userId)
+      allow create: if isValidId(userId)
         && isValidUserProfile(incoming(), userId, incoming().keys().toSet())
-        && incoming().uid == request.auth.uid
-        && incoming().email is string
-        && request.auth.token.email is string
-        && incoming().email.lower() == request.auth.token.email.lower()
-        && (!('emailVerified' in incoming()) || incoming().emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true))
-        && (!('authProvider' in incoming()) || incoming().authProvider in ['google', 'password'])
-        && (!('verifiedCreator' in incoming()) || incoming().verifiedCreator == false)
-        && (!('status' in incoming()) || incoming().status == 'active')
-        && hasNoStaffSettingsFields(incoming())
-        && (
-          !('role' in incoming())
-          || incoming().role == 'creator'
-          || (
-            isSignedIn()
-            && (
-              incoming().role in ['user', 'reader']
-              || (incoming().role == 'owner' && isOwnerAccount())
-              || (incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && hasAdminInvite())
-            )
-          )
-        )
+        && incoming().uid == userId
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (request.auth != null
+            && request.auth.uid == userId
+            && incoming().email is string
+            && request.auth.token.email is string
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && (!('emailVerified' in incoming()) || incoming().emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true))
+            && (!('authProvider' in incoming()) || incoming().authProvider in ['google', 'password'])
+            && (!('verifiedCreator' in incoming()) || incoming().verifiedCreator == false || (isSignedIn() && (isOwnerAccount() || hasAdminInvite())))
+            && (!('status' in incoming()) || incoming().status == 'active')
+            && hasNoStaffSettingsFields(incoming())
+            && (
+              !('role' in incoming())
+              || incoming().role == 'creator'
+              || (
+                isSignedIn()
+                && (
+                  incoming().role in ['user', 'reader']
+                  || (incoming().role == 'owner' && isOwnerAccount())
+                  || (incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager']
+                    && hasAdminInvite()
+                    && incoming().role == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role)
+                )
+              )
+            ))
+          || (isSuperAdmin()
+            && (isOwnerAccount() || !(incoming().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
+            && (isOwnerAccount() || incoming().get('role', 'creator') != 'owner')
+            && ((!('ownerBadge' in incoming()) && !('owner' in incoming())) || isOwnerAccount())
+            && (!('authProvider' in incoming()) || incoming().authProvider in ['google', 'password'])
+            && (!('status' in incoming()) || incoming().status in ['active', 'disabled', 'suspended', 'banned']))
+          || (isAdmin()
+            && !(incoming().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])
+            && incoming().get('role', 'creator') in ['moderator', 'content_moderator', 'community_manager', 'verified_creator', 'creator', 'reader', 'user']
+            && !('ownerBadge' in incoming())
+            && !('owner' in incoming())
+            && !('super_admin' in incoming())
+            && !('admin' in incoming())
+            && (!('authProvider' in incoming()) || incoming().authProvider in ['google', 'password'])
+            && (!('status' in incoming()) || incoming().status in ['active', 'disabled', 'suspended', 'banned']))
+          || ((canVerifyCreators() || canBanUsers())
+            && !(incoming().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com'])
+            && incoming().get('role', 'creator') in ['creator', 'verified_creator', 'user', 'reader']
+            && !('owner' in incoming())
+            && !('super_admin' in incoming())
+            && !('admin' in incoming())
+            && !('moderator' in incoming())
+            && !('ownerBadge' in incoming())
+            && !('verifiedAdminBadge' in incoming())
+            && !('moderatorBadge' in incoming())
+            && !('customPermissions' in incoming())
+            && !('permissions' in incoming())
+            && (!('authProvider' in incoming()) || incoming().authProvider in ['google', 'password'])
+            && (!('status' in incoming()) || incoming().status in ['active', 'disabled', 'suspended', 'banned']))
+        );
       allow update: if isValidId(userId)
         && isValidUserProfile(incoming(), userId, incoming().diff(existing()).addedKeys().union(incoming().diff(existing()).changedKeys()))
         && incoming().uid == existing().uid
@@ -1184,7 +1219,7 @@ service cloud.firestore {
                   'lastLoginAt', 'lastActiveAt', 'lastDeviceLabel', 'loginHistory', 'updatedAt'
                 ]))
               || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
-              || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'updatedAt']))
+              || (isOwner(userId) && hasAdminInvite() && (!('role' in existing()) || existing().role in ['user', 'creator', 'reader']) && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'] && incoming().role == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'role', 'verifiedCreator', 'updatedAt']))
               || (isSuperAdmin() && (isOwnerAccount() || !('email' in existing()) || !(existing().email.lower() in ['adsmerbaldera@gmail.com', 'nicogerali6@gmail.com', 'adsmercodmac@gmail.com']))
                 && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
                 && (!('role' in incoming()) || ('role' in existing() && incoming().role == existing().role) || incoming().role != 'owner' || isOwnerAccount())
@@ -1284,15 +1319,34 @@ service cloud.firestore {
     match /public_profiles/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
       allow list: if isSignedIn();
-      allow create: if isOwner(userId)
-        && isValidId(userId)
+      allow create: if isValidId(userId)
         && isValidPublicProfile(incoming(), userId, incoming().keys().toSet())
-        && incoming().uid == request.auth.uid
-        && callerAuthorRoleValid(incoming().role)
-        && incoming().verifiedCreator == false
-        && hasNoStaffSettingsFields(incoming())
+        && incoming().uid == userId
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && callerAuthorRoleValid(incoming().role)
+            && (incoming().verifiedCreator == false || isOwnerAccount() || hasAdminInvite())
+            && hasNoStaffSettingsFields(incoming()))
+          || (isSuperAdmin()
+            && (isOwnerAccount() || !targetIsOwner(userId))
+            && (isOwnerAccount() || incoming().role != 'owner')
+            && (!('ownerBadge' in incoming()) || isOwnerAccount())
+            && (!('owner' in incoming()) || isOwnerAccount()))
+          || (isAdmin()
+            && !targetIsOwner(userId)
+            && (!userDocExists(userId) || !(userDoc(userId).get('role', 'creator') in ['owner', 'super_admin', 'admin']))
+            && !(incoming().role in ['owner', 'super_admin', 'admin'])
+            && !('ownerBadge' in incoming())
+            && !('owner' in incoming())
+            && !('super_admin' in incoming()))
+          || (canVerifyCreators()
+            && !targetIsOwner(userId)
+            && (!userDocExists(userId) || userDoc(userId).get('role', 'creator') in ['creator', 'verified_creator', 'user', 'reader'])
+            && incoming().role in ['creator', 'verified_creator']
+            && hasNoStaffSettingsFields(incoming()))
+        );
       allow update: if isValidId(userId)
         && isValidPublicProfile(incoming(), userId, incoming().diff(existing()).addedKeys().union(incoming().diff(existing()).changedKeys()))
         && incoming().uid == existing().uid
@@ -1342,6 +1396,11 @@ service cloud.firestore {
                 'staffRoleTitle', 'staffSignature', 'pinnedAuId', 'online', 'lastActiveAt', 'updatedAt'
               ]))
             || (isOwner(userId) && isOwnerAccount() && incoming().role == 'owner' && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verifiedCreator', 'status', 'updatedAt']))
+            || (isOwner(userId) && hasAdminInvite()
+              && existing().get('role', 'creator') in ['user', 'creator', 'reader']
+              && incoming().role in ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager']
+              && incoming().role == get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.role
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verifiedCreator', 'status', 'online', 'lastActiveAt', 'updatedAt']))
             || (isSuperAdmin()
               && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerBadge', 'owner']) || isOwnerAccount())
               && (incoming().role == existing().role || incoming().role != 'owner' || isOwnerAccount())
@@ -1375,13 +1434,15 @@ service cloud.firestore {
                 'staffRoleTitle', 'staffSignature', 'updatedAt'
               ]))
             || (canVerifyCreators()
-              && existing().role in ['creator', 'verified_creator', 'user', 'reader']
+              && !targetIsOwner(userId)
+              && existing().get('role', 'creator') in ['creator', 'verified_creator', 'user', 'reader']
               && incoming().role in ['creator', 'verified_creator']
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'role', 'verifiedCreator', 'updatedAt'
               ]))
             || (canBanUsers()
-              && existing().role in ['creator', 'verified_creator', 'user', 'reader']
+              && !targetIsOwner(userId)
+              && existing().get('role', 'creator') in ['creator', 'verified_creator', 'user', 'reader']
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'updatedAt'
               ]))
@@ -1585,7 +1646,18 @@ service cloud.firestore {
           || (isAdmin() && incoming().role in ['moderator', 'content_moderator', 'community_manager'])
         )
         && incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isValidInviteEmail(inviteId)
+        && isValidAdminInvite(incoming(), inviteId)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['invitedBy', 'role', 'updatedAt'])
+        && (
+          isSuperAdmin()
+          || (isAdmin()
+            && existing().role in ['moderator', 'content_moderator', 'community_manager']
+            && incoming().role in ['moderator', 'content_moderator', 'community_manager'])
+        );
       allow delete: if isValidInviteEmail(inviteId) && (
         isSuperAdmin()
         || (isAdmin() && existing().role in ['moderator', 'content_moderator', 'community_manager'])
@@ -2030,6 +2102,11 @@ service cloud.firestore {
             && 'targetId' in incoming()
             && incoming().targetId is string
             && exists(/databases/$(database)/documents/announcements/$(incoming().targetId)))
+          || (incoming().userId == request.auth.uid
+            && incoming().type == 'role_invite'
+            && incoming().get('targetType', '') == 'profile'
+            && incoming().get('targetId', '') == request.auth.uid
+            && hasAdminInvite())
         );
       allow update: if isValidId(notificationId)
         && isSignedIn()

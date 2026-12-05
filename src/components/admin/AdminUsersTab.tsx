@@ -8,6 +8,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  ImagePlus,
   KeyRound,
   Laptop,
   LogOut,
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserCog,
   UserPlus,
@@ -26,6 +28,7 @@ import {
   addOrPromoteAdminByEmail,
   AdminInviteRecord,
   AdminUserRecord,
+  deriveDefaultUsername,
   isOwnerEmail,
   LoginEventRecord,
   PRIMARY_OWNER_EMAIL,
@@ -37,6 +40,7 @@ import {
 } from '../../lib/firestoreSync';
 import {
   adminUpdateUser,
+  createUserNotification,
   forceLogoutUser,
   getFriendlyProfileErrorMessage,
   issueBan,
@@ -47,12 +51,18 @@ import {
 import { useStudioStore } from '../../store/useStudioStore';
 import {
   AccountStatus,
+  AdminUserSeedProfile,
   CONFIGURABLE_ROLES,
+  DEFAULT_PROFILE_EFFECT,
+  formatRoleLabel,
   isFullAdminRole,
   isStaffRole,
+  ProfileEffectSettings,
+  sanitizeProfileEffectPayload,
   UserRole,
 } from '../../types/moderation';
 import { AdminWorkspaceContext } from './adminTypes';
+import { ProfileEffectControls } from '../ProfileEffectControls';
 import { RoleTag } from '../RoleTag';
 import {
   AdminActionButton,
@@ -181,9 +191,19 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   // Owner-only Firebase Auth backfill state
   const [syncingAuthUsers, setSyncingAuthUsers] = useState(false);
 
+  const isFullAdmin = isFullAdminRole(ctx.userRole);
+  const isActorOwner = isOwnerEmail(ctx.authUser.email) || ctx.userRole === 'owner';
+  const isActorSuperAdmin = isActorOwner || ctx.userRole === 'super_admin';
+  const canManageAdmins = isActorSuperAdmin && ctx.can('manage_admins');
+  const canInviteStaff =
+    canManageAdmins ||
+    (isFullAdmin && (ctx.can('manage_moderators') || ctx.can('manage_users')));
+
   // Staff invite state
   const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<AdminInviteRecord['role']>('admin');
+  const [inviteRole, setInviteRole] = useState<AdminInviteRecord['role']>(() =>
+    isActorSuperAdmin ? 'admin' : 'moderator'
+  );
   const [addingInvite, setAddingInvite] = useState(false);
   const invitePulse = useSuccessPulse();
 
@@ -195,11 +215,6 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const [userLoginEvents, setUserLoginEvents] = useState<LoginEventRecord[]>([]);
   const [userLoginEventsLoading, setUserLoginEventsLoading] = useState(false);
   const [userLoginEventsError, setUserLoginEventsError] = useState<string | null>(null);
-
-  const isFullAdmin = isFullAdminRole(ctx.userRole);
-  const isActorOwner = isOwnerEmail(ctx.authUser.email) || ctx.userRole === 'owner';
-  const isActorSuperAdmin = isActorOwner || ctx.userRole === 'super_admin';
-  const canManageAdmins = isActorSuperAdmin && ctx.can('manage_admins');
 
   // Live users onSnapshot subscription ordered by createdAt desc
   useEffect(() => {
@@ -228,22 +243,12 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     return () => unsub();
   }, [pageSize, listenerKey]);
 
-  // Keep selected user fresh when live snapshot updates
+  // Live subscription to recent sign-ins across all users (merged into Users Directory + Recent Sign-Ins tab)
   useEffect(() => {
-    if (!selectedUser) return;
-    const latest = liveUsers.find((u) => u.uid === selectedUser.uid);
-    if (latest && latest !== selectedUser) {
-      setSelectedUser(latest);
-    }
-  }, [liveUsers, selectedUser]);
-
-  // Live subscription to recent sign-ins across all users when subView is active
-  useEffect(() => {
-    if (subView !== 'recent_signins') return;
     setRecentEventsLoading(true);
     setRecentEventsError(null);
     const unsub = subscribeRecentLoginEvents({
-      maxEvents: 100,
+      maxEvents: 250,
       onData: (events) => {
         setRecentEvents(events);
         setRecentEventsLoading(false);
@@ -255,7 +260,114 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       },
     });
     return () => unsub();
-  }, [subView]);
+  }, [listenerKey]);
+
+  const mergedUsers = useMemo<(AdminUserRecord & { fromLoginLogOnly?: boolean })[]>(() => {
+    const byUid = new Map<string, AdminUserRecord & { fromLoginLogOnly?: boolean }>();
+
+    // 1. Seed from ctx.users so docs missing createdAt (excluded by orderBy) still appear
+    for (const u of ctx.users) {
+      if (u?.uid) byUid.set(u.uid, u);
+    }
+
+    // 2. Overlay live onSnapshot users
+    for (const u of liveUsers) {
+      if (u?.uid) byUid.set(u.uid, { ...u, fromLoginLogOnly: false });
+    }
+
+    // 3. Group login_events by uid and merge/enrich even unverified accounts
+    const eventsByUid = new Map<string, LoginEventRecord[]>();
+    for (const ev of recentEvents) {
+      if (!ev.uid) continue;
+      const list = eventsByUid.get(ev.uid);
+      if (list) list.push(ev);
+      else eventsByUid.set(ev.uid, [ev]);
+    }
+
+    for (const [uid, events] of eventsByUid.entries()) {
+      const sortedDesc = [...events].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      const latestEv = sortedDesc[0];
+      const earliestEv = sortedDesc[sortedDesc.length - 1];
+      const hasGoogle = sortedDesc.some((e) => e.method === 'google');
+      const existing = byUid.get(uid);
+
+      if (existing) {
+        const existingLastMs = existing.lastLoginAt
+          ? new Date(existing.lastLoginAt).getTime()
+          : 0;
+        const latestEvMs = new Date(latestEv.createdAt).getTime();
+        const fresherLogin = Number.isFinite(latestEvMs) && latestEvMs > existingLastMs;
+        byUid.set(uid, {
+          ...existing,
+          authProvider: existing.authProvider || (hasGoogle ? 'google' : 'password'),
+          emailVerified:
+            existing.emailVerified !== undefined
+              ? existing.emailVerified
+              : latestEv.emailVerified,
+          lastLoginAt: fresherLogin ? latestEv.createdAt : existing.lastLoginAt,
+          lastActiveAt: fresherLogin ? latestEv.createdAt : existing.lastActiveAt,
+          lastDeviceLabel: fresherLogin
+            ? latestEv.deviceLabel
+            : existing.lastDeviceLabel || latestEv.deviceLabel,
+          loginHistory:
+            existing.loginHistory && existing.loginHistory.length > 0
+              ? existing.loginHistory
+              : sortedDesc.slice(0, 20).map((e) => ({
+                  time: e.createdAt,
+                  method: e.method,
+                  device: e.deviceLabel,
+                })),
+        });
+      } else {
+        const cleanEmail = (latestEv.email || '').trim();
+        const cleanName =
+          (latestEv.displayName || cleanEmail.split('@')[0] || 'AU Creator').trim() || 'AU Creator';
+        const role: UserRole = isOwnerEmail(cleanEmail) ? 'owner' : 'creator';
+        byUid.set(uid, {
+          uid,
+          displayName: cleanName,
+          username: deriveDefaultUsername(cleanName, cleanEmail),
+          email: cleanEmail,
+          role,
+          verifiedCreator: isOwnerEmail(cleanEmail),
+          status: 'active',
+          authProvider: hasGoogle ? 'google' : 'password',
+          emailVerified: Boolean(latestEv.emailVerified),
+          lastLoginAt: latestEv.createdAt,
+          lastActiveAt: latestEv.createdAt,
+          lastDeviceLabel: latestEv.deviceLabel,
+          loginHistory: sortedDesc.slice(0, 20).map((e) => ({
+            time: e.createdAt,
+            method: e.method,
+            device: e.deviceLabel,
+          })),
+          fromLoginLogOnly: true,
+          createdAt: earliestEv.createdAt,
+          updatedAt: latestEv.createdAt,
+        });
+      }
+    }
+
+    return Array.from(byUid.values()).sort((a, b) => {
+      const aTime = new Date(a.createdAt).getTime() || 0;
+      const bTime = new Date(b.createdAt).getTime() || 0;
+      if (bTime !== aTime) return bTime - aTime;
+      const aLast = new Date(a.lastLoginAt || a.updatedAt).getTime() || 0;
+      const bLast = new Date(b.lastLoginAt || b.updatedAt).getTime() || 0;
+      return bLast - aLast;
+    });
+  }, [ctx.users, liveUsers, recentEvents]);
+
+  // Keep selected user fresh when merged directory updates
+  useEffect(() => {
+    if (!selectedUser) return;
+    const latest = mergedUsers.find((u) => u.uid === selectedUser.uid);
+    if (latest && latest !== selectedUser) {
+      setSelectedUser(latest);
+    }
+  }, [mergedUsers, selectedUser]);
 
   // Live subscription to selected user's last 50 login_events
   useEffect(() => {
@@ -286,6 +398,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const [editUsername, setEditUsername] = useState('');
   const [editBio, setEditBio] = useState('');
   const [editPhoto, setEditPhoto] = useState('');
+  const [editBannerUrl, setEditBannerUrl] = useState('');
+  const [editBannerPosition, setEditBannerPosition] = useState('50% 50%');
+  const [editProfileEffect, setEditProfileEffect] = useState<ProfileEffectSettings>({
+    ...DEFAULT_PROFILE_EFFECT,
+  });
   const [editStaffStatus, setEditStaffStatus] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('creator');
   // Admin-only Staff Settings fields
@@ -309,6 +426,13 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     setEditUsername(u.username);
     setEditBio(u.bio || '');
     setEditPhoto(u.photoURL || '');
+    setEditBannerUrl(u.bannerUrl || '');
+    setEditBannerPosition(u.bannerPosition || '50% 50%');
+    setEditProfileEffect(
+      u.profileEffect
+        ? sanitizeProfileEffectPayload(u.profileEffect)
+        : { ...DEFAULT_PROFILE_EFFECT }
+    );
     setEditStaffStatus(u.staffStatus || '');
     setEditRole(u.role);
     setEditVerifiedAdminBadge(Boolean(u.verifiedAdminBadge));
@@ -323,9 +447,58 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     setEditCustomAdminBanner(u.customAdminBanner || '');
   };
 
+  const toUserSeed = (u: AdminUserRecord): AdminUserSeedProfile => ({
+    displayName: u.displayName,
+    username: u.username,
+    email: u.email,
+    photoURL: u.photoURL,
+    authProvider: u.authProvider,
+    emailVerified: u.emailVerified,
+    lastLoginAt: u.lastLoginAt,
+    lastDeviceLabel: u.lastDeviceLabel,
+    loginHistory: u.loginHistory,
+    role: u.role,
+    status: u.status,
+  });
+
+  const openUserFromEvent = (ev: LoginEventRecord) => {
+    const existing = mergedUsers.find((u) => u.uid === ev.uid);
+    if (existing) {
+      openDetail(existing);
+      return;
+    }
+    const cleanEmail = (ev.email || '').trim();
+    const cleanName =
+      (ev.displayName || cleanEmail.split('@')[0] || 'AU Creator').trim() || 'AU Creator';
+    openDetail({
+      uid: ev.uid,
+      displayName: cleanName,
+      username: deriveDefaultUsername(cleanName, cleanEmail),
+      email: cleanEmail,
+      role: isOwnerEmail(cleanEmail) ? 'owner' : 'creator',
+      verifiedCreator: isOwnerEmail(cleanEmail),
+      status: 'active',
+      authProvider: ev.method === 'google' ? 'google' : 'password',
+      emailVerified: Boolean(ev.emailVerified),
+      lastLoginAt: ev.createdAt,
+      lastActiveAt: ev.createdAt,
+      lastDeviceLabel: ev.deviceLabel,
+      loginHistory: [
+        {
+          time: ev.createdAt,
+          method: ev.method,
+          device: ev.deviceLabel,
+        },
+      ],
+      fromLoginLogOnly: true,
+      createdAt: ev.createdAt,
+      updatedAt: ev.createdAt,
+    });
+  };
+
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return liveUsers.filter((u) => {
+    return mergedUsers.filter((u) => {
       if (quickFilter === 'google' && u.authProvider !== 'google') return false;
       if (quickFilter === 'password' && u.authProvider === 'google') return false;
       if (quickFilter === 'unverified' && u.emailVerified !== false) return false;
@@ -347,7 +520,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         u.role.toLowerCase().includes(q)
       );
     });
-  }, [liveUsers, search, quickFilter, roleFilter]);
+  }, [mergedUsers, search, quickFilter, roleFilter]);
 
   const filteredRecentEvents = useMemo(() => {
     const q = eventsSearch.trim().toLowerCase();
@@ -363,22 +536,29 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
 
   const filterCounts = useMemo(
     () => ({
-      all: liveUsers.length,
-      google: liveUsers.filter((u) => u.authProvider === 'google').length,
-      password: liveUsers.filter((u) => u.authProvider !== 'google').length,
-      unverified: liveUsers.filter((u) => u.emailVerified === false).length,
-      banned: liveUsers.filter((u) => u.status === 'banned').length,
-      staff: liveUsers.filter((u) => isStaffRole(u.role)).length,
+      all: mergedUsers.length,
+      google: mergedUsers.filter((u) => u.authProvider === 'google').length,
+      password: mergedUsers.filter((u) => u.authProvider !== 'google').length,
+      unverified: mergedUsers.filter((u) => u.emailVerified === false).length,
+      banned: mergedUsers.filter((u) => u.status === 'banned').length,
+      staff: mergedUsers.filter((u) => isStaffRole(u.role)).length,
     }),
-    [liveUsers]
+    [mergedUsers]
+  );
+
+  const computedTotalCount = useMemo(
+    () => Math.max(totalCount ?? 0, mergedUsers.length),
+    [totalCount, mergedUsers.length]
   );
 
   const computedJoinedToday = useMemo(() => {
-    if (joinedTodayCount !== null) return joinedTodayCount;
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
-    return liveUsers.filter((u) => new Date(u.createdAt).getTime() >= startOfToday.getTime()).length;
-  }, [joinedTodayCount, liveUsers]);
+    const mergedToday = mergedUsers.filter(
+      (u) => new Date(u.createdAt).getTime() >= startOfToday.getTime()
+    ).length;
+    return Math.max(joinedTodayCount ?? 0, mergedToday);
+  }, [joinedTodayCount, mergedUsers]);
 
   const handleSyncFromFirebaseAuth = async () => {
     if (!isActorOwner || syncingAuthUsers) return;
@@ -421,11 +601,14 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
   const handleAddInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteEmail.trim()) return;
-    if (!canManageAdmins || (inviteRole === 'super_admin' && !isActorSuperAdmin)) {
+    if (
+      !canInviteStaff ||
+      ((inviteRole === 'super_admin' || inviteRole === 'admin') && !isActorSuperAdmin)
+    ) {
       pushToast({
         type: 'error',
         title: 'Insufficient privileges',
-        message: 'Only Studio Owners and Super Admins can authorize staff roles.',
+        message: 'Only Studio Owners and Super Admins can assign Admin or Super Admin roles.',
       });
       return;
     }
@@ -434,6 +617,8 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       const res = await addOrPromoteAdminByEmail({
         email: inviteEmail,
         invitedBy: ctx.authUser.displayName || 'arce',
+        actorId: ctx.authUser.uid,
+        actorPhotoUrl: ctx.authUser.photoURL || undefined,
         role: inviteRole,
       });
       await writeAuditLog({
@@ -450,10 +635,14 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         type: 'success',
         title:
           res.status === 'promoted'
-            ? 'Staff account promoted immediately'
+            ? 'Staff account promoted & notified'
             : res.status === 'already_owner'
               ? 'Email is already a Studio Owner'
               : 'Staff invite authorized',
+        message:
+          res.status === 'invited'
+            ? `They will automatically receive the ${formatRoleLabel(inviteRole)} role and notification upon sign-in.`
+            : undefined,
       });
       setInviteEmail('');
       invitePulse.triggerSuccess();
@@ -470,16 +659,65 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
     }
   };
 
+  const canActorEditUser = (target: AdminUserRecord): boolean => {
+    const targetOwner = isOwnerEmail(target.email) || target.role === 'owner';
+    if (targetOwner) return isActorOwner;
+    if (target.uid === ctx.authUser.uid) return isFullAdmin;
+    if (target.role === 'super_admin' || target.role === 'admin') return isActorSuperAdmin;
+    if (isStaffRole(target.role)) return isFullAdmin;
+    return isFullAdmin || ctx.can('manage_verification_requests');
+  };
+
+  const canActorChangeRoleOf = (target: AdminUserRecord): boolean => {
+    const targetOwner = isOwnerEmail(target.email) || target.role === 'owner';
+    if (targetOwner) return false;
+    if (isActorSuperAdmin) return ctx.can('manage_users') || isActorOwner;
+    if (isFullAdmin) {
+      return (
+        ctx.can('manage_users') &&
+        target.role !== 'super_admin' &&
+        target.role !== 'admin'
+      );
+    }
+    return (
+      ctx.can('manage_verification_requests') &&
+      (target.role === 'creator' ||
+        target.role === 'verified_creator' ||
+        target.role === 'user' ||
+        target.role === 'reader')
+    );
+  };
+
+  const canActorAssignRole = (candidateRole: UserRole): boolean => {
+    if (candidateRole === 'owner') return false;
+    if (isActorSuperAdmin) return true;
+    if (isFullAdmin) {
+      return candidateRole !== 'super_admin' && candidateRole !== 'admin';
+    }
+    return candidateRole === 'creator' || candidateRole === 'verified_creator';
+  };
+
   const handleSaveUserDetail = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedUser) return;
     const isTargetOwner = isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner';
+    const isTargetHighAdmin =
+      selectedUser.role === 'super_admin' || selectedUser.role === 'admin';
+    const isTargetSelf = selectedUser.uid === ctx.authUser.uid;
     const isTargetStaff = isStaffRole(selectedUser.role);
     if (isTargetOwner && !isActorOwner) {
       pushToast({
         type: 'error',
         title: 'Protected Owner Account',
         message: 'Only Studio Owners can edit Studio Owner profiles.',
+      });
+      return;
+    }
+    if (isTargetHighAdmin && !isActorSuperAdmin && !isTargetSelf) {
+      pushToast({
+        type: 'error',
+        title: 'Super Admin Clearance Required',
+        message: 'Only Studio Owners or Super Admins can edit Admin or Super Admin accounts.',
       });
       return;
     }
@@ -491,53 +729,102 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       });
       return;
     }
-    if (
-      editRole !== selectedUser.role &&
-      (editRole === 'super_admin' || selectedUser.role === 'super_admin') &&
-      !isActorSuperAdmin
-    ) {
+
+    const roleChanged = canActorChangeRoleOf(selectedUser) && editRole !== selectedUser.role;
+    if (roleChanged && !canActorAssignRole(editRole)) {
       pushToast({
         type: 'error',
-        title: 'Super Admin Clearance Required',
-        message: 'Only Studio Owners or Super Admins can assign or revoke Super Admin roles.',
+        title: 'Insufficient Role Clearance',
+        message: `Your role cannot assign ${formatRoleLabel(editRole)}.`,
       });
       return;
     }
+
     setSavingDetail(true);
     try {
-      const staffPatch = isFullAdmin
-        ? {
-            staffStatus: editStaffStatus.trim().slice(0, 80),
-            verifiedAdminBadge: editVerifiedAdminBadge,
-            moderatorBadge: editModeratorBadge,
-            roleBadge: editRoleBadge.trim().slice(0, 40),
-            staffAccentColor: /^#[0-9A-Fa-f]{6}$/.test(editStaffAccentColor.trim())
-              ? editStaffAccentColor.trim()
-              : undefined,
-            staffDepartment: editStaffDepartment.trim().slice(0, 80),
-            staffRoleTitle: editStaffRoleTitle.trim().slice(0, 80),
-            staffDescription: editStaffDescription.trim().slice(0, 400),
-            staffSignature: editStaffSignature.trim().slice(0, 160),
-            customAdminBanner: editCustomAdminBanner.trim().slice(0, 240000),
-            ...(isActorOwner ? { ownerBadge: editOwnerBadge } : {}),
-          }
-        : {};
-
-      const roleChanged = !isTargetOwner && ctx.can('manage_users') && editRole !== selectedUser.role;
       const nextVerifiedCreator = roleChanged
         ? editRole === 'verified_creator' || isStaffRole(editRole)
         : selectedUser.verifiedCreator;
-      const trimmedPhoto = editPhoto.trim().slice(0, 240000);
-      const photoChanged = trimmedPhoto !== (selectedUser.photoURL || '');
 
-      await adminUpdateUser(selectedUser.uid, {
-        displayName: editName.trim().slice(0, 100) || selectedUser.displayName,
-        username: editUsername.trim().toLowerCase().slice(0, 64) || selectedUser.username,
-        bio: editBio.slice(0, 600),
-        ...(photoChanged ? { photoURL: trimmedPhoto } : {}),
-        ...(roleChanged ? { role: editRole, verifiedCreator: nextVerifiedCreator } : {}),
-        ...staffPatch,
-      });
+      const seed = toUserSeed(selectedUser);
+
+      if (!isFullAdmin) {
+        if (!roleChanged) {
+          pushToast({
+            type: 'info',
+            title: 'No editable role changes',
+            message: 'Use the Moderation tab to verify creators or manage account standing.',
+          });
+          setSavingDetail(false);
+          return;
+        }
+        await adminUpdateUser(
+          selectedUser.uid,
+          {
+            role: editRole,
+            verifiedCreator: nextVerifiedCreator,
+          },
+          seed
+        );
+      } else {
+        const cleanAccent = editStaffAccentColor.trim();
+        const staffPatch = {
+          staffStatus: editStaffStatus.trim().slice(0, 80),
+          verifiedAdminBadge: editVerifiedAdminBadge,
+          moderatorBadge: editModeratorBadge,
+          roleBadge: editRoleBadge.trim().slice(0, 40),
+          ...( /^#[0-9A-Fa-f]{6}$/.test(cleanAccent)
+            ? { staffAccentColor: cleanAccent }
+            : {}),
+          staffDepartment: editStaffDepartment.trim().slice(0, 80),
+          staffRoleTitle: editStaffRoleTitle.trim().slice(0, 80),
+          staffDescription: editStaffDescription.trim().slice(0, 400),
+          staffSignature: editStaffSignature.trim().slice(0, 160),
+          customAdminBanner: editCustomAdminBanner.trim().slice(0, 240000),
+          ...(isActorOwner ? { ownerBadge: editOwnerBadge } : {}),
+        };
+
+        const trimmedPhoto = editPhoto.trim().slice(0, 240000);
+        const photoChanged = trimmedPhoto !== (selectedUser.photoURL || '');
+        const trimmedBanner = editBannerUrl.trim().slice(0, 240000);
+        const normalizedBannerPos = /^\d{1,3}% \d{1,3}%$/.test(editBannerPosition.trim())
+          ? editBannerPosition.trim()
+          : '50% 50%';
+        const sanitizedEffect = sanitizeProfileEffectPayload(editProfileEffect);
+
+        await adminUpdateUser(
+          selectedUser.uid,
+          {
+            displayName: editName.trim().slice(0, 100) || selectedUser.displayName,
+            username: editUsername.trim().toLowerCase().slice(0, 64) || selectedUser.username,
+            bio: editBio.slice(0, 600),
+            bannerUrl: trimmedBanner,
+            bannerPosition: normalizedBannerPos,
+            profileEffect: sanitizedEffect,
+            ...(photoChanged ? { photoURL: trimmedPhoto } : {}),
+            ...(roleChanged ? { role: editRole, verifiedCreator: nextVerifiedCreator } : {}),
+            ...staffPatch,
+          },
+          seed
+        );
+      }
+
+      if (roleChanged) {
+        const nextRoleLabel = formatRoleLabel(editRole);
+        const prevRoleLabel = formatRoleLabel(selectedUser.role);
+        await createUserNotification({
+          userId: selectedUser.uid,
+          type: 'role_update',
+          actorId: ctx.authUser.uid,
+          actorName: ctx.authUser.displayName || 'AUVERSE Staff',
+          actorPhotoUrl: ctx.authUser.photoURL || undefined,
+          title: `Role updated to ${nextRoleLabel}`,
+          message: `${ctx.authUser.displayName || 'An administrator'} updated your account role from ${prevRoleLabel} to ${nextRoleLabel}.`,
+          targetType: 'profile',
+          targetId: selectedUser.uid,
+        }).catch(() => undefined);
+      }
+
       await writeAuditLog({
         actorId: ctx.authUser.uid,
         actorName: ctx.authUser.displayName || 'Staff',
@@ -546,20 +833,35 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         targetType: 'user',
         targetId: selectedUser.uid,
         targetLabel: selectedUser.displayName,
-        reason: 'Updated user profile & role via Admin Console',
+        reason: roleChanged
+          ? `Updated profile & changed role to ${editRole}`
+          : 'Updated user profile, banner, & effects via Admin Console',
       });
-      pushToast({ type: 'success', title: 'User profile updated' });
+      pushToast({
+        type: 'success',
+        title: roleChanged
+          ? `Profile updated & ${formatRoleLabel(editRole)} notification sent`
+          : 'User profile updated',
+      });
       saveDetailPulse.triggerSuccess();
       await ctx.refreshAll();
       setSelectedUser((prev) =>
         prev
           ? {
               ...prev,
-              displayName: editName.trim() || prev.displayName,
-              username: editUsername.trim() || prev.username,
-              bio: editBio,
-              photoURL: photoChanged ? trimmedPhoto || undefined : prev.photoURL,
-              role: isTargetOwner ? prev.role : editRole,
+              displayName: isFullAdmin ? editName.trim() || prev.displayName : prev.displayName,
+              username: isFullAdmin ? editUsername.trim() || prev.username : prev.username,
+              bio: isFullAdmin ? editBio : prev.bio,
+              photoURL:
+                isFullAdmin && editPhoto.trim() !== (prev.photoURL || '')
+                  ? editPhoto.trim() || undefined
+                  : prev.photoURL,
+              bannerUrl: isFullAdmin ? editBannerUrl.trim() || undefined : prev.bannerUrl,
+              bannerPosition: isFullAdmin ? editBannerPosition.trim() || '50% 50%' : prev.bannerPosition,
+              profileEffect: isFullAdmin
+                ? sanitizeProfileEffectPayload(editProfileEffect)
+                : prev.profileEffect,
+              role: roleChanged ? editRole : prev.role,
               verifiedCreator: nextVerifiedCreator,
               ...(isFullAdmin
                 ? {
@@ -608,6 +910,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       requireReason: true,
       defaultReason: `Account set to ${status} by moderation team.`,
       onConfirm: async (reason) => {
+        const seed = toUserSeed(user);
         if (status === 'banned' || status === 'suspended') {
           await issueBan({
             userId: user.uid,
@@ -618,6 +921,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
             appealEligible: true,
             moderatorId: ctx.authUser.uid,
             moderatorName: ctx.authUser.displayName || 'Staff',
+            seedProfile: seed,
           });
         } else if (status === 'active') {
           const activeUserBans = ctx.bans.filter((b) => b.userId === user.uid && b.active);
@@ -626,16 +930,20 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               await revokeBan(b.id, user.uid);
             }
           }
-          await adminUpdateUser(user.uid, {
-            status: 'active',
-            suspendedUntil: null,
-            banType: null,
-            banReason: null,
-            publishingRestricted: false,
-            commentingRestricted: false,
-          });
+          await adminUpdateUser(
+            user.uid,
+            {
+              status: 'active',
+              suspendedUntil: null,
+              banType: null,
+              banReason: null,
+              publishingRestricted: false,
+              commentingRestricted: false,
+            },
+            seed
+          );
         } else {
-          await adminUpdateUser(user.uid, { status });
+          await adminUpdateUser(user.uid, { status }, seed);
         }
         await writeAuditLog({
           actorId: ctx.authUser.uid,
@@ -649,7 +957,9 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         });
         pushToast({ type: 'success', title: `${user.displayName} marked ${status}` });
         await ctx.refreshAll();
-        setSelectedUser((prev) => (prev && prev.uid === user.uid ? { ...prev, status } : prev));
+        setSelectedUser((prev) =>
+          prev && prev.uid === user.uid ? { ...prev, status, fromLoginLogOnly: false } : prev
+        );
       },
     });
   };
@@ -671,10 +981,27 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       requireReason: true,
       defaultReason: next ? 'Creator verification approved.' : 'Verification status revoked.',
       onConfirm: async (reason) => {
-        await adminUpdateUser(user.uid, {
-          verifiedCreator: next,
-          ...(nextRole !== user.role ? { role: nextRole } : {}),
-        });
+        await adminUpdateUser(
+          user.uid,
+          {
+            verifiedCreator: next,
+            ...(nextRole !== user.role ? { role: nextRole } : {}),
+          },
+          toUserSeed(user)
+        );
+        await createUserNotification({
+          userId: user.uid,
+          type: 'verification',
+          actorId: ctx.authUser.uid,
+          actorName: ctx.authUser.displayName || 'AUVERSE Staff',
+          actorPhotoUrl: ctx.authUser.photoURL || undefined,
+          title: next ? 'Creator verification granted!' : 'Verified Creator badge updated',
+          message: next
+            ? `${ctx.authUser.displayName || 'Staff'} granted you the Verified Creator badge. ${reason}`
+            : `Your Verified Creator status was updated by staff. ${reason}`,
+          targetType: 'profile',
+          targetId: user.uid,
+        }).catch(() => undefined);
         await writeAuditLog({
           actorId: ctx.authUser.uid,
           actorName: ctx.authUser.displayName || 'Staff',
@@ -685,11 +1012,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
           targetLabel: user.displayName,
           reason,
         });
-        pushToast({ type: 'success', title: next ? 'Creator verified' : 'Verification removed' });
+        pushToast({ type: 'success', title: next ? 'Creator verified & notified' : 'Verification removed' });
         await ctx.refreshAll();
         setSelectedUser((prev) =>
           prev && prev.uid === user.uid
-            ? { ...prev, verifiedCreator: next, role: nextRole }
+            ? { ...prev, verifiedCreator: next, role: nextRole, fromLoginLogOnly: false }
             : prev
         );
       },
@@ -705,7 +1032,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
       requireReason: true,
       defaultReason: 'Security session reset initiated by administrator.',
       onConfirm: async (reason) => {
-        await forceLogoutUser(user.uid);
+        await forceLogoutUser(user.uid, toUserSeed(user));
         await writeAuditLog({
           actorId: ctx.authUser.uid,
           actorName: ctx.authUser.displayName || 'Staff',
@@ -793,7 +1120,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
               key: 'directory',
               label: 'Users Directory',
               Icon: Users,
-              badge: totalCount ?? liveUsers.length,
+              badge: computedTotalCount,
             },
             {
               key: 'recent_signins',
@@ -809,7 +1136,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
             <Users className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span className="text-slate-400">Total:</span>
             <span className="font-bold text-white font-mono-nums">
-              {totalCount !== null ? totalCount : liveUsers.length}
+              {computedTotalCount}
             </span>
           </div>
 
@@ -835,8 +1162,8 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
         </div>
       </div>
 
-      {/* Staff Invite Bar (Owner / Super Admin Only) */}
-      {canManageAdmins && subView === 'directory' && (
+      {/* Staff Invite Bar (Owner / Super Admin / Admin for Mod Roles) */}
+      {canInviteStaff && subView === 'directory' && (
         <AdminCard className="p-4 sm:p-5 space-y-3">
           <form onSubmit={handleAddInvite} className="space-y-3">
             <div>
@@ -845,7 +1172,9 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 Add or Promote Staff by Email
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Assign Administrator, Super Admin, Moderator, Content Moderator, or Community Manager privileges.
+                {isActorSuperAdmin
+                  ? 'Assign Administrator, Super Admin, Moderator, Content Moderator, or Community Manager privileges and notify them.'
+                  : 'Invite or promote Moderator, Content Moderator, or Community Manager roles and notify them.'}
               </p>
             </div>
 
@@ -863,7 +1192,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 onChange={(e) => setInviteRole(e.target.value as AdminInviteRecord['role'])}
                 className="min-h-[44px] px-3.5 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
               >
-                <option value="admin">Admin</option>
+                {isActorSuperAdmin && <option value="admin">Admin</option>}
                 {isActorSuperAdmin && <option value="super_admin">Super Admin</option>}
                 <option value="moderator">Moderator</option>
                 <option value="content_moderator">Content Moderator</option>
@@ -951,18 +1280,25 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       <th className="py-3 px-4 font-semibold">Method & Verification</th>
                       <th className="py-3 px-4 font-semibold">Device</th>
                       <th className="py-3 px-4 font-semibold text-right">Time</th>
+                      <th className="py-3 px-4 font-semibold text-right">Edit</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
                     {filteredRecentEvents.map((ev) => (
                       <tr key={ev.id} className="hover:bg-white/[0.03] transition-colors">
                         <td className="py-3 px-4">
-                          <div className="font-bold text-white truncate max-w-[220px]">
-                            {ev.displayName}
-                          </div>
-                          <div className="text-[11px] text-slate-400 truncate max-w-[240px]">
-                            {ev.email}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openUserFromEvent(ev)}
+                            className="text-left group"
+                          >
+                            <div className="font-bold text-white group-hover:text-sky-300 transition-colors truncate max-w-[220px]">
+                              {ev.displayName}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate max-w-[240px]">
+                              {ev.email}
+                            </div>
+                          </button>
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -981,6 +1317,15 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         <td className="py-3 px-4 text-[11px] text-slate-300">{ev.deviceLabel}</td>
                         <td className="py-3 px-4 text-right text-[11px] text-slate-400 font-mono-nums whitespace-nowrap">
                           {formatDateTime(ev.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <AdminActionButton
+                            variant="secondary"
+                            onClick={() => openUserFromEvent(ev)}
+                          >
+                            <UserCog className="w-4 h-4 text-sky-400" />
+                            Inspect & Edit
+                          </AdminActionButton>
                         </td>
                       </tr>
                     ))}
@@ -1054,26 +1399,26 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                 </AdminActionButton>
               </div>
             </AdminCard>
-          ) : usersLoading && liveUsers.length === 0 ? (
+          ) : usersLoading && mergedUsers.length === 0 ? (
             <AdminSkeleton variant="list" count={6} />
           ) : filteredUsers.length === 0 ? (
             <AdminEmptyState
               Icon={Users}
               title={
-                liveUsers.length === 0
+                mergedUsers.length === 0
                   ? 'No user accounts in Firestore yet'
                   : 'No matching user accounts'
               }
               description={
-                liveUsers.length === 0
+                mergedUsers.length === 0
                   ? 'Accounts created before this update can be backfilled using "Sync from Firebase Authentication", or will be added automatically on next sign-in.'
                   : 'Try clearing your search query or switching the provider, verification, or role filters.'
               }
               actionLabel={
-                liveUsers.length > 0 ? 'Reset Filters' : isActorOwner ? 'Sync Auth Users' : undefined
+                mergedUsers.length > 0 ? 'Reset Filters' : isActorOwner ? 'Sync Auth Users' : undefined
               }
               onAction={
-                liveUsers.length > 0
+                mergedUsers.length > 0
                   ? () => {
                       setSearch('');
                       setQuickFilter('all');
@@ -1116,6 +1461,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                           <div className="text-[11px] text-slate-300 truncate">{u.email}</div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <ProviderBadge provider={u.authProvider} />
+                            {u.fromLoginLogOnly && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-400/30">
+                                Sign-in Log
+                              </span>
+                            )}
                             {u.emailVerified === false && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
                                 <MailWarning className="w-3 h-3" />
@@ -1216,6 +1566,11 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                             <td className="py-3.5 px-4">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <ProviderBadge provider={u.authProvider} />
+                                {u.fromLoginLogOnly && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-400/30">
+                                    Sign-in Log
+                                  </span>
+                                )}
                                 {u.emailVerified === false && (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
                                     Not verified
@@ -1415,21 +1770,13 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                         Account Role
                       </label>
                       <select
-                        disabled={
-                          isOwnerEmail(selectedUser.email) ||
-                          selectedUser.role === 'owner' ||
-                          (selectedUser.role === 'super_admin' && !isActorSuperAdmin) ||
-                          (isStaffRole(selectedUser.role) && !isFullAdmin) ||
-                          !ctx.can('manage_users')
-                        }
+                        disabled={!canActorChangeRoleOf(selectedUser)}
                         value={editRole}
                         onChange={(e) => setEditRole(e.target.value as UserRole)}
                         className="w-full min-h-[44px] px-3 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none disabled:opacity-50"
                       >
                         {CONFIGURABLE_ROLES.filter(
-                          (r) =>
-                            r.role !== 'owner' &&
-                            (isActorSuperAdmin || r.role !== 'super_admin')
+                          (r) => canActorAssignRole(r.role) || r.role === selectedUser.role
                         ).map((r) => (
                           <option key={r.role} value={r.role}>
                             {r.label}
@@ -1452,6 +1799,99 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       </div>
                     )}
                   </div>
+
+                  {isFullAdmin && (
+                    <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          Profile Banner & Positioning
+                        </div>
+                        {(editBannerUrl || editCustomAdminBanner) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditBannerUrl('');
+                              setEditBannerPosition('50% 50%');
+                            }}
+                            className="text-[11px] text-rose-400 hover:underline font-semibold"
+                          >
+                            Clear User Banner
+                          </button>
+                        )}
+                      </div>
+
+                      <div
+                        className="h-24 rounded-xl border border-white/15 bg-gradient-to-br from-sky-600/40 via-indigo-700/40 to-slate-900 overflow-hidden relative"
+                        style={
+                          (isStaffRole(editRole) && editCustomAdminBanner.trim()) ||
+                          editBannerUrl.trim()
+                            ? {
+                                backgroundImage: `url("${(
+                                  (isStaffRole(editRole) && editCustomAdminBanner.trim()) ||
+                                  editBannerUrl.trim()
+                                ).replace(/["\\]/g, '\\$&')}")`,
+                                backgroundSize: 'cover',
+                                backgroundPosition: editBannerPosition || '50% 50%',
+                              }
+                            : undefined
+                        }
+                      >
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/20" />
+                        <span className="absolute bottom-2 left-2.5 px-2 py-0.5 rounded-md bg-black/65 text-[10px] text-slate-200 font-semibold">
+                          {isStaffRole(editRole) && editCustomAdminBanner.trim()
+                            ? 'Staff Banner Override Active'
+                            : editBannerUrl.trim()
+                              ? `User Banner · ${editBannerPosition}`
+                              : 'Default Studio Gradient'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                            User Banner URL
+                          </label>
+                          <input
+                            value={editBannerUrl}
+                            onChange={(e) => setEditBannerUrl(e.target.value)}
+                            placeholder="https://... or data:image/..."
+                            className="w-full min-h-[44px] px-3 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                            Banner Focus
+                          </label>
+                          <select
+                            value={editBannerPosition}
+                            onChange={(e) => setEditBannerPosition(e.target.value)}
+                            className="w-full min-h-[44px] px-3 py-2 rounded-[12px] bg-slate-950/75 border border-sky-400/20 text-xs text-white outline-none focus:border-sky-400"
+                          >
+                            <option value="50% 50%">Center (50% 50%)</option>
+                            <option value="50% 15%">Top (50% 15%)</option>
+                            <option value="50% 85%">Bottom (50% 85%)</option>
+                            <option value="20% 50%">Left (20% 50%)</option>
+                            <option value="80% 50%">Right (80% 50%)</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {isFullAdmin && (
+                    <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        User Animated Profile Effects
+                      </div>
+                      <ProfileEffectControls
+                        value={editProfileEffect}
+                        onChange={setEditProfileEffect}
+                        accentColor={editStaffAccentColor || selectedUser.accentColor || '#0EA5E9'}
+                      />
+                    </div>
+                  )}
 
                   {isFullAdmin && (
                     <div className="p-4 rounded-2xl bg-sky-500/5 border border-sky-500/20 space-y-3">
@@ -1537,9 +1977,20 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                          Staff Banner URL
-                        </label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-semibold text-slate-400">
+                            Staff Banner Override URL
+                          </label>
+                          {editCustomAdminBanner && (
+                            <button
+                              type="button"
+                              onClick={() => setEditCustomAdminBanner('')}
+                              className="text-[11px] text-rose-400 hover:underline font-semibold"
+                            >
+                              Remove Staff Banner
+                            </button>
+                          )}
+                        </div>
                         <input
                           value={editCustomAdminBanner}
                           onChange={(e) => setEditCustomAdminBanner(e.target.value)}
@@ -1583,6 +2034,14 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       </div>
                     )}
 
+                  {(selectedUser.role === 'super_admin' || selectedUser.role === 'admin') &&
+                    !isActorSuperAdmin &&
+                    selectedUser.uid !== ctx.authUser.uid && (
+                      <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/30 text-xs text-amber-200">
+                        Admin and Super Admin accounts can only be modified by a Studio Owner or Super Admin.
+                      </div>
+                    )}
+
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2">
                     <AdminActionButton
                       variant="secondary"
@@ -1595,11 +2054,7 @@ export function AdminUsersTab({ ctx }: { ctx: AdminWorkspaceContext }) {
                       variant="primary"
                       loading={savingDetail}
                       success={saveDetailPulse.success}
-                      disabled={
-                        ((isOwnerEmail(selectedUser.email) || selectedUser.role === 'owner') &&
-                          !isActorOwner) ||
-                        (isStaffRole(selectedUser.role) && !isFullAdmin)
-                      }
+                      disabled={!canActorEditUser(selectedUser)}
                     >
                       {savingDetail ? 'Saving...' : 'Save Profile & Role'}
                     </AdminActionButton>

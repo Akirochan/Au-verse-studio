@@ -158,7 +158,7 @@ export function AdminConsoleView({
 
       const results = await Promise.allSettled([
         listAllUsersAdmin(),
-        isSuperAdminOrOwner ? listAdminInvites() : Promise.resolve([] as AdminInviteRecord[]),
+        isFullAdmin ? listAdminInvites() : Promise.resolve([] as AdminInviteRecord[]),
         listPublishedAus({ uid: authUser.uid, isStaff }),
         isFullAdmin ? listAllProjectsAdmin() : Promise.resolve([] as AdminProjectSummary[]),
         isFullAdmin ? listAllSupportTickets() : Promise.resolve([] as SupportTicketRecord[]),
@@ -195,7 +195,7 @@ export function AdminConsoleView({
       setLoading(false);
       setHasLoadedOnce(true);
     }
-  }, [authUser.uid, isFullAdmin, isStaff, isSuperAdminOrOwner]);
+  }, [authUser.uid, isFullAdmin, isStaff]);
 
   useEffect(() => {
     refreshAll();

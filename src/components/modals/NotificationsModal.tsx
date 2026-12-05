@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  BadgeCheck,
   Bell,
   Check,
   CheckCheck,
@@ -9,6 +10,7 @@ import {
   Megaphone,
   MessageSquare,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   UserPlus,
   Wrench,
@@ -29,7 +31,10 @@ export function isImportantNotification(n: UserNotificationRecord): boolean {
     n.type === 'announcement' ||
     n.type === 'maintenance' ||
     n.targetType === 'announcement' ||
-    n.type === 'warning'
+    n.type === 'warning' ||
+    n.type === 'role_update' ||
+    n.type === 'role_invite' ||
+    n.type === 'verification'
   );
 }
 
@@ -138,6 +143,11 @@ export function NotificationsModal({
       case 'appeal_update':
       case 'report_update':
         return <ShieldAlert className="w-4 h-4 text-amber-400" />;
+      case 'role_invite':
+      case 'role_update':
+        return <ShieldCheck className="w-4 h-4 text-sky-400" />;
+      case 'verification':
+        return <BadgeCheck className="w-4 h-4 text-sky-400" />;
       case 'maintenance':
         return <Wrench className="w-4 h-4 text-amber-400" />;
       case 'announcement':
@@ -281,7 +291,13 @@ export function NotificationsModal({
                                 ? 'Maintenance'
                                 : n.type === 'warning'
                                   ? 'Safety Notice'
-                                  : 'Important Announcement'}
+                                  : n.type === 'role_invite'
+                                    ? 'Role Invite'
+                                    : n.type === 'role_update'
+                                      ? 'Role Update'
+                                      : n.type === 'verification'
+                                        ? 'Verified Creator'
+                                        : 'Important Announcement'}
                           </span>
                         )}
                         {!n.read && (

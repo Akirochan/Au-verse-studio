@@ -371,7 +371,8 @@
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "invitedBy": { "type": "string", "maxLength": 100 },
         "role": { "type": "string", "maxLength": 32 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "invitedBy", "role", "createdAt"]
     },

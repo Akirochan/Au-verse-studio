@@ -1217,7 +1217,7 @@ export function ProfileModal({
             style={
               activeBannerUrl
                 ? {
-                    backgroundImage: `url(${activeBannerUrl})`,
+                    backgroundImage: `url("${activeBannerUrl.replace(/["\\]/g, '\\$&')}")`,
                     backgroundSize: 'cover',
                     backgroundPosition: activeBannerPos,
                   }
@@ -1789,7 +1789,7 @@ export function ProfileModal({
                               bannerDragRef.current = null;
                             }}
                             style={{
-                              backgroundImage: `url(${form.bannerUrl})`,
+                              backgroundImage: `url("${form.bannerUrl.replace(/["\\]/g, '\\$&')}")`,
                               backgroundSize: 'cover',
                               backgroundPosition: form.bannerPosition,
                             }}
