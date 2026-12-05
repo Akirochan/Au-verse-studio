@@ -786,9 +786,17 @@ export function LeftDock({
                             updatePanel(selectedPanel.id, {
                               payload: { ...selectedPanel.payload, postMediaUrl: asset.url },
                             });
-                          } else if (selectedPanel.category === 'story') {
+                          } else if (selectedPanel.category === 'story' || selectedPanel.category === 'live') {
                             updatePanel(selectedPanel.id, {
                               payload: { ...selectedPanel.payload, storyMediaUrl: asset.url },
+                            });
+                          } else if (selectedPanel.category === 'story-notes') {
+                            updatePanel(selectedPanel.id, {
+                              payload: { ...selectedPanel.payload, noteMediaUrl: asset.url },
+                            });
+                          } else if (selectedPanel.category === 'media' || selectedPanel.category === 'browser-media') {
+                            updatePanel(selectedPanel.id, {
+                              payload: { ...selectedPanel.payload, mediaAlbumArt: asset.url },
                             });
                           } else {
                             updatePanel(selectedPanel.id, {

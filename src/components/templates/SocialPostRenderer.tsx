@@ -30,6 +30,7 @@ import {
   VerifiedOrPrivateBadge,
   XLogoSvg,
 } from './sharedPrimitives';
+import { EditableImage, LiveText, LiveUiLabel, useLiveEdit } from './LiveEditContext';
 
 function SocialWallpaperFrame({
   style,
@@ -80,6 +81,7 @@ export function SocialPostRenderer({
   characters: Character[];
 }) {
   const { payload, style, skin } = panel;
+  const { onUpdatePayload, onUpdateCharacter, editable } = useLiveEdit();
   const isDark = panel.appearance === 'dark';
   const author =
     characters.find((c) => c.id === payload.postAuthorId) || characters[0];
@@ -89,6 +91,12 @@ export function SocialPostRenderer({
   const postBody = payload.postText || fallbackStoryLine;
   const hasWallpaper = Boolean(style.wallpaperUrl);
   const isPrivatePost = payload.postPrivacy === 'private';
+
+  const commitReply = (replyId: string, text: string) => {
+    onUpdatePayload({
+      postReplies: payload.postReplies.map((r) => (r.id === replyId ? { ...r, text } : r)),
+    });
+  };
 
   if (skin === 'instagram-post') {
     return (
@@ -110,7 +118,11 @@ export function SocialPostRenderer({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1 text-[13.5px] font-semibold leading-tight">
-                  <span className="truncate">{getCharacterHandle(author, skin)}</span>
+                  <LiveText
+                    value={getCharacterHandle(author, skin)}
+                    onCommit={(val) => author && onUpdateCharacter(author.id, { username: val })}
+                    className="truncate"
+                  />
                   <VerifiedOrPrivateBadge
                     character={author}
                     isDark={isDark}
@@ -118,7 +130,9 @@ export function SocialPostRenderer({
                   />
                 </div>
                 {payload.postLocation && (
-                  <div className="text-[11px] opacity-65 truncate">{payload.postLocation}</div>
+                  <div className="text-[11px] opacity-65 truncate">
+                    <LiveText value={payload.postLocation} onCommit={(val) => onUpdatePayload({ postLocation: val })} />
+                  </div>
                 )}
               </div>
             </div>
@@ -130,29 +144,32 @@ export function SocialPostRenderer({
               isDark ? 'bg-zinc-900' : 'bg-slate-100'
             }`}
           >
-            {payload.postMediaUrl ? (
-              <img
-                src={payload.postMediaUrl}
-                alt="Post media"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="p-8 text-center">
-                <p className="text-sm opacity-50">Upload an image or select from Assets</p>
-              </div>
-            )}
+            <EditableImage
+              componentId="ig-post-media"
+              src={payload.postMediaUrl}
+              alt="Post media"
+              onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+              className="w-full h-full"
+              imgClassName="w-full h-full object-cover"
+              placeholder="Upload photo or paste URL"
+            />
           </div>
 
           <div className="px-3.5 py-2.5 space-y-1.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-4">
-                <Heart
-                  className={`w-[22px] h-[22px] shrink-0 ${
-                    payload.postIsLiked ? 'fill-[#FF3040] text-[#FF3040]' : ''
-                  }`}
-                  strokeWidth={1.85}
-                />
+                <button
+                  type="button"
+                  onClick={() => editable && onUpdatePayload({ postIsLiked: !payload.postIsLiked })}
+                  className={editable ? 'cursor-pointer' : undefined}
+                >
+                  <Heart
+                    className={`w-[22px] h-[22px] shrink-0 ${
+                      payload.postIsLiked ? 'fill-[#FF3040] text-[#FF3040]' : ''
+                    }`}
+                    strokeWidth={1.85}
+                  />
+                </button>
                 <MessageCircle className="w-[22px] h-[22px] shrink-0" strokeWidth={1.85} />
                 <IgSendPlaneSvg
                   className={`w-[21px] h-[21px] shrink-0 ${
@@ -160,29 +177,51 @@ export function SocialPostRenderer({
                   }`}
                 />
               </div>
-              <Bookmark
-                className={`w-[22px] h-[22px] shrink-0 ${payload.postIsBookmarked ? 'fill-current' : ''}`}
-                strokeWidth={1.85}
-              />
+              <button
+                type="button"
+                onClick={() => editable && onUpdatePayload({ postIsBookmarked: !payload.postIsBookmarked })}
+                className={editable ? 'cursor-pointer' : undefined}
+              >
+                <Bookmark
+                  className={`w-[22px] h-[22px] shrink-0 ${payload.postIsBookmarked ? 'fill-current' : ''}`}
+                  strokeWidth={1.85}
+                />
+              </button>
             </div>
-            <div className="text-[13px] font-semibold tabular-nums">
-              {payload.postLikes || '1,402'} likes
+            <div className="text-[13px] font-semibold tabular-nums flex items-center gap-1">
+              <LiveText value={payload.postLikes || '1,402'} onCommit={(val) => onUpdatePayload({ postLikes: val })} />
+              <LiveUiLabel labelKey="ig-likes-word" fallback="likes" />
             </div>
             <p className="text-[13.5px] leading-snug break-words">
-              <span className="font-semibold mr-1.5">{getCharacterHandle(author, skin)}</span>
-              {postBody}
+              <span className="font-semibold mr-1.5">
+                <LiveText
+                  value={getCharacterHandle(author, skin)}
+                  onCommit={(val) => author && onUpdateCharacter(author.id, { username: val })}
+                />
+              </span>
+              <LiveText
+                componentId="ig-post-body"
+                value={postBody}
+                onCommit={(val) => onUpdatePayload({ postText: val })}
+                multiline
+              />
             </p>
             {payload.postReplies.map((r) => {
               const ra = characters.find((c) => c.id === r.authorId) || author;
               return (
                 <p key={r.id} className="text-[13px] opacity-90 break-words">
-                  <span className="font-semibold mr-1.5">{getCharacterHandle(ra, skin)}</span>
-                  {r.text}
+                  <span className="font-semibold mr-1.5">
+                    <LiveText
+                      value={getCharacterHandle(ra, skin)}
+                      onCommit={(val) => ra && onUpdateCharacter(ra.id, { username: val })}
+                    />
+                  </span>
+                  <LiveText value={r.text} onCommit={(val) => commitReply(r.id, val)} />
                 </p>
               );
             })}
             <div className="text-[10.5px] uppercase opacity-50 pt-0.5">
-              {payload.postDate || 'August 21'}
+              <LiveText value={payload.postDate || 'August 21'} onCommit={(val) => onUpdatePayload({ postDate: val })} />
             </div>
           </div>
           {!hasWallpaper && style.showBottomPanel && <SafeAreaHomeBar isDark={isDark} />}
@@ -195,12 +234,16 @@ export function SocialPostRenderer({
     return (
       <div className="w-full h-[560px] relative bg-[#0A0A0D] text-white flex flex-col justify-between overflow-hidden select-none">
         {payload.postMediaUrl ? (
-          <img
-            src={payload.postMediaUrl}
-            alt="TikTok video"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover"
-          />
+          <div className="absolute inset-0">
+            <EditableImage
+              componentId="tt-post-media"
+              src={payload.postMediaUrl}
+              alt="TikTok video"
+              onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+              className="w-full h-full"
+              imgClassName="w-full h-full object-cover"
+            />
+          </div>
         ) : style.wallpaperUrl ? (
           <img
             src={style.wallpaperUrl}
@@ -209,7 +252,18 @@ export function SocialPostRenderer({
             className="absolute inset-0 w-full h-full object-cover"
           />
         ) : (
-          <div className="absolute inset-0 bg-gradient-to-b from-slate-900 via-[#10131C] to-black" />
+          <div className="absolute inset-0 bg-gradient-to-b from-slate-900 via-[#10131C] to-black">
+            {editable && (
+              <EditableImage
+                componentId="tt-post-media"
+                src={undefined}
+                alt="TikTok video"
+                onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+                className="w-full h-full opacity-0 hover:opacity-100 transition-opacity"
+                placeholder="Upload background photo"
+              />
+            )}
+          </div>
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/40 pointer-events-none" />
 
@@ -218,9 +272,9 @@ export function SocialPostRenderer({
           <div className="px-4 pt-2.5 flex items-center justify-between text-[14px]">
             <span className="w-6" />
             <div className="flex items-center gap-4 font-semibold">
-              <span className="text-white/60">Following</span>
+              <LiveUiLabel labelKey="tt-tab-following" fallback="Following" className="text-white/60" />
               <span className="relative text-white pb-1">
-                For You
+                <LiveUiLabel labelKey="tt-tab-foryou" fallback="For You" />
                 <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-7 h-[2.5px] rounded-full bg-white" />
               </span>
             </div>
@@ -231,7 +285,9 @@ export function SocialPostRenderer({
         <div className="relative z-10 px-3.5 pb-3 flex items-end justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-2 pb-1">
             <div className="flex items-center gap-1 font-semibold text-[15px]">
-              <span className="truncate">@{getCharacterHandle(author, skin)}</span>
+              <span className="truncate">
+                @<LiveText value={getCharacterHandle(author, skin)} onCommit={(val) => author && onUpdateCharacter(author.id, { username: val })} />
+              </span>
               <VerifiedOrPrivateBadge
                 character={author}
                 isDark
@@ -239,13 +295,20 @@ export function SocialPostRenderer({
               />
             </div>
             <p className="text-[13.5px] leading-snug text-white/95 whitespace-pre-wrap break-words line-clamp-4">
-              {postBody}
+              <LiveText
+                componentId="tt-post-body"
+                value={postBody}
+                onCommit={(val) => onUpdatePayload({ postText: val })}
+                multiline
+              />
             </p>
             <div className="flex items-center gap-1.5 text-[12px] text-white/90">
               <TikTokNoteSvg className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {payload.storyMusicTrack || `original sound - ${author?.name || 'user'}`}
-              </span>
+              <LiveText
+                value={payload.storyMusicTrack || `original sound - ${author?.name || 'user'}`}
+                onCommit={(val) => onUpdatePayload({ storyMusicTrack: val })}
+                className="truncate"
+              />
             </div>
           </div>
 
@@ -259,38 +322,58 @@ export function SocialPostRenderer({
               </span>
             </div>
             <div className="flex flex-col items-center gap-0.5">
-              <Heart
-                className={`w-7 h-7 ${
-                  payload.postIsLiked ? 'fill-[#FE2C55] text-[#FE2C55]' : 'fill-white/90 text-white'
-                }`}
-                strokeWidth={1.85}
+              <button
+                type="button"
+                onClick={() => editable && onUpdatePayload({ postIsLiked: !payload.postIsLiked })}
+                className={editable ? 'cursor-pointer' : undefined}
+              >
+                <Heart
+                  className={`w-7 h-7 ${
+                    payload.postIsLiked ? 'fill-[#FE2C55] text-[#FE2C55]' : 'fill-white/90 text-white'
+                  }`}
+                  strokeWidth={1.85}
+                />
+              </button>
+              <LiveText
+                value={payload.postLikes || '1.4K'}
+                onCommit={(val) => onUpdatePayload({ postLikes: val })}
+                className="text-[11px] font-semibold tabular-nums"
               />
-              <span className="text-[11px] font-semibold tabular-nums">
-                {payload.postLikes || '1.4K'}
-              </span>
             </div>
             <div className="flex flex-col items-center gap-0.5">
               <MessageCircle className="w-7 h-7 fill-white/90 text-white" strokeWidth={1.85} />
-              <span className="text-[11px] font-semibold tabular-nums">
-                {payload.postRepliesCount || '58'}
-              </span>
+              <LiveText
+                value={payload.postRepliesCount || '58'}
+                onCommit={(val) => onUpdatePayload({ postRepliesCount: val })}
+                className="text-[11px] font-semibold tabular-nums"
+              />
             </div>
             <div className="flex flex-col items-center gap-0.5">
-              <Bookmark
-                className={`w-7 h-7 ${
-                  payload.postIsBookmarked ? 'fill-[#FACE15] text-[#FACE15]' : 'fill-white/90 text-white'
-                }`}
-                strokeWidth={1.85}
+              <button
+                type="button"
+                onClick={() => editable && onUpdatePayload({ postIsBookmarked: !payload.postIsBookmarked })}
+                className={editable ? 'cursor-pointer' : undefined}
+              >
+                <Bookmark
+                  className={`w-7 h-7 ${
+                    payload.postIsBookmarked ? 'fill-[#FACE15] text-[#FACE15]' : 'fill-white/90 text-white'
+                  }`}
+                  strokeWidth={1.85}
+                />
+              </button>
+              <LiveText
+                value={payload.postBookmarks || '120'}
+                onCommit={(val) => onUpdatePayload({ postBookmarks: val })}
+                className="text-[11px] font-semibold tabular-nums"
               />
-              <span className="text-[11px] font-semibold tabular-nums">
-                {payload.postBookmarks || '120'}
-              </span>
             </div>
             <div className={`flex flex-col items-center gap-0.5 ${isPrivatePost ? 'opacity-30' : ''}`}>
               <Share className="w-6 h-6 text-white" strokeWidth={1.85} />
-              <span className="text-[11px] font-semibold tabular-nums">
-                {payload.postReposts || '455'}
-              </span>
+              <LiveText
+                value={payload.postReposts || '455'}
+                onCommit={(val) => onUpdatePayload({ postReposts: val })}
+                className="text-[11px] font-semibold tabular-nums"
+              />
             </div>
             <div className="w-9 h-9 rounded-full bg-zinc-900 border-[6px] border-zinc-700 flex items-center justify-center">
               <Disc3 className="w-4 h-4 text-white/80" strokeWidth={1.85} />
@@ -319,7 +402,11 @@ export function SocialPostRenderer({
                 <AvatarCircle character={author} size={40} />
                 <div className="min-w-0">
                   <div className="font-semibold text-[15px] leading-tight flex items-center gap-1">
-                    <span className="truncate">{author?.displayName || author?.name || 'User'}</span>
+                    <LiveText
+                      value={author?.displayName || author?.name || 'User'}
+                      onCommit={(val) => author && onUpdateCharacter(author.id, { displayName: val })}
+                      className="truncate"
+                    />
                     <VerifiedOrPrivateBadge
                       character={author}
                       isDark={isDark}
@@ -331,9 +418,12 @@ export function SocialPostRenderer({
                       isDark ? 'text-[#B0B3B8]' : 'text-[#65676B]'
                     }`}
                   >
-                    <span>{payload.postTimestamp || '12:39 PM'}</span>
+                    <LiveText value={payload.postTimestamp || '12:39 PM'} onCommit={(val) => onUpdatePayload({ postTimestamp: val })} />
                     <span>·</span>
-                    <span>{payload.postLocation || (isPrivatePost ? 'Only me' : 'Public')}</span>
+                    <LiveText
+                      value={payload.postLocation || (isPrivatePost ? 'Only me' : 'Public')}
+                      onCommit={(val) => onUpdatePayload({ postLocation: val })}
+                    />
                     {isPrivatePost ? (
                       <Lock className="w-3 h-3 shrink-0 ml-0.5" strokeWidth={1.85} />
                     ) : (
@@ -348,14 +438,24 @@ export function SocialPostRenderer({
               />
             </div>
 
-            <p className={`${textClass} whitespace-pre-wrap break-words mb-3`}>{postBody}</p>
+            <p className={`${textClass} whitespace-pre-wrap break-words mb-3`}>
+              <LiveText
+                componentId="fb-post-body"
+                value={postBody}
+                onCommit={(val) => onUpdatePayload({ postText: val })}
+                multiline
+              />
+            </p>
 
-            {payload.postMediaUrl && (
-              <img
+            {(payload.postMediaUrl || editable) && (
+              <EditableImage
+                componentId="fb-post-media"
                 src={payload.postMediaUrl}
                 alt="Facebook post"
-                referrerPolicy="no-referrer"
-                className="w-full rounded-xl mb-3 max-h-64 object-cover"
+                onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+                className="w-full rounded-xl mb-3 overflow-hidden"
+                imgClassName="w-full max-h-64 object-cover"
+                placeholder="Add post photo"
               />
             )}
 
@@ -373,10 +473,18 @@ export function SocialPostRenderer({
                     <Heart className="w-2.5 h-2.5 fill-current" strokeWidth={1.85} />
                   </span>
                 </span>
-                <span className="tabular-nums">{payload.postLikes || '1.4K'}</span>
+                <LiveText
+                  value={payload.postLikes || '1.4K'}
+                  onCommit={(val) => onUpdatePayload({ postLikes: val })}
+                  className="tabular-nums"
+                />
               </span>
-              <span className="tabular-nums">
-                {payload.postRepliesCount || '58'} comments · {payload.postReposts || '45'} shares
+              <span className="tabular-nums flex items-center gap-1">
+                <LiveText value={payload.postRepliesCount || '58'} onCommit={(val) => onUpdatePayload({ postRepliesCount: val })} />
+                <LiveUiLabel labelKey="fb-comments-word" fallback="comments" />
+                <span>·</span>
+                <LiveText value={payload.postReposts || '45'} onCommit={(val) => onUpdatePayload({ postReposts: val })} />
+                <LiveUiLabel labelKey="fb-shares-word" fallback="shares" />
               </span>
             </div>
 
@@ -386,7 +494,8 @@ export function SocialPostRenderer({
               }`}
             >
               <div
-                className={`flex items-center justify-center gap-1.5 py-1.5 ${
+                onClick={() => editable && onUpdatePayload({ postIsLiked: !payload.postIsLiked })}
+                className={`flex items-center justify-center gap-1.5 py-1.5 ${editable ? 'cursor-pointer' : ''} ${
                   payload.postIsLiked ? 'text-[#1877F2]' : ''
                 }`}
               >
@@ -394,11 +503,11 @@ export function SocialPostRenderer({
                   className={`w-4 h-4 shrink-0 ${payload.postIsLiked ? 'fill-[#1877F2]' : ''}`}
                   strokeWidth={1.85}
                 />
-                <span>Like</span>
+                <LiveUiLabel labelKey="fb-btn-like" fallback="Like" />
               </div>
               <div className="flex items-center justify-center gap-1.5 py-1.5">
                 <MessageCircle className="w-4 h-4 shrink-0" strokeWidth={1.85} />
-                <span>Comment</span>
+                <LiveUiLabel labelKey="fb-btn-comment" fallback="Comment" />
               </div>
               <div
                 className={`flex items-center justify-center gap-1.5 py-1.5 ${
@@ -407,7 +516,7 @@ export function SocialPostRenderer({
                 aria-disabled={isPrivatePost || undefined}
               >
                 <Share className="w-4 h-4 shrink-0" strokeWidth={1.85} />
-                <span>Share</span>
+                <LiveUiLabel labelKey="fb-btn-share" fallback="Share" />
               </div>
             </div>
 
@@ -428,9 +537,14 @@ export function SocialPostRenderer({
                         }`}
                       >
                         <div className="font-semibold text-[12.5px]">
-                          {ra?.displayName || ra?.name}
+                          <LiveText
+                            value={ra?.displayName || ra?.name || 'User'}
+                            onCommit={(val) => ra && onUpdateCharacter(ra.id, { displayName: val })}
+                          />
                         </div>
-                        <p className="leading-snug break-words">{r.text}</p>
+                        <p className="leading-snug break-words">
+                          <LiveText value={r.text} onCommit={(val) => commitReply(r.id, val)} multiline />
+                        </p>
                       </div>
                     </div>
                   );
@@ -458,35 +572,42 @@ export function SocialPostRenderer({
           <div className="p-4">
             <div className="flex items-center gap-1.5 text-[12px] opacity-80 mb-2 flex-wrap">
               <AvatarCircle character={author} size={22} />
-              <span className="font-semibold">r/offmychest</span>
+              <LiveUiLabel labelKey="reddit-sub" fallback="r/offmychest" className="font-semibold" />
               <span>·</span>
-              <span>u/{getCharacterHandle(author, skin)}</span>
+              <span>
+                u/<LiveText value={getCharacterHandle(author, skin)} onCommit={(val) => author && onUpdateCharacter(author.id, { username: val })} />
+              </span>
               <VerifiedOrPrivateBadge
                 character={author}
                 isDark={isDark}
                 forcePrivate={isPrivatePost}
               />
               <span>·</span>
-              <span>{payload.postTimestamp}</span>
+              <LiveText value={payload.postTimestamp || '2h'} onCommit={(val) => onUpdatePayload({ postTimestamp: val })} />
             </div>
-            <p className="text-[16px] font-bold leading-snug mb-2">{postBody}</p>
-            {payload.postMediaUrl && (
-              <img
+            <p className="text-[16px] font-bold leading-snug mb-2">
+              <LiveText componentId="reddit-body" value={postBody} onCommit={(val) => onUpdatePayload({ postText: val })} multiline />
+            </p>
+            {(payload.postMediaUrl || editable) && (
+              <EditableImage
+                componentId="reddit-media"
                 src={payload.postMediaUrl}
                 alt="Reddit post media"
-                referrerPolicy="no-referrer"
-                className="w-full rounded-xl mb-3 max-h-64 object-cover border border-current/10"
+                onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+                className="w-full rounded-xl mb-3 overflow-hidden border border-current/10"
+                imgClassName="w-full max-h-64 object-cover"
+                placeholder="Add post photo"
               />
             )}
             <div className="flex items-center gap-4 text-[12.5px] opacity-80 pb-3 border-b border-current/10">
               <span className="inline-flex items-center gap-1 bg-current/10 px-2.5 py-1 rounded-full tabular-nums">
                 <ArrowUp className="w-3.5 h-3.5 text-[#FF4500] shrink-0" strokeWidth={1.85} />
-                {payload.postLikes || '2.4k'}
+                <LiveText value={payload.postLikes || '2.4k'} onCommit={(val) => onUpdatePayload({ postLikes: val })} />
                 <ArrowDown className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
               </span>
               <span className="inline-flex items-center gap-1 tabular-nums">
-                <MessageCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />{' '}
-                {payload.postRepliesCount || '84'}
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                <LiveText value={payload.postRepliesCount || '84'} onCommit={(val) => onUpdatePayload({ postRepliesCount: val })} />
               </span>
             </div>
             <div className="pt-3 space-y-2.5">
@@ -494,10 +615,23 @@ export function SocialPostRenderer({
                 const ra = characters.find((c) => c.id === r.authorId) || author;
                 return (
                   <div key={r.id} className="pl-3 border-l-2 border-slate-600/40">
-                    <div className="text-[11.5px] font-semibold opacity-75">
-                      u/{getCharacterHandle(ra, skin)} · {r.timestamp}
+                    <div className="text-[11.5px] font-semibold opacity-75 flex items-center gap-1">
+                      <span>
+                        u/<LiveText value={getCharacterHandle(ra, skin)} onCommit={(val) => ra && onUpdateCharacter(ra.id, { username: val })} />
+                      </span>
+                      <span>·</span>
+                      <LiveText
+                        value={r.timestamp}
+                        onCommit={(val) =>
+                          onUpdatePayload({
+                            postReplies: payload.postReplies.map((it) => (it.id === r.id ? { ...it, timestamp: val } : it)),
+                          })
+                        }
+                      />
                     </div>
-                    <p className="text-[13.5px] mt-0.5">{r.text}</p>
+                    <p className="text-[13.5px] mt-0.5">
+                      <LiveText value={r.text} onCommit={(val) => commitReply(r.id, val)} multiline />
+                    </p>
                   </div>
                 );
               })}
@@ -521,41 +655,45 @@ export function SocialPostRenderer({
               <div className="flex items-center gap-2">
                 <MoreHorizontal className="w-5 h-5 shrink-0" strokeWidth={1.85} />
                 <span className="px-4 py-1.5 rounded-full bg-[#E60023] text-white text-[13px] font-semibold">
-                  Save
+                  <LiveUiLabel labelKey="pin-save" fallback="Save" />
                 </span>
               </div>
             </div>
             <div className="rounded-3xl overflow-hidden bg-slate-100 dark:bg-zinc-900 mb-3">
-              {payload.postMediaUrl ? (
-                <img
-                  src={payload.postMediaUrl}
-                  alt="Pinterest pin"
-                  referrerPolicy="no-referrer"
-                  className="w-full max-h-80 object-cover"
-                />
-              ) : (
-                <div className="aspect-[3/4] flex items-center justify-center p-6 text-center text-sm opacity-60">
-                  {postBody}
-                </div>
-              )}
+              <EditableImage
+                componentId="pin-post-media"
+                src={payload.postMediaUrl}
+                alt="Pinterest pin"
+                onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+                className="w-full"
+                imgClassName="w-full max-h-80 object-cover"
+                placeholder="Upload pin photo"
+              />
             </div>
             <div className="flex items-center gap-2.5">
               <AvatarCircle character={author} size={34} />
               <div className="min-w-0">
                 <div className="text-[13.5px] font-semibold flex items-center gap-1">
-                  <span className="truncate">{author?.name}</span>
+                  <LiveText
+                    value={author?.name || 'User'}
+                    onCommit={(val) => author && onUpdateCharacter(author.id, { name: val })}
+                    className="truncate"
+                  />
                   <VerifiedOrPrivateBadge
                     character={author}
                     isDark={isDark}
                     forcePrivate={isPrivatePost}
                   />
                 </div>
-                <div className="text-[11.5px] opacity-65 tabular-nums">
-                  {payload.followersCount || '1.2K'} followers
+                <div className="text-[11.5px] opacity-65 tabular-nums flex items-center gap-1">
+                  <LiveText value={payload.followersCount || '1.2K'} onCommit={(val) => onUpdatePayload({ followersCount: val })} />
+                  <LiveUiLabel labelKey="pin-followers" fallback="followers" />
                 </div>
               </div>
             </div>
-            {payload.postMediaUrl && <p className="mt-2.5 text-[14px] leading-snug">{postBody}</p>}
+            <p className="mt-2.5 text-[14px] leading-snug">
+              <LiveText componentId="pin-body" value={postBody} onCommit={(val) => onUpdatePayload({ postText: val })} multiline />
+            </p>
           </div>
         </div>
       </SocialWallpaperFrame>
@@ -574,7 +712,10 @@ export function SocialPostRenderer({
               <div className="flex items-center gap-2 min-w-0">
                 <AvatarCircle character={author} size={32} />
                 <span className="font-bold text-[14px] truncate">
-                  {getCharacterHandle(author, skin)}
+                  <LiveText
+                    value={getCharacterHandle(author, skin)}
+                    onCommit={(val) => author && onUpdateCharacter(author.id, { username: val })}
+                  />
                 </span>
                 <VerifiedOrPrivateBadge
                   character={author}
@@ -582,22 +723,33 @@ export function SocialPostRenderer({
                   forcePrivate={isPrivatePost}
                 />
               </div>
-              <span className="text-[12px] font-semibold text-[#00B8FF] shrink-0">Follow</span>
+              <LiveUiLabel labelKey="tumblr-follow" fallback="Follow" className="text-[12px] font-semibold text-[#00B8FF] shrink-0" />
             </div>
-            {payload.postMediaUrl && (
-              <img
+            {(payload.postMediaUrl || editable) && (
+              <EditableImage
+                componentId="tumblr-media"
                 src={payload.postMediaUrl}
                 alt="Tumblr"
-                referrerPolicy="no-referrer"
-                className="w-full rounded-xl mb-3 max-h-64 object-cover"
+                onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+                className="w-full rounded-xl mb-3 overflow-hidden"
+                imgClassName="w-full max-h-64 object-cover"
+                placeholder="Add photo"
               />
             )}
-            <p className="text-[15px] leading-relaxed whitespace-pre-wrap">{postBody}</p>
-            <div className="mt-3 text-[12px] opacity-65">
-              #{payload.postLocation || 'au'} #storytelling
+            <p className="text-[15px] leading-relaxed whitespace-pre-wrap">
+              <LiveText componentId="tumblr-body" value={postBody} onCommit={(val) => onUpdatePayload({ postText: val })} multiline />
+            </p>
+            <div className="mt-3 text-[12px] opacity-65 flex items-center gap-2 flex-wrap">
+              <span>
+                #<LiveText value={payload.postLocation || 'au'} onCommit={(val) => onUpdatePayload({ postLocation: val })} />
+              </span>
+              <LiveUiLabel labelKey="tumblr-tag2" fallback="#storytelling" />
             </div>
             <div className="mt-3 pt-2.5 border-t border-current/10 flex items-center justify-between text-[13px] opacity-80">
-              <span className="font-semibold tabular-nums">{payload.postLikes || '1,402'} notes</span>
+              <span className="font-semibold tabular-nums flex items-center gap-1">
+                <LiveText value={payload.postLikes || '1,402'} onCommit={(val) => onUpdatePayload({ postLikes: val })} />
+                <LiveUiLabel labelKey="tumblr-notes" fallback="notes" />
+              </span>
               <div className="flex items-center gap-4">
                 <MessageCircle className="w-4 h-4 shrink-0" strokeWidth={1.85} />
                 <Repeat2
@@ -606,12 +758,18 @@ export function SocialPostRenderer({
                   }`}
                   strokeWidth={1.85}
                 />
-                <Heart
-                  className={`w-4 h-4 shrink-0 ${
-                    payload.postIsLiked ? 'fill-[#FF492F] text-[#FF492F]' : ''
-                  }`}
-                  strokeWidth={1.85}
-                />
+                <button
+                  type="button"
+                  onClick={() => editable && onUpdatePayload({ postIsLiked: !payload.postIsLiked })}
+                  className={editable ? 'cursor-pointer' : undefined}
+                >
+                  <Heart
+                    className={`w-4 h-4 shrink-0 ${
+                      payload.postIsLiked ? 'fill-[#FF492F] text-[#FF492F]' : ''
+                    }`}
+                    strokeWidth={1.85}
+                  />
+                </button>
               </div>
             </div>
           </div>
@@ -655,11 +813,11 @@ export function SocialPostRenderer({
           <div className="flex items-center gap-4">
             <ArrowLeft className="w-5 h-5 shrink-0" strokeWidth={1.85} />
             <span className="text-[17px] font-bold tracking-tight">
-              {isThreads ? 'Thread' : 'Post'}
+              <LiveUiLabel labelKey={isThreads ? 'threads-header' : 'x-header'} fallback={isThreads ? 'Thread' : 'Post'} />
             </span>
           </div>
           {isX && <XLogoSvg className="w-4 h-4 shrink-0 opacity-85" />}
-          {isBluesky && <span className="text-[12px] font-semibold text-[#0085FF]">Bluesky</span>}
+          {isBluesky && <LiveUiLabel labelKey="bsky-brand" fallback="Bluesky" className="text-[12px] font-semibold text-[#0085FF]" />}
         </div>
 
         {/* Main Post */}
@@ -672,8 +830,12 @@ export function SocialPostRenderer({
               }`}
             >
               <Repeat2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.1} />
-              <span className="truncate">
-                {reposter?.displayName || reposter?.name || 'Someone'} reposted
+              <span className="truncate flex items-center gap-1">
+                <LiveText
+                  value={reposter?.displayName || reposter?.name || 'Someone'}
+                  onCommit={(val) => reposter && onUpdateCharacter(reposter.id, { displayName: val })}
+                />
+                <LiveUiLabel labelKey="x-reposted-word" fallback="reposted" />
               </span>
             </div>
           )}
@@ -683,7 +845,11 @@ export function SocialPostRenderer({
               <AvatarCircle character={author} size={42} />
               <div className="min-w-0">
                 <div className="flex items-center gap-1 font-bold text-[15px] leading-tight">
-                  <span className="truncate">{author?.displayName || author?.name || 'Author'}</span>
+                  <LiveText
+                    value={author?.displayName || author?.name || 'Author'}
+                    onCommit={(val) => author && onUpdateCharacter(author.id, { displayName: val })}
+                    className="truncate"
+                  />
                   <VerifiedOrPrivateBadge
                     character={author}
                     isDark={isDark}
@@ -695,7 +861,7 @@ export function SocialPostRenderer({
                     isDark ? 'text-[#71767B]' : 'text-[#536471]'
                   }`}
                 >
-                  @{getCharacterHandle(author, skin)}
+                  @<LiveText value={getCharacterHandle(author, skin)} onCommit={(val) => author && onUpdateCharacter(author.id, { username: val })} />
                 </div>
               </div>
             </div>
@@ -706,15 +872,23 @@ export function SocialPostRenderer({
           </div>
 
           <p className="mt-3 text-[16.5px] leading-[1.42] whitespace-pre-wrap break-words">
-            {postBody}
+            <LiveText
+              componentId="x-post-body"
+              value={postBody}
+              onCommit={(val) => onUpdatePayload({ postText: val })}
+              multiline
+            />
           </p>
 
-          {payload.postMediaUrl && (
-            <img
+          {(payload.postMediaUrl || editable) && (
+            <EditableImage
+              componentId="x-post-media"
               src={payload.postMediaUrl}
               alt="Attached post media"
-              referrerPolicy="no-referrer"
-              className="mt-3 rounded-2xl w-full max-h-64 object-cover border border-current/10"
+              onChangeUrl={(url) => onUpdatePayload({ postMediaUrl: url })}
+              className="mt-3 rounded-2xl w-full overflow-hidden border border-current/10"
+              imgClassName="w-full max-h-64 object-cover"
+              placeholder="Add attachment image"
             />
           )}
 
@@ -728,7 +902,7 @@ export function SocialPostRenderer({
                     : 'border-slate-200 bg-slate-50 text-[#536471]'
                 }`}
               >
-                This post is unavailable.
+                <LiveUiLabel labelKey="x-quote-unavail" fallback="This post is unavailable." />
               </div>
             ) : (
               <div
@@ -739,9 +913,11 @@ export function SocialPostRenderer({
                 <div className="p-3">
                   <div className="flex items-center gap-1.5 text-[13.5px] leading-tight min-w-0">
                     <AvatarCircle character={quoteAuthor} size={20} />
-                    <span className="font-bold truncate">
-                      {quoteAuthor?.displayName || quoteAuthor?.name || 'Author'}
-                    </span>
+                    <LiveText
+                      value={quoteAuthor?.displayName || quoteAuthor?.name || 'Author'}
+                      onCommit={(val) => quoteAuthor && onUpdateCharacter(quoteAuthor.id, { displayName: val })}
+                      className="font-bold truncate"
+                    />
                     {payload.xQuoteOriginalVerified && (
                       <BadgeCheck
                         className="w-3.5 h-3.5 text-[#1D9BF0] shrink-0"
@@ -763,32 +939,37 @@ export function SocialPostRenderer({
                         isDark ? 'text-[#71767B]' : 'text-[#536471]'
                       }`}
                     >
-                      @{getCharacterHandle(quoteAuthor, 'x-post')}
+                      @<LiveText value={getCharacterHandle(quoteAuthor, 'x-post')} onCommit={(val) => quoteAuthor && onUpdateCharacter(quoteAuthor.id, { username: val })} />
                     </span>
                     {payload.xQuoteOriginalTime && (
                       <span
-                        className={`shrink-0 ${
+                        className={`shrink-0 flex items-center gap-0.5 ${
                           isDark ? 'text-[#71767B]' : 'text-[#536471]'
                         }`}
                       >
-                        · {payload.xQuoteOriginalTime}
+                        · <LiveText value={payload.xQuoteOriginalTime} onCommit={(val) => onUpdatePayload({ xQuoteOriginalTime: val })} />
                       </span>
                     )}
                   </div>
-                  {payload.xQuoteOriginalText && (
+                  {(payload.xQuoteOriginalText || editable) && (
                     <p className="mt-1.5 text-[14px] leading-[1.38] whitespace-pre-wrap break-words">
-                      {payload.xQuoteOriginalText}
+                      <LiveText
+                        value={payload.xQuoteOriginalText || 'Quoted post text'}
+                        onCommit={(val) => onUpdatePayload({ xQuoteOriginalText: val })}
+                        multiline
+                      />
                     </p>
                   )}
                 </div>
-                {payload.xQuoteOriginalImageUrl && (
-                  <img
+                {(payload.xQuoteOriginalImageUrl || editable) && (
+                  <EditableImage
+                    componentId="x-quote-media"
                     src={payload.xQuoteOriginalImageUrl}
                     alt="Quoted post media"
-                    referrerPolicy="no-referrer"
-                    className={`w-full max-h-56 object-cover border-t ${
-                      isDark ? 'border-zinc-800' : 'border-slate-200'
-                    }`}
+                    onChangeUrl={(url) => onUpdatePayload({ xQuoteOriginalImageUrl: url })}
+                    className={`w-full border-t ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}
+                    imgClassName="w-full max-h-56 object-cover"
+                    placeholder="Add quote media"
                   />
                 )}
               </div>
@@ -800,15 +981,17 @@ export function SocialPostRenderer({
               isDark ? 'text-[#71767B]' : 'text-[#536471]'
             }`}
           >
-            <span>{payload.postTimestamp || '12:39 PM'}</span>
+            <LiveText value={payload.postTimestamp || '12:39 PM'} onCommit={(val) => onUpdatePayload({ postTimestamp: val })} />
             <span className="mx-1.5">·</span>
-            <span>{payload.postDate || '8/21/26'}</span>
+            <LiveText value={payload.postDate || '8/21/26'} onCommit={(val) => onUpdatePayload({ postDate: val })} />
             {payload.postViews && (
               <>
                 <span className="mx-1.5">·</span>
-                <span className={isDark ? 'text-[#E7E9EA] font-semibold' : 'text-[#0F1419] font-semibold'}>
-                  {payload.postViews}
-                </span>
+                <LiveText
+                  value={payload.postViews}
+                  onCommit={(val) => onUpdatePayload({ postViews: val })}
+                  className={isDark ? 'text-[#E7E9EA] font-semibold' : 'text-[#0F1419] font-semibold'}
+                />
               </>
             )}
           </div>
@@ -823,7 +1006,9 @@ export function SocialPostRenderer({
           >
             <div className="flex items-center gap-1.5">
               <MessageCircle className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
-              {payload.postRepliesCount && <span>{payload.postRepliesCount}</span>}
+              {payload.postRepliesCount && (
+                <LiveText value={payload.postRepliesCount} onCommit={(val) => onUpdatePayload({ postRepliesCount: val })} />
+              )}
             </div>
             <div
               className={`flex items-center gap-1.5 ${
@@ -835,31 +1020,53 @@ export function SocialPostRenderer({
               }`}
               aria-disabled={isPrivatePost || undefined}
             >
-              <Repeat2 className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
-              {payload.postReposts && <span>{payload.postReposts}</span>}
+              <button
+                type="button"
+                onClick={() => editable && !isPrivatePost && onUpdatePayload({ postIsReposted: !payload.postIsReposted })}
+                className={editable && !isPrivatePost ? 'cursor-pointer' : undefined}
+              >
+                <Repeat2 className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
+              </button>
+              {payload.postReposts && (
+                <LiveText value={payload.postReposts} onCommit={(val) => onUpdatePayload({ postReposts: val })} />
+              )}
             </div>
             <div
               className={`flex items-center gap-1.5 ${
                 payload.postIsLiked ? 'text-[#F91880] font-medium' : ''
               }`}
             >
-              <Heart
-                className={`w-[18px] h-[18px] shrink-0 ${
-                  payload.postIsLiked ? 'fill-[#F91880] text-[#F91880]' : ''
-                }`}
-                strokeWidth={1.85}
-              />
-              {payload.postLikes && <span>{payload.postLikes}</span>}
+              <button
+                type="button"
+                onClick={() => editable && onUpdatePayload({ postIsLiked: !payload.postIsLiked })}
+                className={editable ? 'cursor-pointer' : undefined}
+              >
+                <Heart
+                  className={`w-[18px] h-[18px] shrink-0 ${
+                    payload.postIsLiked ? 'fill-[#F91880] text-[#F91880]' : ''
+                  }`}
+                  strokeWidth={1.85}
+                />
+              </button>
+              {payload.postLikes && (
+                <LiveText value={payload.postLikes} onCommit={(val) => onUpdatePayload({ postLikes: val })} />
+              )}
             </div>
             {isThreads ? (
               <IgSendPlaneSvg className="w-[18px] h-[18px] shrink-0" />
             ) : (
-              <Bookmark
-                className={`w-[18px] h-[18px] shrink-0 ${
-                  payload.postIsBookmarked ? 'fill-[#1D9BF0] text-[#1D9BF0]' : ''
-                }`}
-                strokeWidth={1.85}
-              />
+              <button
+                type="button"
+                onClick={() => editable && onUpdatePayload({ postIsBookmarked: !payload.postIsBookmarked })}
+                className={editable ? 'cursor-pointer' : undefined}
+              >
+                <Bookmark
+                  className={`w-[18px] h-[18px] shrink-0 ${
+                    payload.postIsBookmarked ? 'fill-[#1D9BF0] text-[#1D9BF0]' : ''
+                  }`}
+                  strokeWidth={1.85}
+                />
+              </button>
             )}
             <Share className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
           </div>
@@ -891,19 +1098,29 @@ export function SocialPostRenderer({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1 text-[14px] leading-tight">
-                      <span className="font-bold truncate">
-                        {replyAuthor?.displayName || replyAuthor?.name}
-                      </span>
+                      <LiveText
+                        value={replyAuthor?.displayName || replyAuthor?.name || 'Author'}
+                        onCommit={(val) => replyAuthor && onUpdateCharacter(replyAuthor.id, { displayName: val })}
+                        className="font-bold truncate"
+                      />
                       <VerifiedOrPrivateBadge character={replyAuthor} isDark={isDark} />
                       <span
                         className={`truncate ${
                           isDark ? 'text-[#71767B]' : 'text-[#536471]'
                         }`}
                       >
-                        @{getCharacterHandle(replyAuthor, skin)}
+                        @<LiveText value={getCharacterHandle(replyAuthor, skin)} onCommit={(val) => replyAuthor && onUpdateCharacter(replyAuthor.id, { username: val })} />
                       </span>
                       <span className={isDark ? 'text-[#71767B]' : 'text-[#536471]'}>
-                        · {reply.timestamp}
+                        ·{' '}
+                        <LiveText
+                          value={reply.timestamp}
+                          onCommit={(val) =>
+                            onUpdatePayload({
+                              postReplies: payload.postReplies.map((it) => (it.id === reply.id ? { ...it, timestamp: val } : it)),
+                            })
+                          }
+                        />
                       </span>
                     </div>
                     {!isThreads && (
@@ -912,21 +1129,27 @@ export function SocialPostRenderer({
                           isDark ? 'text-[#71767B]' : 'text-[#536471]'
                         }`}
                       >
-                        Replying to{' '}
+                        <LiveUiLabel labelKey="x-replying-to" fallback="Replying to" />{' '}
                         <span className={isBluesky ? 'text-[#0085FF]' : 'text-[#1D9BF0]'}>
                           @{getCharacterHandle(author, skin)}
                         </span>
                       </div>
                     )}
                     <p className="text-[14.5px] mt-1 leading-snug whitespace-pre-wrap break-words">
-                      {reply.text}
+                      <LiveText value={reply.text} onCommit={(val) => commitReply(reply.id, val)} multiline />
                     </p>
                     {reply.mediaUrl && (
-                      <img
+                      <EditableImage
+                        componentId={`reply-media-${reply.id}`}
                         src={reply.mediaUrl}
                         alt="Reply media"
-                        referrerPolicy="no-referrer"
-                        className="mt-2 rounded-xl w-full max-h-52 object-cover border border-current/10"
+                        onChangeUrl={(url) =>
+                          onUpdatePayload({
+                            postReplies: payload.postReplies.map((it) => (it.id === reply.id ? { ...it, mediaUrl: url } : it)),
+                          })
+                        }
+                        className="mt-2 rounded-xl w-full overflow-hidden border border-current/10"
+                        imgClassName="w-full max-h-52 object-cover"
                       />
                     )}
                     <div

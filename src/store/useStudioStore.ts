@@ -1,7 +1,10 @@
 import { create } from 'zustand';
 import {
   Character,
+  ComponentTransformStyle,
   MediaAsset,
+  OverlayElement,
+  OverlayElementType,
   Panel,
   PanelCategory,
   PanelPayload,
@@ -65,6 +68,7 @@ interface StudioState {
   assets: MediaAsset[];
   activeProjectId: string;
   selectedPanelIds: string[];
+  selectedComponentId: string | null;
 
   // Canvas viewport
   zoom: number;
@@ -181,12 +185,32 @@ interface StudioState {
   togglePinFolder: (folderId: string) => void;
   deleteFolder: (folderId: string) => void;
 
-  // Panels
+  // Panels & Component Layers
   selectPanel: (panelId: string, multi?: boolean) => void;
+  setSelectedComponentId: (componentId: string | null) => void;
   addPanel: (category?: PanelCategory, skin?: string, coords?: { x: number; y: number }) => string;
   updatePanel: (panelId: string, patch: Partial<Panel>, recordHistory?: boolean) => void;
   updatePanelPayload: (panelId: string, patch: Partial<PanelPayload>, recordHistory?: boolean) => void;
   updatePanelStyle: (panelId: string, patch: Partial<PanelStyleSettings>, recordHistory?: boolean) => void;
+  updateComponentStyle: (
+    panelId: string,
+    componentId: string,
+    patch: Partial<ComponentTransformStyle>,
+    recordHistory?: boolean
+  ) => void;
+  addOverlayElement: (panelId: string, type: OverlayElementType) => string;
+  updateOverlayElement: (
+    panelId: string,
+    elementId: string,
+    patch: Partial<OverlayElement>,
+    recordHistory?: boolean
+  ) => void;
+  duplicateOverlayElement: (panelId: string, elementId: string) => void;
+  deleteOverlayElement: (panelId: string, elementId: string) => void;
+  groupSelectedPanels: () => void;
+  ungroupPanel: (panelId: string) => void;
+  bringPanelForward: (panelId: string) => void;
+  sendPanelBackward: (panelId: string) => void;
   duplicatePanel: (panelId: string) => void;
   deletePanel: (panelId: string) => void;
   reorderPanels: (sourceId: string, targetId: string) => void;
@@ -443,6 +467,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   assets: SEED_ASSETS,
   activeProjectId: SEED_PROJECTS[0].id,
   selectedPanelIds: [SEED_PROJECTS[0].panels[0].id],
+  selectedComponentId: null,
 
   zoom: 0.9,
   panX: 40,
@@ -1223,15 +1248,24 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   selectPanel: (panelId, multi = false) => {
     set((s) => {
-      if (!multi) return { selectedPanelIds: [panelId] };
+      if (!multi) {
+        const same = s.selectedPanelIds.length === 1 && s.selectedPanelIds[0] === panelId;
+        return {
+          selectedPanelIds: [panelId],
+          selectedComponentId: same ? s.selectedComponentId : null,
+        };
+      }
       const exists = s.selectedPanelIds.includes(panelId);
       return {
         selectedPanelIds: exists
           ? s.selectedPanelIds.filter((id) => id !== panelId)
           : [...s.selectedPanelIds, panelId],
+        selectedComponentId: null,
       };
     });
   },
+
+  setSelectedComponentId: (selectedComponentId) => set({ selectedComponentId }),
 
   addPanel: (category = 'chat', skin = 'imessage', coords) => {
     const s = get();
@@ -1261,7 +1295,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       hidden: false,
       appearance: tmpl.defaultAppearance,
       payload: createDefaultPayload(charA, charB),
-      style: createDefaultStyle(),
+      style: {
+        ...createDefaultStyle(),
+        ...(tmpl.category === 'story' || tmpl.category === 'story-notes'
+          ? { showStatusBar: true, showBottomPanel: true }
+          : {}),
+        zIndex: idx + 1,
+      },
       createdAt: now,
       updatedAt: now,
     };
@@ -1283,6 +1323,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return {
         projects,
         selectedPanelIds: nextSelected,
+        selectedComponentId: null,
         dirtyProjectIds,
         past: [...state.past.slice(-24), snapshot],
         future: [],
@@ -1347,6 +1388,182 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       { style: { ...panel.style, ...patch } },
       recordHistory
     );
+  },
+
+  updateComponentStyle: (panelId, componentId, patch, recordHistory = true) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!panel) return;
+    const prevMap = panel.style.componentStyles || {};
+    const prevEntry = prevMap[componentId] || {};
+    get().updatePanelStyle(
+      panelId,
+      {
+        componentStyles: {
+          ...prevMap,
+          [componentId]: { ...prevEntry, ...patch },
+        },
+      },
+      recordHistory
+    );
+  },
+
+  addOverlayElement: (panelId, type) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!panel) return '';
+    const existing = panel.payload.overlayElements || [];
+    const offset = (existing.length % 5) * 18;
+    const id = uid('ov');
+
+    const defaultsByType: Record<OverlayElementType, Partial<OverlayElement>> = {
+      text: { text: 'Tap to edit text', fontSize: 18, textColor: '#FFFFFF', bgColor: 'rgba(15,23,42,0.72)', width: 190 },
+      sticker: { text: 'MIDNIGHT MOOD', emoji: '✨', bgColor: '#FFFFFF', textColor: '#0F172A', width: 170 },
+      emoji: { emoji: '❤️‍🔥', fontSize: 42, width: 64, height: 64 },
+      gif: { text: 'GIF', label: 'late night vibe', bgColor: '#0F172A', textColor: '#38BDF8', width: 160, height: 110 },
+      image: { label: 'Photo Sticker', bgColor: '#1E293B', textColor: '#FFFFFF', width: 160, height: 120 },
+      video: { label: 'CLIP 00:14', bgColor: '#0F172A', textColor: '#FFFFFF', width: 170, height: 115 },
+      audio: { label: 'Voice Note', text: '0:24', bgColor: '#0EA5E9', textColor: '#FFFFFF', width: 190 },
+      poll: { prompt: 'still awake?', optionA: 'Yes', optionB: 'Barely', bgColor: '#FFFFFF', textColor: '#0F172A', width: 230 },
+      slider: { prompt: 'vibe check', sliderEmoji: '🔥', sliderValue: 75, bgColor: '#FFFFFF', textColor: '#0F172A', width: 220 },
+      question: { prompt: 'Ask me anything', text: 'Type something...', bgColor: '#FFFFFF', textColor: '#0F172A', width: 220 },
+      mention: { text: '@keon.h', bgColor: 'rgba(255,255,255,0.92)', textColor: '#E1306C', width: 130 },
+      hashtag: { text: '#auverse', bgColor: 'rgba(56,189,248,0.2)', textColor: '#38BDF8', width: 125 },
+      link: { label: 'Read More', url: 'auverse.studio', bgColor: '#FFFFFF', textColor: '#007AFF', width: 165 },
+      countdown: { prompt: 'Midnight Drop', targetTime: '04h : 12m', bgColor: '#111827', textColor: '#FFFFFF', width: 210 },
+      location: { text: 'NORTH CAMPUS', bgColor: 'rgba(15,23,42,0.82)', textColor: '#FFFFFF', width: 170 },
+      'music-sticker': { musicTitle: 'About You', musicArtist: 'The 1975', bgColor: 'rgba(15,23,42,0.88)', textColor: '#FFFFFF', width: 205 },
+      'music-card': { musicTitle: 'Oceans & Engines', musicArtist: 'NIKI', musicProgress: 60, bgColor: '#18181B', textColor: '#FFFFFF', width: 235 },
+      lyrics: { musicLyrics: 'do you think i have forgotten about you?', bgColor: 'rgba(0,0,0,0.65)', textColor: '#FFFFFF', width: 240 },
+      volume: { volumeLevel: 76, bgColor: 'rgba(15,23,42,0.85)', textColor: '#FFFFFF', width: 130 },
+      button: { label: 'Tap Action', bgColor: '#38BDF8', textColor: '#0F172A', width: 140 },
+      badge: { label: 'FEATURED', bgColor: '#FE2C55', textColor: '#FFFFFF', width: 120 },
+    };
+
+    const newElement: OverlayElement = {
+      id,
+      type,
+      x: 42 + offset,
+      y: 120 + offset,
+      rotation: 0,
+      zIndex: existing.length + 20,
+      opacity: 100,
+      blur: 0,
+      shadow: 'elevated',
+      animation: 'none',
+      locked: false,
+      hidden: false,
+      ...defaultsByType[type],
+    };
+
+    get().updatePanelPayload(panelId, {
+      overlayElements: [...existing, newElement],
+    });
+    set({ selectedComponentId: `ov:${id}` });
+    return id;
+  },
+
+  updateOverlayElement: (panelId, elementId, patch, recordHistory = true) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!panel) return;
+    const list = panel.payload.overlayElements || [];
+    const next = list.map((el) => (el.id === elementId ? { ...el, ...patch } : el));
+    get().updatePanelPayload(panelId, { overlayElements: next }, recordHistory);
+  },
+
+  duplicateOverlayElement: (panelId, elementId) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!panel) return;
+    const list = panel.payload.overlayElements || [];
+    const target = list.find((el) => el.id === elementId);
+    if (!target) return;
+    const newId = uid('ov');
+    const copy: OverlayElement = {
+      ...JSON.parse(JSON.stringify(target)),
+      id: newId,
+      x: (target.x || 0) + 18,
+      y: (target.y || 0) + 18,
+      zIndex: (target.zIndex || 20) + 1,
+    };
+    get().updatePanelPayload(panelId, { overlayElements: [...list, copy] });
+    set({ selectedComponentId: `ov:${newId}` });
+  },
+
+  deleteOverlayElement: (panelId, elementId) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!panel) return;
+    const list = (panel.payload.overlayElements || []).filter((el) => el.id !== elementId);
+    get().updatePanelPayload(panelId, { overlayElements: list });
+    if (get().selectedComponentId === `ov:${elementId}`) {
+      set({ selectedComponentId: null });
+    }
+  },
+
+  groupSelectedPanels: () => {
+    const state = get();
+    if (state.selectedPanelIds.length < 2) return;
+    const proj = state.projects.find((p) => p.id === state.activeProjectId);
+    if (!proj) return;
+    const groupId = uid('grp');
+    const now = nextTimestampAfter(proj.updatedAt);
+    const snapshot: HistorySnapshot = {
+      panels: JSON.parse(JSON.stringify(proj.panels)),
+      characters: JSON.parse(JSON.stringify(proj.characters)),
+    };
+    const selectedSet = new Set(state.selectedPanelIds);
+    set((s) => {
+      const projects = s.projects.map((p) =>
+        p.id === proj.id
+          ? {
+              ...p,
+              updatedAt: now,
+              panels: p.panels.map((pan) =>
+                selectedSet.has(pan.id)
+                  ? { ...pan, style: { ...pan.style, groupId }, updatedAt: now }
+                  : pan
+              ),
+            }
+          : p
+      );
+      const dirtyProjectIds = addUnique(s.dirtyProjectIds, proj.id);
+      persistLocal({ ...s, projects, dirtyProjectIds });
+      return {
+        projects,
+        dirtyProjectIds,
+        past: [...s.past.slice(-24), snapshot],
+        future: [],
+        lastSavedAt: now,
+      };
+    });
+    get().pushToast({ type: 'success', title: `Grouped ${state.selectedPanelIds.length} panels` });
+  },
+
+  ungroupPanel: (panelId) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!panel?.style.groupId) return;
+    get().updatePanelStyle(panelId, { groupId: '' });
+    get().pushToast({ type: 'info', title: 'Panel ungrouped' });
+  },
+
+  bringPanelForward: (panelId) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!proj || !panel) return;
+    const maxZ = Math.max(1, ...proj.panels.map((p) => p.style.zIndex ?? p.order + 1));
+    const currentZ = panel.style.zIndex ?? panel.order + 1;
+    get().updatePanelStyle(panelId, { zIndex: Math.max(currentZ + 1, maxZ + 1) });
+  },
+
+  sendPanelBackward: (panelId) => {
+    const proj = get().projects.find((p) => p.id === get().activeProjectId);
+    const panel = proj?.panels.find((pan) => pan.id === panelId);
+    if (!panel) return;
+    const currentZ = panel.style.zIndex ?? panel.order + 1;
+    get().updatePanelStyle(panelId, { zIndex: Math.max(0, currentZ - 1) });
   },
 
   duplicatePanel: (panelId) => {
@@ -1773,6 +1990,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         postText: applyReplace(pan.payload.postText),
         postLocation: applyReplace(pan.payload.postLocation),
         storyCaption: applyReplace(pan.payload.storyCaption),
+        storyMusicTrack: applyReplace(pan.payload.storyMusicTrack),
+        storyMusicArtist: pan.payload.storyMusicArtist ? applyReplace(pan.payload.storyMusicArtist) : pan.payload.storyMusicArtist,
+        storyLyrics: pan.payload.storyLyrics ? applyReplace(pan.payload.storyLyrics) : pan.payload.storyLyrics,
+        storyLocation: pan.payload.storyLocation ? applyReplace(pan.payload.storyLocation) : pan.payload.storyLocation,
+        storyMentions: pan.payload.storyMentions ? applyReplace(pan.payload.storyMentions) : pan.payload.storyMentions,
+        storyHashtags: pan.payload.storyHashtags ? applyReplace(pan.payload.storyHashtags) : pan.payload.storyHashtags,
+        storyLinkLabel: pan.payload.storyLinkLabel ? applyReplace(pan.payload.storyLinkLabel) : pan.payload.storyLinkLabel,
+        storyCountdownTitle: pan.payload.storyCountdownTitle ? applyReplace(pan.payload.storyCountdownTitle) : pan.payload.storyCountdownTitle,
+        storyEmojiSliderPrompt: pan.payload.storyEmojiSliderPrompt ? applyReplace(pan.payload.storyEmojiSliderPrompt) : pan.payload.storyEmojiSliderPrompt,
         storyStickerPrompt: applyReplace(pan.payload.storyStickerPrompt),
         storyStickerOptionA: applyReplace(pan.payload.storyStickerOptionA),
         storyStickerOptionB: applyReplace(pan.payload.storyStickerOptionB),
@@ -1780,10 +2006,33 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         noteTitle: applyReplace(pan.payload.noteTitle),
         noteBody: applyReplace(pan.payload.noteBody),
         noteAuthor: applyReplace(pan.payload.noteAuthor),
+        noteTimestamp: pan.payload.noteTimestamp ? applyReplace(pan.payload.noteTimestamp) : pan.payload.noteTimestamp,
+        noteMood: pan.payload.noteMood ? applyReplace(pan.payload.noteMood) : pan.payload.noteMood,
+        noteMentions: pan.payload.noteMentions ? applyReplace(pan.payload.noteMentions) : pan.payload.noteMentions,
+        noteHashtags: pan.payload.noteHashtags ? applyReplace(pan.payload.noteHashtags) : pan.payload.noteHashtags,
+        noteMusicTitle: pan.payload.noteMusicTitle ? applyReplace(pan.payload.noteMusicTitle) : pan.payload.noteMusicTitle,
+        noteMusicArtist: pan.payload.noteMusicArtist ? applyReplace(pan.payload.noteMusicArtist) : pan.payload.noteMusicArtist,
+        noteMusicLyrics: pan.payload.noteMusicLyrics ? applyReplace(pan.payload.noteMusicLyrics) : pan.payload.noteMusicLyrics,
+        mediaTrackTitle: applyReplace(pan.payload.mediaTrackTitle),
+        mediaArtist: applyReplace(pan.payload.mediaArtist),
+        mediaSubtitle: pan.payload.mediaSubtitle ? applyReplace(pan.payload.mediaSubtitle) : pan.payload.mediaSubtitle,
+        mediaHost: pan.payload.mediaHost ? applyReplace(pan.payload.mediaHost) : pan.payload.mediaHost,
+        browserTitle: pan.payload.browserTitle ? applyReplace(pan.payload.browserTitle) : pan.payload.browserTitle,
+        browserUrl: pan.payload.browserUrl ? applyReplace(pan.payload.browserUrl) : pan.payload.browserUrl,
+        browserPageBody: pan.payload.browserPageBody ? applyReplace(pan.payload.browserPageBody) : pan.payload.browserPageBody,
+        searchQuery: applyReplace(pan.payload.searchQuery),
+        alarmLabel: pan.payload.alarmLabel ? applyReplace(pan.payload.alarmLabel) : pan.payload.alarmLabel,
+        timerLabel: pan.payload.timerLabel ? applyReplace(pan.payload.timerLabel) : pan.payload.timerLabel,
+        focusName: pan.payload.focusName ? applyReplace(pan.payload.focusName) : pan.payload.focusName,
         emailFrom: applyReplace(pan.payload.emailFrom),
         emailTo: applyReplace(pan.payload.emailTo),
         emailSubject: applyReplace(pan.payload.emailSubject),
         emailBody: applyReplace(pan.payload.emailBody),
+        uiLabels: pan.payload.uiLabels
+          ? Object.fromEntries(
+              Object.entries(pan.payload.uiLabels).map(([k, v]) => [k, applyReplace(v)])
+            )
+          : pan.payload.uiLabels,
         messages: (pan.payload.messages || []).map((m) => ({
           ...m,
           text: applyReplace(m.text),
@@ -1797,6 +2046,26 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ...item,
           text: applyReplace(item.text),
         })),
+        noteReplies: (pan.payload.noteReplies || []).map((nr) => ({
+          ...nr,
+          author: applyReplace(nr.author),
+          text: applyReplace(nr.text),
+          time: applyReplace(nr.time),
+        })),
+        ...(pan.payload.noteEntries
+          ? {
+              noteEntries: pan.payload.noteEntries.map((ne) => ({
+                ...ne,
+                username: ne.username ? applyReplace(ne.username) : ne.username,
+                timestamp: ne.timestamp ? applyReplace(ne.timestamp) : ne.timestamp,
+                content: applyReplace(ne.content),
+                audienceLabel: ne.audienceLabel ? applyReplace(ne.audienceLabel) : ne.audienceLabel,
+                musicTitle: ne.musicTitle ? applyReplace(ne.musicTitle) : ne.musicTitle,
+                musicArtist: ne.musicArtist ? applyReplace(ne.musicArtist) : ne.musicArtist,
+                mood: ne.mood ? applyReplace(ne.mood) : ne.mood,
+              })),
+            }
+          : {}),
         inboxItems: (pan.payload.inboxItems || []).map((item) => ({
           ...item,
           preview: applyReplace(item.preview),
@@ -1804,13 +2073,99 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         })),
         notifications: (pan.payload.notifications || []).map((n) => ({
           ...n,
+          app: applyReplace(n.app),
           title: applyReplace(n.title),
           body: applyReplace(n.body),
+          senderName: n.senderName ? applyReplace(n.senderName) : n.senderName,
+          replyPlaceholder: n.replyPlaceholder ? applyReplace(n.replyPlaceholder) : n.replyPlaceholder,
+          quickReplies: n.quickReplies ? n.quickReplies.map((qr) => applyReplace(qr)) : n.quickReplies,
+          calendarDate: n.calendarDate ? applyReplace(n.calendarDate) : n.calendarDate,
+          calendarTime: n.calendarTime ? applyReplace(n.calendarTime) : n.calendarTime,
+          calendarLocation: n.calendarLocation ? applyReplace(n.calendarLocation) : n.calendarLocation,
+          subItems: n.subItems
+            ? n.subItems.map((si) => ({
+                ...si,
+                title: applyReplace(si.title),
+                body: applyReplace(si.body),
+                time: applyReplace(si.time),
+              }))
+            : n.subItems,
         })),
         searchResults: (pan.payload.searchResults || []).map((sr) => ({
           ...sr,
           title: applyReplace(sr.title),
+          url: applyReplace(sr.url),
           snippet: applyReplace(sr.snippet),
+        })),
+        mediaChapters: (pan.payload.mediaChapters || []).map((mc) => ({
+          ...mc,
+          title: applyReplace(mc.title),
+          time: applyReplace(mc.time),
+        })),
+        mediaGalleryImages: (pan.payload.mediaGalleryImages || []).map((mg) => ({
+          ...mg,
+          caption: applyReplace(mg.caption),
+          date: applyReplace(mg.date),
+        })),
+        mediaLiveChat: (pan.payload.mediaLiveChat || []).map((lc) => ({
+          ...lc,
+          user: applyReplace(lc.user),
+          text: applyReplace(lc.text),
+        })),
+        mediaTracks: (pan.payload.mediaTracks || []).map((mt) => ({
+          ...mt,
+          title: applyReplace(mt.title),
+          plays: mt.plays ? applyReplace(mt.plays) : mt.plays,
+        })),
+        browserTabs: (pan.payload.browserTabs || []).map((bt) => ({
+          ...bt,
+          title: applyReplace(bt.title),
+          url: applyReplace(bt.url),
+        })),
+        browserBookmarks: (pan.payload.browserBookmarks || []).map((bm) => ({
+          ...bm,
+          label: applyReplace(bm.label),
+          url: applyReplace(bm.url),
+        })),
+        browserSuggestions: (pan.payload.browserSuggestions || []).map((bs) => applyReplace(bs)),
+        browserDownloads: (pan.payload.browserDownloads || []).map((bd) => ({
+          ...bd,
+          filename: applyReplace(bd.filename),
+          status: applyReplace(bd.status),
+        })),
+        browserHistory: (pan.payload.browserHistory || []).map((bh) => ({
+          ...bh,
+          title: applyReplace(bh.title),
+          url: applyReplace(bh.url),
+          time: applyReplace(bh.time),
+        })),
+        liveActivities: (pan.payload.liveActivities || []).map((la) => ({
+          ...la,
+          app: applyReplace(la.app),
+          title: applyReplace(la.title),
+          subtitle: applyReplace(la.subtitle),
+          badge: applyReplace(la.badge),
+        })),
+        quickToggles: (pan.payload.quickToggles || []).map((qt) => ({
+          ...qt,
+          label: applyReplace(qt.label),
+          sub: qt.sub ? applyReplace(qt.sub) : qt.sub,
+        })),
+        lockWidgets: (pan.payload.lockWidgets || []).map((lw) => ({
+          ...lw,
+          label: applyReplace(lw.label),
+          value: applyReplace(lw.value),
+        })),
+        overlayElements: (pan.payload.overlayElements || []).map((ov) => ({
+          ...ov,
+          text: ov.text ? applyReplace(ov.text) : ov.text,
+          prompt: ov.prompt ? applyReplace(ov.prompt) : ov.prompt,
+          optionA: ov.optionA ? applyReplace(ov.optionA) : ov.optionA,
+          optionB: ov.optionB ? applyReplace(ov.optionB) : ov.optionB,
+          label: ov.label ? applyReplace(ov.label) : ov.label,
+          musicTitle: ov.musicTitle ? applyReplace(ov.musicTitle) : ov.musicTitle,
+          musicArtist: ov.musicArtist ? applyReplace(ov.musicArtist) : ov.musicArtist,
+          musicLyrics: ov.musicLyrics ? applyReplace(ov.musicLyrics) : ov.musicLyrics,
         })),
       };
       if (replacedCount > beforeCount) {

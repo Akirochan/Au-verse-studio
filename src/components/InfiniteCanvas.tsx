@@ -1,19 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Copy,
   EyeOff,
   GripHorizontal,
+  Group,
   Layers,
   LocateFixed,
   Lock,
   Moon,
   Paintbrush,
   Plus,
+  RotateCw,
   SlidersHorizontal,
   Sun,
   Trash2,
+  Ungroup,
   Unlock,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
@@ -31,10 +36,16 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
     snapGrid,
     canvasBlur,
     selectPanel,
+    setSelectedComponentId,
     addPanel,
     updatePanel,
+    updatePanelStyle,
     duplicatePanel,
     deletePanel,
+    bringPanelForward,
+    sendPanelBackward,
+    groupSelectedPanels,
+    ungroupPanel,
     setZoom,
     setPan,
     setStyleModalOpen,
@@ -61,7 +72,22 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
     startClientY: number;
     origX: number;
     origY: number;
+    groupOrigPositions: Record<string, { x: number; y: number }>;
     moved: boolean;
+  } | null>(null);
+  const [resizingPanel, setResizingPanel] = useState<{
+    pointerId: number;
+    panelId: string;
+    startClientX: number;
+    startClientY: number;
+    origWidth: number;
+    origHeight: number;
+  } | null>(null);
+  const [rotatingPanel, setRotatingPanel] = useState<{
+    pointerId: number;
+    panelId: string;
+    startClientX: number;
+    origRotation: number;
   } | null>(null);
   const [guideLines, setGuideLines] = useState<{ x: number | null; y: number | null }>({
     x: null,
@@ -88,7 +114,9 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
     };
   }, []);
 
-  const visiblePanels = panels.filter((p) => !p.hidden);
+  const visiblePanels = [...panels]
+    .filter((p) => !p.hidden)
+    .sort((a, b) => (a.style.zIndex ?? a.order) - (b.style.zIndex ?? b.order));
 
   const handleWheel = (e: React.WheelEvent) => {
     if (editorLayout !== 'canvas') return;
@@ -107,6 +135,23 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
         panning.origX + (e.clientX - panning.startX),
         panning.origY + (e.clientY - panning.startY)
       );
+      return;
+    }
+    if (resizingPanel && resizingPanel.pointerId === e.pointerId) {
+      const dx = (e.clientX - resizingPanel.startClientX) / zoom;
+      const dy = (e.clientY - resizingPanel.startClientY) / zoom;
+      const nextWidth = Math.max(220, Math.min(900, Math.round(resizingPanel.origWidth + dx)));
+      const nextHeight = Math.max(180, Math.min(1800, Math.round(resizingPanel.origHeight + dy)));
+      updatePanel(resizingPanel.panelId, { width: nextWidth }, false);
+      updatePanelStyle(resizingPanel.panelId, { height: nextHeight }, false);
+      return;
+    }
+    if (rotatingPanel && rotatingPanel.pointerId === e.pointerId) {
+      const dx = (e.clientX - rotatingPanel.startClientX) / zoom;
+      let nextRot = Math.round(rotatingPanel.origRotation + dx * 0.65);
+      if (nextRot > 180) nextRot -= 360;
+      if (nextRot < -180) nextRot += 360;
+      updatePanelStyle(rotatingPanel.panelId, { rotation: nextRot }, false);
       return;
     }
     if (draggingPanel && draggingPanel.pointerId === e.pointerId) {
@@ -134,6 +179,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
       let guideY: number | null = null;
       for (const other of visiblePanels) {
         if (other.id === draggingPanel.panelId) continue;
+        if (draggingPanel.groupOrigPositions[other.id]) continue;
         if (Math.abs(other.x - nextX) < 12) {
           nextX = other.x;
           guideX = other.x;
@@ -144,7 +190,16 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
         }
       }
       setGuideLines({ x: guideX, y: guideY });
-      updatePanel(draggingPanel.panelId, { x: nextX, y: nextY }, false);
+      const deltaX = nextX - draggingPanel.origX;
+      const deltaY = nextY - draggingPanel.origY;
+      const groupEntries = Object.entries(draggingPanel.groupOrigPositions);
+      if (groupEntries.length > 1) {
+        for (const [gid, origPos] of groupEntries) {
+          updatePanel(gid, { x: origPos.x + deltaX, y: origPos.y + deltaY }, false);
+        }
+      } else {
+        updatePanel(draggingPanel.panelId, { x: nextX, y: nextY }, false);
+      }
     }
   };
 
@@ -160,6 +215,8 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
     }
     setPanning(null);
     setDraggingPanel(null);
+    setResizingPanel(null);
+    setRotatingPanel(null);
     setGuideLines({ x: null, y: null });
   };
 
@@ -293,6 +350,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
                   panel={panel}
                   characters={characters}
                   idAttr={`export-panel-${panel.id}`}
+                  editable
                 />
               </div>
             );
@@ -312,6 +370,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
       onDrop={handleCanvasDrop}
       onPointerDown={(e) => {
         if (isSpacePressed || e.button === 1 || e.target === e.currentTarget) {
+          setSelectedComponentId(null);
           try {
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
           } catch {
@@ -465,21 +524,42 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
           />
         )}
 
-        {visiblePanels.map((panel) => {
+        {visiblePanels.map((panel, idx) => {
           const isSelected = selectedPanelIds.includes(panel.id);
           const isBeingDragged = draggingPanel?.panelId === panel.id;
 
           const startPanelDrag = (e: React.PointerEvent) => {
             if (isSpacePressed) return;
-            const targetTag = (e.target as HTMLElement)?.tagName;
-            if (['INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(targetTag)) return;
+            const targetEl = e.target as HTMLElement | null;
+            const targetTag = targetEl?.tagName || '';
+            if (
+              ['INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(targetTag) ||
+              targetEl?.isContentEditable ||
+              targetEl?.closest('[data-stop-canvas-drag="true"]')
+            ) {
+              return;
+            }
             e.stopPropagation();
             selectPanel(panel.id, e.shiftKey);
+            setSelectedComponentId(null);
             if (!panel.locked) {
               try {
                 (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
               } catch {
                 // Ignore
+              }
+              const groupOrigPositions: Record<string, { x: number; y: number }> = {
+                [panel.id]: { x: panel.x, y: panel.y },
+              };
+              if (panel.style.groupId) {
+                for (const sibling of visiblePanels) {
+                  if (
+                    sibling.style.groupId === panel.style.groupId &&
+                    !sibling.locked
+                  ) {
+                    groupOrigPositions[sibling.id] = { x: sibling.x, y: sibling.y };
+                  }
+                }
               }
               setDraggingPanel({
                 pointerId: e.pointerId,
@@ -488,17 +568,61 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
                 startClientY: e.clientY,
                 origX: panel.x,
                 origY: panel.y,
+                groupOrigPositions,
                 moved: false,
               });
             }
           };
 
+          const startPanelResize = (e: React.PointerEvent) => {
+            if (panel.locked) return;
+            e.stopPropagation();
+            selectPanel(panel.id);
+            const panelHost = document.getElementById(`export-panel-${panel.id}`);
+            const currentHeight = panel.style.height || panelHost?.offsetHeight || 520;
+            try {
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            setResizingPanel({
+              pointerId: e.pointerId,
+              panelId: panel.id,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              origWidth: panel.width || 340,
+              origHeight: currentHeight,
+            });
+          };
+
+          const startPanelRotate = (e: React.PointerEvent) => {
+            if (panel.locked) return;
+            e.stopPropagation();
+            selectPanel(panel.id);
+            try {
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            setRotatingPanel({
+              pointerId: e.pointerId,
+              panelId: panel.id,
+              startClientX: e.clientX,
+              origRotation: panel.style.rotation || 0,
+            });
+          };
+
           return (
             <div
               key={panel.id}
-              style={{ left: panel.x, top: panel.y, touchAction: 'none' }}
+              style={{
+                left: panel.x,
+                top: panel.y,
+                zIndex: isBeingDragged ? 999 : panel.style.zIndex ?? idx + 1,
+                touchAction: 'none',
+              }}
               className={`absolute pointer-events-auto group touch-none ${
-                isBeingDragged ? 'z-30 cursor-grabbing' : ''
+                isBeingDragged ? 'cursor-grabbing' : ''
               }`}
               onPointerDown={startPanelDrag}
               onPointerMove={handlePointerMove}
@@ -513,7 +637,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
                       ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
                       : 'bg-slate-900/75 border-white/10 text-slate-200 cursor-grab active:cursor-grabbing'
                   } ${isSelected ? 'max-w-[145px]' : 'max-w-[210px]'}`}
-                  title={panel.locked ? 'Panel locked' : 'Drag here to move panel'}
+                  title={panel.locked ? 'Panel locked' : 'Drag here to move panel (Shift+click to multi-select)'}
                 >
                   {panel.locked ? (
                     <Lock className="w-3 h-3 text-amber-400 shrink-0" />
@@ -521,12 +645,18 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
                     <GripHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                   )}
                   <span className="truncate">{panel.title}</span>
+                  {panel.style.groupId && (
+                    <span className="px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[9px] font-bold shrink-0">
+                      GRP
+                    </span>
+                  )}
                 </div>
 
                 {isSelected && (
                   <div
+                    data-stop-canvas-drag="true"
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1 rounded-xl bg-slate-900/90 backdrop-blur-md border border-white/15 px-1.5 py-1 shadow-xl text-white shrink-0"
+                    className="flex items-center gap-0.5 rounded-xl bg-slate-900/90 backdrop-blur-md border border-white/15 px-1.5 py-1 shadow-xl text-white shrink-0"
                   >
                     {!isRightInspectorOpen && (
                       <button
@@ -559,6 +689,38 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
                         <Moon className="w-3.5 h-3.5" />
                       )}
                     </button>
+                    <button
+                      onClick={() => bringPanelForward(panel.id)}
+                      className="p-1 rounded-lg hover:bg-white/10"
+                      title="Bring forward"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => sendPanelBackward(panel.id)}
+                      className="p-1 rounded-lg hover:bg-white/10"
+                      title="Send backward"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    {selectedPanelIds.length > 1 && (
+                      <button
+                        onClick={() => groupSelectedPanels()}
+                        className="p-1 rounded-lg hover:bg-white/10 text-sky-300"
+                        title="Group selected panels"
+                      >
+                        <Group className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {panel.style.groupId && (
+                      <button
+                        onClick={() => ungroupPanel(panel.id)}
+                        className="p-1 rounded-lg hover:bg-white/10 text-amber-300"
+                        title="Ungroup panel"
+                      >
+                        <Ungroup className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       onClick={() => duplicatePanel(panel.id)}
                       className="p-1 rounded-lg hover:bg-white/10"
@@ -596,7 +758,7 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
               </div>
 
               <div
-                className={`rounded-[26px] transition-shadow ${
+                className={`relative rounded-[26px] transition-shadow ${
                   panel.locked ? '' : 'cursor-grab active:cursor-grabbing'
                 } ${
                   isSelected
@@ -608,7 +770,39 @@ export function InfiniteCanvas({ panels, characters }: { panels: Panel[]; charac
                   panel={panel}
                   characters={characters}
                   idAttr={`export-panel-${panel.id}`}
+                  editable
                 />
+
+                {/* Interactive Rotate Handle (Top Center) */}
+                {isSelected && !panel.locked && (
+                  <div
+                    data-stop-canvas-drag="true"
+                    onPointerDown={startPanelRotate}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
+                    title="Drag left/right to rotate panel"
+                    className="absolute -top-6 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-slate-900/95 border border-sky-400/60 text-sky-300 shadow-lg cursor-ew-resize flex items-center gap-1 text-[10px] font-mono-nums z-40"
+                  >
+                    <RotateCw className="w-3 h-3" />
+                    {(panel.style.rotation || 0) !== 0 && (
+                      <span>{panel.style.rotation}°</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Interactive Resize Handle (Bottom-Right) */}
+                {isSelected && !panel.locked && (
+                  <div
+                    data-stop-canvas-drag="true"
+                    onPointerDown={startPanelResize}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
+                    title="Drag to resize panel width & height"
+                    className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-sky-400 border-2 border-slate-950 shadow-md cursor-nwse-resize z-40"
+                  />
+                )}
               </div>
             </div>
           );

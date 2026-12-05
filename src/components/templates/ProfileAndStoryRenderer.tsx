@@ -35,6 +35,7 @@ import {
   TikTokNoteSvg,
   VerifiedOrPrivateBadge,
 } from './sharedPrimitives';
+import { EditableImage, LiveText, LiveUiLabel, useLiveEdit } from './LiveEditContext';
 
 export function ProfileRenderer({
   panel,
@@ -44,6 +45,7 @@ export function ProfileRenderer({
   characters: Character[];
 }) {
   const { payload, style, skin } = panel;
+  const { onUpdatePayload, onUpdateCharacter, editable } = useLiveEdit();
   const isDark = panel.appearance === 'dark';
   const char =
     characters.find((c) => c.id === payload.profileCharacterId) || characters[0];
@@ -60,7 +62,11 @@ export function ProfileRenderer({
         {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div className="px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-bold text-[17px] min-w-0">
-            <span className="truncate">{getCharacterHandle(char, skin)}</span>
+            <LiveText
+              value={getCharacterHandle(char, skin)}
+              onCommit={(val) => char && onUpdateCharacter(char.id, { username: val })}
+              className="truncate"
+            />
             <VerifiedOrPrivateBadge character={char} isDark={isDark} />
           </div>
           <div className="flex items-center gap-4 shrink-0">
@@ -77,44 +83,62 @@ export function ProfileRenderer({
           </div>
           <div className="flex-1 grid grid-cols-3 text-center">
             <div>
-              <div className="font-bold text-[16px] tabular-nums">{payload.postsCount}</div>
-              <div className="text-[12px] opacity-75">Posts</div>
+              <div className="font-bold text-[16px] tabular-nums">
+                <LiveText value={payload.postsCount} onCommit={(val) => onUpdatePayload({ postsCount: val })} />
+              </div>
+              <div className="text-[12px] opacity-75">
+                <LiveUiLabel labelKey="igPosts" fallback="Posts" />
+              </div>
             </div>
             <div>
-              <div className="font-bold text-[16px] tabular-nums">{payload.followersCount}</div>
-              <div className="text-[12px] opacity-75">Followers</div>
+              <div className="font-bold text-[16px] tabular-nums">
+                <LiveText value={payload.followersCount} onCommit={(val) => onUpdatePayload({ followersCount: val })} />
+              </div>
+              <div className="text-[12px] opacity-75">
+                <LiveUiLabel labelKey="igFollowers" fallback="Followers" />
+              </div>
             </div>
             <div>
-              <div className="font-bold text-[16px] tabular-nums">{payload.followingCount}</div>
-              <div className="text-[12px] opacity-75">Following</div>
+              <div className="font-bold text-[16px] tabular-nums">
+                <LiveText value={payload.followingCount} onCommit={(val) => onUpdatePayload({ followingCount: val })} />
+              </div>
+              <div className="text-[12px] opacity-75">
+                <LiveUiLabel labelKey="igFollowing" fallback="Following" />
+              </div>
             </div>
           </div>
         </div>
 
         <div className="px-4 pt-2.5">
-          <div className="font-semibold text-[14px]">{char?.displayName || char?.name}</div>
-          {char?.pronouns && <div className="text-[12px] opacity-60">{char.pronouns}</div>}
+          <div className="font-semibold text-[14px]">
+            <LiveText value={char?.displayName || char?.name || 'Name'} onCommit={(val) => char && onUpdateCharacter(char.id, { displayName: val })} />
+          </div>
+          {char?.pronouns && (
+            <div className="text-[12px] opacity-60">
+              <LiveText value={char.pronouns} onCommit={(val) => char && onUpdateCharacter(char.id, { pronouns: val })} />
+            </div>
+          )}
           <p className="text-[13.5px] mt-0.5 whitespace-pre-wrap leading-snug">
-            {char?.bio || fallbackBio}
+            <LiveText value={char?.bio || fallbackBio} onCommit={(val) => char && onUpdateCharacter(char.id, { bio: val })} multiline />
           </p>
           {payload.profileLink && (
             <div className="text-[13px] text-[#0095F6] mt-0.5 flex items-center gap-1">
               <LinkIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
-              <span className="truncate">{payload.profileLink}</span>
+              <LiveText value={payload.profileLink} onCommit={(val) => onUpdatePayload({ profileLink: val })} className="truncate" />
             </div>
           )}
         </div>
 
         <div className="px-4 py-3 flex items-center gap-1.5">
           <div className="flex-1 py-1.5 rounded-lg bg-[#0095F6] text-white text-center text-[13px] font-semibold">
-            Follow
+            <LiveUiLabel labelKey="profileFollow" fallback="Follow" />
           </div>
           <div
             className={`flex-1 py-1.5 rounded-lg text-center text-[13px] font-semibold ${
               isDark ? 'bg-zinc-800 text-white' : 'bg-slate-100 text-slate-900'
             }`}
           >
-            Message
+            <LiveUiLabel labelKey="profileMessage" fallback="Message" />
           </div>
           <div
             className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
@@ -139,7 +163,17 @@ export function ProfileRenderer({
                   style={{ backgroundColor: h.color }}
                 />
               </div>
-              <span className="text-[11px] opacity-80 truncate max-w-[60px]">{h.title}</span>
+              <LiveText
+                value={h.title}
+                onCommit={(val) =>
+                  onUpdatePayload({
+                    highlights: payload.highlights.map((item) =>
+                      item.id === h.id ? { ...item, title: val } : item
+                    ),
+                  })
+                }
+                className="text-[11px] opacity-80 truncate max-w-[60px]"
+              />
             </div>
           ))}
         </div>
@@ -166,15 +200,16 @@ export function ProfileRenderer({
                 isDark ? 'bg-zinc-900' : 'bg-slate-100'
               } flex items-center justify-center text-[11px] opacity-40`}
             >
-              {char?.coverUrl && i === 0 ? (
-                <img
-                  src={char.coverUrl}
+              {i === 0 ? (
+                <EditableImage
+                  src={char?.coverUrl}
                   alt="Grid"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
+                  onChangeUrl={(url) => char && onUpdateCharacter(char.id, { coverUrl: url })}
+                  className="w-full h-full"
+                  placeholder={<span className="w-full h-full flex items-center justify-center">01</span>}
                 />
               ) : (
-                `0${i + 1}`
+                <LiveUiLabel labelKey={`igGridSlot_${i}`} fallback={`0${i + 1}`} />
               )}
             </div>
           ))}
@@ -192,15 +227,20 @@ export function ProfileRenderer({
         }`}
       >
         {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
-        <div
-          className="h-32 w-full relative"
-          style={{
-            background: char?.coverUrl
-              ? `url(${char.coverUrl}) center/cover`
-              : `linear-gradient(135deg, #1877F2, #0F172A)`,
-          }}
-        >
-          <div className="absolute top-3 left-3 w-8 h-8 rounded-full bg-black/45 text-white flex items-center justify-center">
+        <div className="h-32 w-full relative overflow-hidden">
+          <EditableImage
+            src={char?.coverUrl}
+            alt="Cover"
+            onChangeUrl={(url) => char && onUpdateCharacter(char.id, { coverUrl: url })}
+            className="w-full h-full"
+            placeholder={
+              <div
+                className="w-full h-full"
+                style={{ background: 'linear-gradient(135deg, #1877F2, #0F172A)' }}
+              />
+            }
+          />
+          <div className="absolute top-3 left-3 w-8 h-8 rounded-full bg-black/45 text-white flex items-center justify-center pointer-events-none">
             <ArrowLeft className="w-4 h-4" strokeWidth={1.85} />
           </div>
         </div>
@@ -224,27 +264,31 @@ export function ProfileRenderer({
           </div>
 
           <div className="flex items-center gap-1.5 font-bold text-[21px] leading-tight">
-            <span>{char?.displayName || char?.name}</span>
+            <LiveText value={char?.displayName || char?.name || 'Name'} onCommit={(val) => char && onUpdateCharacter(char.id, { displayName: val })} />
             <VerifiedOrPrivateBadge character={char} isDark={isDark} />
           </div>
           <div className={`text-[13.5px] font-medium mt-0.5 ${isDark ? 'text-[#B0B3B8]' : 'text-[#65676B]'}`}>
-            <strong className={isDark ? 'text-white' : 'text-black'}>{payload.followersCount}</strong>{' '}
-            friends
+            <strong className={isDark ? 'text-white' : 'text-black'}>
+              <LiveText value={payload.followersCount} onCommit={(val) => onUpdatePayload({ followersCount: val })} />
+            </strong>{' '}
+            <LiveUiLabel labelKey="fbFriends" fallback="friends" />
           </div>
           <p className="text-[14px] mt-2 leading-snug whitespace-pre-wrap">
-            {char?.bio || fallbackBio}
+            <LiveText value={char?.bio || fallbackBio} onCommit={(val) => char && onUpdateCharacter(char.id, { bio: val })} multiline />
           </p>
 
           <div className="mt-3 flex items-center gap-2">
             <div className="flex-1 py-2 rounded-lg bg-[#1877F2] text-white text-center text-[13.5px] font-semibold flex items-center justify-center gap-1.5">
-              <UserPlus className="w-4 h-4" strokeWidth={1.85} /> Add friend
+              <UserPlus className="w-4 h-4" strokeWidth={1.85} />
+              <LiveUiLabel labelKey="fbAddFriend" fallback="Add friend" />
             </div>
             <div
               className={`flex-1 py-2 rounded-lg text-center text-[13.5px] font-semibold flex items-center justify-center gap-1.5 ${
                 isDark ? 'bg-[#3A3B3C] text-white' : 'bg-[#E4E6EB] text-black'
               }`}
             >
-              <MessageCircle className="w-4 h-4" strokeWidth={1.85} /> Message
+              <MessageCircle className="w-4 h-4" strokeWidth={1.85} />
+              <LiveUiLabel labelKey="profileMessage" fallback="Message" />
             </div>
             <div
               className={`px-3 py-2 rounded-lg flex items-center justify-center ${
@@ -256,9 +300,9 @@ export function ProfileRenderer({
           </div>
 
           <div className="mt-4 pt-3 border-t border-current/10 flex items-center gap-2 text-[13px] font-semibold">
-            <span className="px-3 py-1 rounded-full bg-[#1877F2]/15 text-[#1877F2]">Posts</span>
-            <span className="px-3 py-1 opacity-70">Photos</span>
-            <span className="px-3 py-1 opacity-70">Reels</span>
+            <LiveUiLabel labelKey="fbTabPosts" fallback="Posts" className="px-3 py-1 rounded-full bg-[#1877F2]/15 text-[#1877F2]" />
+            <LiveUiLabel labelKey="fbTabPhotos" fallback="Photos" className="px-3 py-1 opacity-70" />
+            <LiveUiLabel labelKey="fbTabReels" fallback="Reels" className="px-3 py-1 opacity-70" />
           </div>
         </div>
         {style.showBottomPanel && <SafeAreaHomeBar isDark={isDark} />}
@@ -276,53 +320,74 @@ export function ProfileRenderer({
         {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
         <div className="px-4 py-3 flex items-center justify-between border-b border-current/[0.06]">
           <ArrowLeft className="w-5 h-5" strokeWidth={1.85} />
-          <span className="font-bold text-[15.5px] truncate">
-            {char?.displayName || char?.name}
-          </span>
+          <LiveText
+            value={char?.displayName || char?.name || 'Name'}
+            onCommit={(val) => char && onUpdateCharacter(char.id, { displayName: val })}
+            className="font-bold text-[15.5px] truncate"
+          />
           <MoreHorizontal className="w-5 h-5" strokeWidth={1.85} />
         </div>
 
         <div className="px-4 pt-4 pb-3 flex flex-col items-center text-center">
           <AvatarCircle character={char} size={86} />
           <div className="mt-2 font-semibold text-[14.5px] flex items-center gap-1">
-            <span>@{getCharacterHandle(char, skin)}</span>
+            <span>
+              @
+              <LiveText
+                value={getCharacterHandle(char, skin)}
+                onCommit={(val) => char && onUpdateCharacter(char.id, { username: val })}
+              />
+            </span>
             <VerifiedOrPrivateBadge character={char} isDark={isDark} />
           </div>
 
           <div className="mt-3 flex items-center justify-center gap-6">
             <div>
-              <div className="font-bold text-[16px] tabular-nums">{payload.followingCount}</div>
-              <div className="text-[11.5px] opacity-65">Following</div>
+              <div className="font-bold text-[16px] tabular-nums">
+                <LiveText value={payload.followingCount} onCommit={(val) => onUpdatePayload({ followingCount: val })} />
+              </div>
+              <div className="text-[11.5px] opacity-65">
+                <LiveUiLabel labelKey="ttFollowing" fallback="Following" />
+              </div>
             </div>
             <div>
-              <div className="font-bold text-[16px] tabular-nums">{payload.followersCount}</div>
-              <div className="text-[11.5px] opacity-65">Followers</div>
+              <div className="font-bold text-[16px] tabular-nums">
+                <LiveText value={payload.followersCount} onCommit={(val) => onUpdatePayload({ followersCount: val })} />
+              </div>
+              <div className="text-[11.5px] opacity-65">
+                <LiveUiLabel labelKey="ttFollowers" fallback="Followers" />
+              </div>
             </div>
             <div>
-              <div className="font-bold text-[16px] tabular-nums">{payload.postLikes || '48.2K'}</div>
-              <div className="text-[11.5px] opacity-65">Likes</div>
+              <div className="font-bold text-[16px] tabular-nums">
+                <LiveText value={payload.postLikes || '48.2K'} onCommit={(val) => onUpdatePayload({ postLikes: val })} />
+              </div>
+              <div className="text-[11.5px] opacity-65">
+                <LiveUiLabel labelKey="ttLikes" fallback="Likes" />
+              </div>
             </div>
           </div>
 
           <div className="mt-3.5 flex items-center gap-1.5">
             <div className="px-8 py-2 rounded-md bg-[#FE2C55] text-white text-[13.5px] font-semibold">
-              Follow
+              <LiveUiLabel labelKey="profileFollow" fallback="Follow" />
             </div>
             <div
               className={`px-4 py-2 rounded-md text-[13.5px] font-semibold ${
                 isDark ? 'bg-zinc-800 text-white' : 'bg-slate-100 text-slate-900'
               }`}
             >
-              Message
+              <LiveUiLabel labelKey="profileMessage" fallback="Message" />
             </div>
           </div>
 
           <p className="text-[13px] mt-3 leading-snug whitespace-pre-wrap max-w-[280px]">
-            {char?.bio || fallbackBio}
+            <LiveText value={char?.bio || fallbackBio} onCommit={(val) => char && onUpdateCharacter(char.id, { bio: val })} multiline />
           </p>
           {payload.profileLink && (
             <div className="text-[12.5px] font-semibold mt-1 flex items-center gap-1 opacity-85">
-              <LinkIcon className="w-3.5 h-3.5" strokeWidth={1.85} /> {payload.profileLink}
+              <LinkIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+              <LiveText value={payload.profileLink} onCommit={(val) => onUpdatePayload({ profileLink: val })} />
             </div>
           )}
         </div>
@@ -347,17 +412,18 @@ export function ProfileRenderer({
                 isDark ? 'bg-zinc-900' : 'bg-slate-100'
               }`}
             >
-              {char?.coverUrl && i === 0 && (
-                <img
-                  src={char.coverUrl}
+              {i === 0 && (
+                <EditableImage
+                  src={char?.coverUrl}
                   alt="Video cover"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
+                  onChangeUrl={(url) => char && onUpdateCharacter(char.id, { coverUrl: url })}
+                  className="w-full h-full"
+                  placeholder={<div className="w-full h-full" />}
                 />
               )}
               <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1 text-[11px] font-semibold text-white drop-shadow">
-                <Play className="w-3 h-3 fill-white" strokeWidth={1.85} />
-                <span className="tabular-nums">{views}</span>
+                <Play className="w-3 h-3 fill-white shrink-0" strokeWidth={1.85} />
+                <LiveUiLabel labelKey={`ttGridViews_${i}`} fallback={views} className="tabular-nums" />
               </div>
             </div>
           ))}
@@ -383,28 +449,39 @@ export function ProfileRenderer({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 font-bold text-[21px] leading-tight">
-                <span className="truncate">{char?.displayName || char?.name}</span>
+                <LiveText
+                  value={char?.displayName || char?.name || 'Name'}
+                  onCommit={(val) => char && onUpdateCharacter(char.id, { displayName: val })}
+                  className="truncate"
+                />
                 <VerifiedOrPrivateBadge character={char} isDark={isDark} />
               </div>
               <div className="flex items-center gap-1.5 mt-1 text-[13.5px]">
-                <span>@{getCharacterHandle(char, skin)}</span>
-                <span
+                <span>
+                  @
+                  <LiveText
+                    value={getCharacterHandle(char, skin)}
+                    onCommit={(val) => char && onUpdateCharacter(char.id, { username: val })}
+                  />
+                </span>
+                <LiveUiLabel
+                  labelKey="threadsBadge"
+                  fallback="threads.net"
                   className={`px-2 py-0.5 rounded-full text-[11px] ${
                     isDark ? 'bg-zinc-800 text-zinc-400' : 'bg-slate-100 text-slate-500'
                   }`}
-                >
-                  threads.net
-                </span>
+                />
               </div>
             </div>
             <AvatarCircle character={char} size={64} />
           </div>
 
           <p className="text-[14px] mt-3 leading-snug whitespace-pre-wrap">
-            {char?.bio || fallbackBio}
+            <LiveText value={char?.bio || fallbackBio} onCommit={(val) => char && onUpdateCharacter(char.id, { bio: val })} multiline />
           </p>
           <div className="text-[13px] opacity-60 mt-2.5 tabular-nums">
-            {payload.followersCount} followers
+            <LiveText value={payload.followersCount} onCommit={(val) => onUpdatePayload({ followersCount: val })} />{' '}
+            <LiveUiLabel labelKey="threadsFollowers" fallback="followers" />
           </div>
 
           <div className="mt-3.5 grid grid-cols-2 gap-2">
@@ -413,21 +490,27 @@ export function ProfileRenderer({
                 isDark ? 'bg-white text-black' : 'bg-black text-white'
               }`}
             >
-              Follow
+              <LiveUiLabel labelKey="profileFollow" fallback="Follow" />
             </div>
             <div
               className={`py-1.5 rounded-xl border text-center text-[13.5px] font-semibold ${
                 isDark ? 'border-zinc-700 text-white' : 'border-slate-300 text-slate-900'
               }`}
             >
-              Mention
+              <LiveUiLabel labelKey="threadsMention" fallback="Mention" />
             </div>
           </div>
         </div>
         <div className="grid grid-cols-3 text-center text-[13.5px] font-semibold border-b border-current/10">
-          <div className="py-2.5 border-b-2 border-current">Threads</div>
-          <div className="py-2.5 opacity-50">Replies</div>
-          <div className="py-2.5 opacity-50">Reposts</div>
+          <div className="py-2.5 border-b-2 border-current">
+            <LiveUiLabel labelKey="threadsTab" fallback="Threads" />
+          </div>
+          <div className="py-2.5 opacity-50">
+            <LiveUiLabel labelKey="threadsTabReplies" fallback="Replies" />
+          </div>
+          <div className="py-2.5 opacity-50">
+            <LiveUiLabel labelKey="threadsTabReposts" fallback="Reposts" />
+          </div>
         </div>
         {style.showBottomPanel && <SafeAreaHomeBar isDark={isDark} />}
       </div>
@@ -448,25 +531,35 @@ export function ProfileRenderer({
         </div>
         <div className="px-4 pb-4 flex flex-col items-center text-center">
           <AvatarCircle character={char} size={88} />
-          <h3 className="text-[20px] font-bold mt-2.5">{char?.displayName || char?.name}</h3>
-          <div className="text-[12.5px] opacity-65">@{getCharacterHandle(char, skin)}</div>
+          <h3 className="text-[20px] font-bold mt-2.5">
+            <LiveText value={char?.displayName || char?.name || 'Name'} onCommit={(val) => char && onUpdateCharacter(char.id, { displayName: val })} />
+          </h3>
+          <div className="text-[12.5px] opacity-65">
+            @<LiveText value={getCharacterHandle(char, skin)} onCommit={(val) => char && onUpdateCharacter(char.id, { username: val })} />
+          </div>
           <p className="text-[13.5px] mt-2 leading-snug max-w-[290px]">
-            {char?.bio || fallbackBio}
+            <LiveText value={char?.bio || fallbackBio} onCommit={(val) => char && onUpdateCharacter(char.id, { bio: val })} multiline />
           </p>
           <div className="text-[12.5px] mt-2 opacity-80 tabular-nums">
-            <strong>{payload.followersCount}</strong> followers ·{' '}
-            <strong>{payload.followingCount}</strong> following
+            <strong>
+              <LiveText value={payload.followersCount} onCommit={(val) => onUpdatePayload({ followersCount: val })} />
+            </strong>{' '}
+            <LiveUiLabel labelKey="pinFollowers" fallback="followers" /> ·{' '}
+            <strong>
+              <LiveText value={payload.followingCount} onCommit={(val) => onUpdatePayload({ followingCount: val })} />
+            </strong>{' '}
+            <LiveUiLabel labelKey="pinFollowing" fallback="following" />
           </div>
           <div className="mt-3 flex items-center gap-2">
             <span className="px-5 py-2 rounded-full bg-[#E60023] text-white text-[13px] font-semibold">
-              Follow
+              <LiveUiLabel labelKey="profileFollow" fallback="Follow" />
             </span>
             <span
               className={`px-4 py-2 rounded-full text-[13px] font-semibold ${
                 isDark ? 'bg-zinc-800' : 'bg-slate-100'
               }`}
             >
-              Message
+              <LiveUiLabel labelKey="profileMessage" fallback="Message" />
             </span>
           </div>
         </div>
@@ -479,7 +572,18 @@ export function ProfileRenderer({
               }`}
             >
               <div className="h-20 w-full" style={{ backgroundColor: b.color }} />
-              <div className="px-2.5 py-1.5 text-[12.5px] font-semibold truncate">{b.title}</div>
+              <div className="px-2.5 py-1.5 text-[12.5px] font-semibold truncate">
+                <LiveText
+                  value={b.title}
+                  onCommit={(val) =>
+                    onUpdatePayload({
+                      highlights: payload.highlights.map((item) =>
+                        item.id === b.id ? { ...item, title: val } : item
+                      ),
+                    })
+                  }
+                />
+              </div>
             </div>
           ))}
         </div>
@@ -496,15 +600,22 @@ export function ProfileRenderer({
       }`}
     >
       {style.showStatusBar && <IosStatusBar time={style.statusBarTime} isDark={isDark} style={style} />}
-      <div
-        className="h-28 w-full relative"
-        style={{
-          background: char?.coverUrl
-            ? `url(${char.coverUrl}) center/cover`
-            : `linear-gradient(135deg, ${char?.colorTheme || '#0EA5E9'}, #0F172A)`,
-        }}
-      >
-        <div className="px-3 pt-3 flex items-center justify-between text-white">
+      <div className="h-28 w-full relative overflow-hidden">
+        <EditableImage
+          src={char?.coverUrl}
+          alt="Banner"
+          onChangeUrl={(url) => char && onUpdateCharacter(char.id, { coverUrl: url })}
+          className="w-full h-full"
+          placeholder={
+            <div
+              className="w-full h-full"
+              style={{
+                background: `linear-gradient(135deg, ${char?.colorTheme || '#0EA5E9'}, #0F172A)`,
+              }}
+            />
+          }
+        />
+        <div className="absolute inset-x-0 top-0 px-3 pt-3 flex items-center justify-between text-white pointer-events-none">
           <div className="w-8 h-8 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center">
             <ArrowLeft className="w-4 h-4" strokeWidth={1.85} />
           </div>
@@ -537,41 +648,47 @@ export function ProfileRenderer({
                 isDark ? 'bg-white text-black' : 'bg-[#0F1419] text-white'
               }`}
             >
-              Following
+              <LiveUiLabel labelKey="xFollowBtn" fallback="Following" />
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 font-extrabold text-[19px] leading-tight">
-          <span>{char?.displayName || char?.name}</span>
+          <LiveText value={char?.displayName || char?.name || 'Name'} onCommit={(val) => char && onUpdateCharacter(char.id, { displayName: val })} />
           <VerifiedOrPrivateBadge character={char} isDark={isDark} />
         </div>
         <div className={`text-[14px] ${isDark ? 'text-[#71767B]' : 'text-[#536471]'}`}>
-          @{getCharacterHandle(char, skin)}
+          @<LiveText value={getCharacterHandle(char, skin)} onCommit={(val) => char && onUpdateCharacter(char.id, { username: val })} />
         </div>
         <p className="text-[14px] mt-2 leading-snug whitespace-pre-wrap">
-          {char?.bio || fallbackBio}
+          <LiveText value={char?.bio || fallbackBio} onCommit={(val) => char && onUpdateCharacter(char.id, { bio: val })} multiline />
         </p>
 
         <div className={`flex flex-wrap items-center gap-3 text-[12.5px] mt-2 ${isDark ? 'text-[#71767B]' : 'text-[#536471]'}`}>
           {payload.profileLink && (
             <span className="flex items-center gap-1 text-[#1D9BF0]">
-              <LinkIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} /> {payload.profileLink}
+              <LinkIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+              <LiveText value={payload.profileLink} onCommit={(val) => onUpdatePayload({ profileLink: val })} />
             </span>
           )}
           <span className="flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} /> Joined August 2024
+            <Calendar className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+            <LiveUiLabel labelKey="xJoined" fallback="Joined August 2024" />
           </span>
         </div>
 
         <div className="flex items-center gap-4 mt-2.5 text-[13.5px]">
           <span>
-            <strong className="tabular-nums">{payload.followingCount}</strong>{' '}
-            <span className={isDark ? 'text-[#71767B]' : 'text-[#536471]'}>Following</span>
+            <strong className="tabular-nums">
+              <LiveText value={payload.followingCount} onCommit={(val) => onUpdatePayload({ followingCount: val })} />
+            </strong>{' '}
+            <LiveUiLabel labelKey="xFollowing" fallback="Following" className={isDark ? 'text-[#71767B]' : 'text-[#536471]'} />
           </span>
           <span>
-            <strong className="tabular-nums">{payload.followersCount}</strong>{' '}
-            <span className={isDark ? 'text-[#71767B]' : 'text-[#536471]'}>Followers</span>
+            <strong className="tabular-nums">
+              <LiveText value={payload.followersCount} onCommit={(val) => onUpdatePayload({ followersCount: val })} />
+            </strong>{' '}
+            <LiveUiLabel labelKey="xFollowers" fallback="Followers" className={isDark ? 'text-[#71767B]' : 'text-[#536471]'} />
           </span>
         </div>
       </div>
@@ -583,12 +700,18 @@ export function ProfileRenderer({
         }`}
       >
         <div className={`py-2.5 relative ${isDark ? 'text-white' : 'text-[#0F1419]'}`}>
-          Posts
+          <LiveUiLabel labelKey="xTabPosts" fallback="Posts" />
           <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-10 h-[3px] rounded-full bg-[#1D9BF0]" />
         </div>
-        <div className="py-2.5">Replies</div>
-        <div className="py-2.5">Media</div>
-        <div className="py-2.5">Likes</div>
+        <div className="py-2.5">
+          <LiveUiLabel labelKey="xTabReplies" fallback="Replies" />
+        </div>
+        <div className="py-2.5">
+          <LiveUiLabel labelKey="xTabMedia" fallback="Media" />
+        </div>
+        <div className="py-2.5">
+          <LiveUiLabel labelKey="xTabLikes" fallback="Likes" />
+        </div>
       </div>
       {style.showBottomPanel && <SafeAreaHomeBar isDark={isDark} />}
     </div>
@@ -603,6 +726,7 @@ export function StoryAndLiveRenderer({
   characters: Character[];
 }) {
   const { payload, style, skin } = panel;
+  const { onUpdatePayload, onUpdateCharacter, editable } = useLiveEdit();
   const isDark = panel.appearance === 'dark';
   const char =
     characters.find((c) => c.id === payload.storyCharacterId) || characters[0];
@@ -620,37 +744,52 @@ export function StoryAndLiveRenderer({
         <div className="px-4 pt-3 pb-2.5 flex items-center justify-between border-b border-current/10">
           <div className="flex items-center gap-2 font-semibold text-[15px]">
             <Eye className="w-4 h-4 shrink-0" strokeWidth={1.85} />
-            <span className="tabular-nums">{payload.storyViewCount || '84'}</span>
-            <span className="text-[13px] opacity-65 font-normal">
-              {isIgViews ? 'Viewers' : 'Viewed by'}
-            </span>
+            <LiveText
+              value={payload.storyViewCount || '84'}
+              onCommit={(val) => onUpdatePayload({ storyViewCount: val })}
+              className="tabular-nums"
+            />
+            <LiveUiLabel
+              labelKey={isIgViews ? 'storyViewsIgLbl' : 'storyViewsMsgLbl'}
+              fallback={isIgViews ? 'Viewers' : 'Viewed by'}
+              className="text-[13px] opacity-65 font-normal"
+            />
           </div>
           <div className="flex items-center gap-3">
-            <span className="text-[11.5px] font-medium opacity-60">
-              {isIgViews ? 'Instagram' : 'Messenger'}
-            </span>
+            <LiveUiLabel
+              labelKey={isIgViews ? 'storyPlatformIg' : 'storyPlatformMsg'}
+              fallback={isIgViews ? 'Instagram' : 'Messenger'}
+              className="text-[11.5px] font-medium opacity-60"
+            />
             <X className="w-4 h-4 opacity-70" strokeWidth={1.85} />
           </div>
         </div>
 
         <div className="px-4 py-2.5 flex items-center gap-2 border-b border-current/[0.06] bg-current/[0.02]">
-          <div className="w-10 h-14 rounded-lg overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center text-[10px] text-white/60">
-            {payload.storyMediaUrl ? (
-              <img
-                src={payload.storyMediaUrl}
-                alt="Story thumb"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              'Story'
-            )}
-          </div>
+          <EditableImage
+            src={payload.storyMediaUrl}
+            alt="Story thumb"
+            onChangeUrl={(url) => onUpdatePayload({ storyMediaUrl: url })}
+            className="w-10 h-14 rounded-lg overflow-hidden bg-slate-800 shrink-0"
+            placeholder={
+              <span className="w-full h-full flex items-center justify-center text-[10px] text-white/60">
+                Story
+              </span>
+            }
+          />
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-semibold truncate">
-              {payload.storyCaption || "some stories aren't meant to be finished."}
+              <LiveText
+                value={payload.storyCaption || "some stories aren't meant to be finished."}
+                onCommit={(val) => onUpdatePayload({ storyCaption: val })}
+              />
             </div>
-            <div className="text-[11px] opacity-60">{payload.storyTimestamp || '2h ago'}</div>
+            <div className="text-[11px] opacity-60">
+              <LiveText
+                value={payload.storyTimestamp || '2h ago'}
+                onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
+              />
+            </div>
           </div>
         </div>
 
@@ -670,9 +809,15 @@ export function StoryAndLiveRenderer({
                   </div>
                 </div>
                 <div className="min-w-0">
-                  <div className="text-[13.5px] font-semibold truncate">{c.name}</div>
+                  <div className="text-[13.5px] font-semibold truncate">
+                    <LiveText value={c.name} onCommit={(val) => onUpdateCharacter(c.id, { name: val })} />
+                  </div>
                   <div className="text-[11.5px] opacity-60 truncate">
-                    @{getCharacterHandle(c, isIgViews ? 'instagram-dm' : 'messenger')}
+                    @
+                    <LiveText
+                      value={getCharacterHandle(c, isIgViews ? 'instagram-dm' : 'messenger')}
+                      onCommit={(val) => onUpdateCharacter(c.id, { username: val })}
+                    />
                   </div>
                 </div>
               </div>
@@ -695,14 +840,16 @@ export function StoryAndLiveRenderer({
     const isTikTokLive = skin === 'tiktok-live';
     return (
       <div className="w-full h-[560px] relative bg-gradient-to-b from-slate-900 via-[#0F172A] to-black text-white flex flex-col justify-between p-3.5 overflow-hidden select-none">
-        {payload.storyMediaUrl && (
-          <img
+        <div className="absolute inset-0">
+          <EditableImage
             src={payload.storyMediaUrl}
             alt="Live stream"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-80"
+            onChangeUrl={(url) => onUpdatePayload({ storyMediaUrl: url })}
+            className="w-full h-full"
+            imgClassName="w-full h-full object-cover opacity-80"
+            placeholder={<div className="w-full h-full" />}
           />
-        )}
+        </div>
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/45 pointer-events-none" />
 
         <div className="relative z-10 space-y-2">
@@ -720,31 +867,39 @@ export function StoryAndLiveRenderer({
               </div>
               <div className="min-w-0">
                 <div className="text-[12.5px] font-semibold leading-none truncate">
-                  {getCharacterHandle(char, skin)}
+                  <LiveText
+                    value={getCharacterHandle(char, skin)}
+                    onCommit={(val) => char && onUpdateCharacter(char.id, { username: val })}
+                  />
                 </div>
                 <div className="text-[10px] text-slate-300 leading-tight truncate mt-0.5">
-                  {char?.name}
+                  <LiveText
+                    value={char?.name || 'Host'}
+                    onCommit={(val) => char && onUpdateCharacter(char.id, { name: val })}
+                  />
                 </div>
               </div>
               {isTikTokLive && (
-                <span className="ml-1 px-2 py-0.5 rounded-full bg-[#FE2C55] text-white text-[10.5px] font-bold shrink-0">
-                  Follow
-                </span>
+                <LiveUiLabel
+                  labelKey="liveFollowBtn"
+                  fallback="Follow"
+                  className="ml-1 px-2 py-0.5 rounded-full bg-[#FE2C55] text-white text-[10.5px] font-bold shrink-0"
+                />
               )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <span
+              <LiveUiLabel
+                labelKey="liveBadgeText"
+                fallback="LIVE"
                 className={`px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wide ${
                   isTikTokLive
                     ? 'bg-[#FE2C55]'
                     : 'bg-gradient-to-r from-[#E1306C] to-[#C13584]'
                 }`}
-              >
-                LIVE
-              </span>
+              />
               <span className="px-2.5 py-0.5 rounded-full bg-black/50 text-[11.5px] flex items-center gap-1 tabular-nums">
                 <Eye className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />{' '}
-                {payload.liveViewerCount || '1.8K'}
+                <LiveText value={payload.liveViewerCount || '1.8K'} onCommit={(val) => onUpdatePayload({ liveViewerCount: val })} />
               </span>
               <X className="w-5 h-5 text-white/85 ml-0.5" strokeWidth={1.85} />
             </div>
@@ -754,8 +909,8 @@ export function StoryAndLiveRenderer({
         <div className="relative z-10 space-y-2">
           {payload.livePinnedComment && (
             <div className="bg-black/55 backdrop-blur-md rounded-xl px-3 py-2 text-[12px] border border-white/10">
-              <span className="text-sky-300 font-semibold mr-1.5">Pinned</span>
-              {payload.livePinnedComment}
+              <LiveUiLabel labelKey="livePinnedLbl" fallback="Pinned" className="text-sky-300 font-semibold mr-1.5" />
+              <LiveText value={payload.livePinnedComment} onCommit={(val) => onUpdatePayload({ livePinnedComment: val })} />
             </div>
           )}
           <div className="space-y-1.5 max-h-40 overflow-hidden">
@@ -772,15 +927,34 @@ export function StoryAndLiveRenderer({
               return (
                 <div key={m.id} className="flex items-center gap-2 text-[12.5px]">
                   <AvatarCircle character={sender} size={22} />
-                  <span className="font-semibold text-sky-200 shrink-0">{sender?.name}:</span>
-                  <span className="text-white/95 truncate">{m.text || fallbackLabel}</span>
+                  <span className="font-semibold text-sky-200 shrink-0">
+                    <LiveText
+                      value={sender?.name || 'Viewer'}
+                      onCommit={(val) => sender && onUpdateCharacter(sender.id, { name: val })}
+                    />
+                    :
+                  </span>
+                  <LiveText
+                    value={m.text || fallbackLabel}
+                    onCommit={(val) =>
+                      onUpdatePayload({
+                        messages: payload.messages.map((item) =>
+                          item.id === m.id ? { ...item, text: val } : item
+                        ),
+                      })
+                    }
+                    className="text-white/95 truncate"
+                  />
                 </div>
               );
             })}
           </div>
           <div className="flex items-center gap-2 pt-1">
             <div className="flex-1 rounded-full bg-white/15 backdrop-blur-md px-3.5 py-2 text-[12.5px] text-white/80">
-              {isTikTokLive ? 'Add comment...' : 'Comment...'}
+              <LiveUiLabel
+                labelKey={isTikTokLive ? 'ttLiveCommentPlaceholder' : 'igLiveCommentPlaceholder'}
+                fallback={isTikTokLive ? 'Add comment...' : 'Comment...'}
+              />
             </div>
             <div className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center shrink-0">
               <Share2 className="w-4 h-4" strokeWidth={1.85} />
@@ -803,9 +977,11 @@ export function StoryAndLiveRenderer({
         <div className="w-full min-h-[580px] bg-black text-white flex flex-col justify-between px-4 py-4 select-none">
           <div className="flex items-center justify-between px-1">
             <X className="w-5 h-5 text-white shrink-0" strokeWidth={1.85} />
-            <span className="text-[15.5px] font-bold tracking-tight text-white">
-              {payload.igInstantTitle || 'New instant'}
-            </span>
+            <LiveText
+              value={payload.igInstantTitle || 'New instant'}
+              onCommit={(val) => onUpdatePayload({ igInstantTitle: val })}
+              className="text-[15.5px] font-bold tracking-tight text-white"
+            />
             <LayoutGrid className="w-5 h-5 text-white shrink-0" strokeWidth={1.85} />
           </div>
 
@@ -815,38 +991,43 @@ export function StoryAndLiveRenderer({
                 payload.storyCloseFriends ? 'ring-2 ring-[#22C55E]' : ''
               }`}
             >
-              {payload.storyMediaUrl ? (
-                <img
-                  src={payload.storyMediaUrl}
-                  alt="New instant"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="flex flex-col items-center justify-center text-white/40 px-4 text-center">
-                  <Camera className="w-10 h-10 mb-2" strokeWidth={1.85} />
-                  <span className="text-[11.5px] font-medium">
-                    Upload or pick a photo in Inspector
-                  </span>
-                </div>
-              )}
+              <EditableImage
+                src={payload.storyMediaUrl}
+                alt="New instant"
+                onChangeUrl={(url) => onUpdatePayload({ storyMediaUrl: url })}
+                className="w-full h-full"
+                placeholder={
+                  <div className="w-full h-full flex flex-col items-center justify-center text-white/40 px-4 text-center">
+                    <Camera className="w-10 h-10 mb-2" strokeWidth={1.85} />
+                    <span className="text-[11.5px] font-medium">Click to add photo</span>
+                  </div>
+                }
+              />
               {payload.storyCloseFriends && (
-                <span className="absolute top-3.5 right-4 px-2 py-0.5 rounded-full bg-[#22C55E] text-black text-[10px] font-bold">
-                  Close Friends
-                </span>
+                <LiveUiLabel
+                  labelKey="instantCloseFriends"
+                  fallback="Close Friends"
+                  className="absolute top-3.5 right-4 px-2 py-0.5 rounded-full bg-[#22C55E] text-black text-[10px] font-bold"
+                />
               )}
             </div>
           </div>
 
           <div className="pb-2 pt-2 flex flex-col items-center gap-3">
             <div className="flex items-center justify-center gap-9">
-              <div className="w-11 h-11 rounded-full bg-[#1C1C1E] flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  editable && onUpdatePayload({ igInstantFlashOn: !payload.igInstantFlashOn })
+                }
+                className="w-11 h-11 rounded-full bg-[#1C1C1E] flex items-center justify-center"
+              >
                 {payload.igInstantFlashOn ? (
                   <Zap className="w-5 h-5 text-amber-300" strokeWidth={1.85} />
                 ) : (
                   <ZapOff className="w-5 h-5 text-white" strokeWidth={1.85} />
                 )}
-              </div>
+              </button>
               <div className="w-[74px] h-[74px] rounded-full border-[4px] border-white/30 p-1 flex items-center justify-center">
                 <div className="w-full h-full rounded-full bg-white" />
               </div>
@@ -886,9 +1067,11 @@ export function StoryAndLiveRenderer({
           <div className="px-4 pb-1 flex items-center justify-between">
             <X className="w-5 h-5 text-white/85 shrink-0" strokeWidth={1.85} />
             {payload.storyCloseFriends && (
-              <span className="px-2 py-0.5 rounded-full bg-[#22C55E]/20 text-[#4ADE80] text-[10px] font-bold">
-                Close Friends
-              </span>
+              <LiveUiLabel
+                labelKey="instantCloseFriends"
+                fallback="Close Friends"
+                className="px-2 py-0.5 rounded-full bg-[#22C55E]/20 text-[#4ADE80] text-[10px] font-bold"
+              />
             )}
           </div>
 
@@ -898,30 +1081,27 @@ export function StoryAndLiveRenderer({
                 payload.storyCloseFriends ? 'ring-2 ring-[#22C55E]' : ''
               }`}
             >
-              {payload.storyMediaUrl ? (
-                <img
-                  src={payload.storyMediaUrl}
-                  alt="IG Instant"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="flex flex-col items-center justify-center text-white/40 px-4 text-center">
-                  <Camera className="w-10 h-10 mb-2" strokeWidth={1.85} />
-                  <span className="text-[11px] font-medium">
-                    Upload or pick a photo in Inspector
-                  </span>
-                </div>
-              )}
+              <EditableImage
+                src={payload.storyMediaUrl}
+                alt="IG Instant"
+                onChangeUrl={(url) => onUpdatePayload({ storyMediaUrl: url })}
+                className="w-full h-full"
+                placeholder={
+                  <div className="w-full h-full flex flex-col items-center justify-center text-white/40 px-4 text-center">
+                    <Camera className="w-10 h-10 mb-2" strokeWidth={1.85} />
+                    <span className="text-[11px] font-medium">Click to add photo</span>
+                  </div>
+                }
+              />
             </div>
           </div>
 
           <div className="px-5 pt-5">
-            <div className="text-[15.5px] font-bold text-white mb-3">Reactions</div>
+            <LiveUiLabel labelKey="instantReactionsTitle" fallback="Reactions" className="block text-[15.5px] font-bold text-white mb-3" />
 
             {reactions.length === 0 ? (
               <div className="text-[12.5px] text-white/45 py-3">
-                No reactions yet. Add reactors in Inspector.
+                <LiveUiLabel labelKey="instantNoReactions" fallback="No reactions yet. Add reactors in Inspector." />
               </div>
             ) : (
               <div className="space-y-3">
@@ -929,6 +1109,7 @@ export function StoryAndLiveRenderer({
                   const reactor =
                     characters.find((c) => c.id === rx.characterId) || characters[0];
                   const handle = getCharacterHandle(reactor, 'instagram-dm');
+                  const isRealReaction = Boolean(payload.igInstantReactions);
                   return (
                     <div
                       key={rx.id}
@@ -937,17 +1118,41 @@ export function StoryAndLiveRenderer({
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="relative shrink-0">
                           <AvatarCircle character={reactor} size={42} />
-                          <span className="absolute -bottom-0.5 -right-0.5 w-[20px] h-[20px] rounded-full bg-black flex items-center justify-center text-[12px] leading-none">
-                            {rx.emoji || '❤️'}
-                          </span>
+                          <LiveText
+                            value={rx.emoji || '❤️'}
+                            onCommit={(val) =>
+                              onUpdatePayload({
+                                igInstantReactions: (isRealReaction
+                                  ? payload.igInstantReactions || []
+                                  : reactions
+                                ).map((item) => (item.id === rx.id ? { ...item, emoji: val } : item)),
+                              })
+                            }
+                            className="absolute -bottom-0.5 -right-0.5 w-[20px] h-[20px] rounded-full bg-black flex items-center justify-center text-[12px] leading-none"
+                          />
                         </div>
                         <div className="min-w-0">
                           <div className="text-[13.5px] font-semibold text-white truncate leading-tight">
-                            {handle}
+                            <LiveText
+                              value={handle}
+                              onCommit={(val) => reactor && onUpdateCharacter(reactor.id, { username: val })}
+                            />
                           </div>
                           {rx.subtitle && (
                             <div className="text-[11.5px] text-white/55 truncate mt-0.5 leading-tight">
-                              {rx.subtitle}
+                              <LiveText
+                                value={rx.subtitle}
+                                onCommit={(val) =>
+                                  onUpdatePayload({
+                                    igInstantReactions: (isRealReaction
+                                      ? payload.igInstantReactions || []
+                                      : reactions
+                                    ).map((item) =>
+                                      item.id === rx.id ? { ...item, subtitle: val } : item
+                                    ),
+                                  })
+                                }
+                              />
                             </div>
                           )}
                         </div>
@@ -971,7 +1176,10 @@ export function StoryAndLiveRenderer({
               return (
                 <div
                   key={`strip_${idx}`}
+                  onClick={() => editable && onUpdatePayload({ igInstantActiveThumbIndex: idx })}
                   className={`w-11 h-11 rounded-[12px] overflow-hidden bg-zinc-900 shrink-0 transition-opacity ${
+                    editable ? 'cursor-pointer' : ''
+                  } ${
                     isActive
                       ? 'ring-2 ring-white opacity-100'
                       : 'opacity-40 border border-white/10'
@@ -1004,52 +1212,65 @@ export function StoryAndLiveRenderer({
         <div className="py-2 flex items-center justify-between">
           <ArrowLeft className="w-5 h-5 opacity-80" strokeWidth={1.85} />
           <div className="text-center">
-            <div className="text-[17px] font-extrabold tracking-tight">BeReal.</div>
+            <LiveUiLabel labelKey="berealBrand" fallback="BeReal." className="text-[17px] font-extrabold tracking-tight block" />
             <div className="text-[11px] text-white/60">
-              {char?.name} · {payload.storyTimestamp || '2h late'}
+              <LiveText
+                value={char?.name || 'User'}
+                onCommit={(val) => char && onUpdateCharacter(char.id, { name: val })}
+              />{' '}
+              ·{' '}
+              <LiveText
+                value={payload.storyTimestamp || '2h late'}
+                onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
+              />
             </div>
           </div>
           <MoreHorizontal className="w-5 h-5 opacity-80" strokeWidth={1.85} />
         </div>
 
         <div className="relative aspect-[3/4] rounded-[24px] overflow-hidden bg-zinc-900 my-1">
-          {payload.storyMediaUrl ? (
-            <img
-              src={payload.storyMediaUrl}
-              alt="BeReal rear camera"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <div className="w-full h-full flex flex-col items-center justify-center text-white/40 p-6 text-center">
-              <Camera className="w-10 h-10 mb-2" strokeWidth={1.85} />
-              <span className="text-xs">Upload a photo in Inspector</span>
-            </div>
-          )}
+          <EditableImage
+            src={payload.storyMediaUrl}
+            alt="BeReal rear camera"
+            onChangeUrl={(url) => onUpdatePayload({ storyMediaUrl: url })}
+            className="w-full h-full"
+            placeholder={
+              <div className="w-full h-full flex flex-col items-center justify-center text-white/40 p-6 text-center">
+                <Camera className="w-10 h-10 mb-2" strokeWidth={1.85} />
+                <span className="text-xs">Click to add photo</span>
+              </div>
+            }
+          />
 
           {/* Front-camera PiP inset */}
-          <div className="absolute top-3.5 left-3.5 w-[96px] aspect-[3/4] rounded-2xl overflow-hidden border-2 border-black shadow-2xl bg-zinc-800 flex items-center justify-center">
-            {char?.avatarUrl ? (
-              <img
-                src={char.avatarUrl}
-                alt="Front camera selfie"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <AvatarCircle character={char} size={52} />
-            )}
+          <div className="absolute top-3.5 left-3.5 w-[96px] aspect-[3/4] rounded-2xl overflow-hidden border-2 border-black shadow-2xl bg-zinc-800 flex items-center justify-center z-10">
+            <EditableImage
+              src={char?.avatarUrl}
+              alt="Front camera selfie"
+              onChangeUrl={(url) => char && onUpdateCharacter(char.id, { avatarUrl: url })}
+              className="w-full h-full"
+              placeholder={
+                <div className="w-full h-full flex items-center justify-center">
+                  <AvatarCircle character={char} size={52} />
+                </div>
+              }
+            />
           </div>
         </div>
 
         <div className="pt-2.5 space-y-2 text-center">
           {payload.storyCaption && (
-            <p className="text-[13.5px] text-white/90">{payload.storyCaption}</p>
+            <p className="text-[13.5px] text-white/90">
+              <LiveText value={payload.storyCaption} onCommit={(val) => onUpdatePayload({ storyCaption: val })} />
+            </p>
           )}
           <div className="flex items-center justify-center gap-2 text-[12px] text-white/60">
-            <span>Add a RealMoji</span>
+            <LiveUiLabel labelKey="berealAddRealMoji" fallback="Add a RealMoji" />
             <span>·</span>
-            <span>{payload.storyViewCount || '14'} reactions</span>
+            <span>
+              <LiveText value={payload.storyViewCount || '14'} onCommit={(val) => onUpdatePayload({ storyViewCount: val })} />{' '}
+              <LiveUiLabel labelKey="berealReactionsLbl" fallback="reactions" />
+            </span>
           </div>
           {style.showBottomPanel && <SafeAreaHomeBar isDark />}
         </div>
@@ -1063,14 +1284,15 @@ export function StoryAndLiveRenderer({
 
   return (
     <div className="w-full h-[560px] relative bg-gradient-to-b from-slate-800 via-slate-900 to-slate-950 text-white flex flex-col justify-between p-3.5 overflow-hidden select-none">
-      {payload.storyMediaUrl && (
-        <img
+      <div className="absolute inset-0">
+        <EditableImage
           src={payload.storyMediaUrl}
           alt="Story"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover"
+          onChangeUrl={(url) => onUpdatePayload({ storyMediaUrl: url })}
+          className="w-full h-full"
+          placeholder={<div className="w-full h-full" />}
         />
-      )}
+      </div>
       <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/45 pointer-events-none" />
 
       {/* Top Story Progress & Author */}
@@ -1098,12 +1320,18 @@ export function StoryAndLiveRenderer({
             </div>
             <div className="min-w-0">
               <div className="text-[13px] font-semibold flex items-center gap-1.5">
-                <span className="truncate">
-                  {isFbStory ? char?.displayName || char?.name : getCharacterHandle(char, skin)}
-                </span>
-                <span className="text-[11.5px] text-white/65 font-normal shrink-0">
-                  {payload.storyTimestamp || '2h'}
-                </span>
+                <LiveText
+                  value={isFbStory ? char?.displayName || char?.name || 'Name' : getCharacterHandle(char, skin)}
+                  onCommit={(val) =>
+                    char && onUpdateCharacter(char.id, isFbStory ? { displayName: val } : { username: val })
+                  }
+                  className="truncate"
+                />
+                <LiveText
+                  value={payload.storyTimestamp || '2h'}
+                  onCommit={(val) => onUpdatePayload({ storyTimestamp: val })}
+                  className="text-[11.5px] text-white/65 font-normal shrink-0"
+                />
               </div>
               {payload.storyMusicTrack && (
                 <div className="text-[11px] text-white/85 flex items-center gap-1 truncate">
@@ -1112,7 +1340,11 @@ export function StoryAndLiveRenderer({
                   ) : (
                     <Music2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
                   )}
-                  <span className="truncate">{payload.storyMusicTrack}</span>
+                  <LiveText
+                    value={payload.storyMusicTrack}
+                    onCommit={(val) => onUpdatePayload({ storyMusicTrack: val })}
+                    className="truncate"
+                  />
                 </div>
               )}
             </div>
@@ -1129,27 +1361,47 @@ export function StoryAndLiveRenderer({
         {payload.storyStickerType === 'poll' && (
           <div className="w-full max-w-[260px] rounded-2xl bg-white text-slate-900 overflow-hidden shadow-xl">
             <div className="bg-slate-900 text-white px-4 py-2.5 text-center font-bold text-[14px]">
-              {payload.storyStickerPrompt || 'still up?'}
+              <LiveText
+                value={payload.storyStickerPrompt || 'still up?'}
+                onCommit={(val) => onUpdatePayload({ storyStickerPrompt: val })}
+              />
             </div>
             <div className="divide-y divide-slate-200 text-[13.5px] font-semibold">
-              <div className="px-4 py-2.5 text-center">{payload.storyStickerOptionA}</div>
-              <div className="px-4 py-2.5 text-center">{payload.storyStickerOptionB}</div>
+              <div className="px-4 py-2.5 text-center">
+                <LiveText
+                  value={payload.storyStickerOptionA}
+                  onCommit={(val) => onUpdatePayload({ storyStickerOptionA: val })}
+                />
+              </div>
+              <div className="px-4 py-2.5 text-center">
+                <LiveText
+                  value={payload.storyStickerOptionB}
+                  onCommit={(val) => onUpdatePayload({ storyStickerOptionB: val })}
+                />
+              </div>
             </div>
           </div>
         )}
         {payload.storyStickerType === 'question' && (
           <div className="w-full max-w-[260px] rounded-2xl bg-white text-slate-900 p-3.5 shadow-xl text-center">
             <div className="font-bold text-[14px] mb-2">
-              {payload.storyStickerPrompt || 'Ask me anything'}
+              <LiveText
+                value={payload.storyStickerPrompt || 'Ask me anything'}
+                onCommit={(val) => onUpdatePayload({ storyStickerPrompt: val })}
+              />
             </div>
             <div className="rounded-xl bg-slate-100 py-2.5 text-[12.5px] text-slate-500">
-              Type something...
+              <LiveUiLabel labelKey="storyQuestionHint" fallback="Type something..." />
             </div>
           </div>
         )}
         {payload.storyCaption && (
           <div className="px-3.5 py-1.5 rounded-xl bg-black/55 backdrop-blur-md text-[14px] text-center">
-            {payload.storyCaption}
+            <LiveText
+              value={payload.storyCaption}
+              onCommit={(val) => onUpdatePayload({ storyCaption: val })}
+              multiline
+            />
           </div>
         )}
       </div>
@@ -1158,7 +1410,10 @@ export function StoryAndLiveRenderer({
       <div className="relative z-10 space-y-2">
         <div className="flex items-center gap-2.5">
           <div className="flex-1 rounded-full border border-white/40 px-4 py-2 text-[13px] text-white/85">
-            {isFbStory ? 'Send a message...' : 'Send message...'}
+            <LiveUiLabel
+              labelKey={isFbStory ? 'fbStoryReplyPlaceholder' : 'storyReplyPlaceholder'}
+              fallback={isFbStory ? 'Send a message...' : 'Send message...'}
+            />
           </div>
           {isFbStory ? (
             <div className="w-9 h-9 rounded-full bg-[#1877F2] text-white flex items-center justify-center shrink-0">

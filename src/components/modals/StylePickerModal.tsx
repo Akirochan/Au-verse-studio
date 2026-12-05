@@ -135,7 +135,7 @@ export function StylePickerModal() {
                   }`}
                 >
                   {/* Schematic Preview */}
-                  <div className="h-24 rounded-xl bg-slate-900/80 border border-white/10 flex items-center justify-center p-3 relative">
+                  <div className="h-24 rounded-xl bg-slate-900/80 border border-white/10 flex items-center justify-center p-3 relative overflow-hidden">
                     <span className="absolute top-2 left-2.5 text-[10px] font-medium text-slate-400">
                       {CATEGORY_LABELS[tmpl.category]}
                     </span>
@@ -155,12 +155,61 @@ export function StylePickerModal() {
                       </div>
                     ) : tmpl.category === 'story' || tmpl.category === 'live' ? (
                       <div
-                        className="w-10 h-16 rounded-lg border-2"
+                        className="w-10 h-16 rounded-lg border-2 p-1 flex flex-col justify-between"
                         style={{
                           backgroundColor: `${tmpl.accent}44`,
                           borderColor: 'rgba(255,255,255,0.25)',
                         }}
-                      />
+                      >
+                        <div className="h-0.5 w-full rounded bg-white/70" />
+                        <div className="h-2 w-full rounded-full bg-white/25" />
+                      </div>
+                    ) : tmpl.category === 'story-notes' ? (
+                      <div className="flex items-center gap-2">
+                        <div
+                          className="px-2.5 py-1.5 rounded-2xl border border-white/20 text-[9px] font-bold text-white shadow"
+                          style={{ backgroundColor: `${tmpl.accent}55` }}
+                        >
+                          ♪ Note
+                        </div>
+                        <div className="w-7 h-7 rounded-full border-2 border-white/40 bg-white/15" />
+                      </div>
+                    ) : tmpl.category === 'media' || (tmpl.category === 'browser-media' && tmpl.skin !== 'google-search') ? (
+                      <div className="w-28 rounded-lg bg-white/5 border border-white/15 p-1.5 flex items-center gap-2">
+                        <div
+                          className="w-8 h-8 rounded-md shrink-0"
+                          style={{ backgroundColor: tmpl.accent }}
+                        />
+                        <div className="flex-1 space-y-1">
+                          <div className="h-2 w-14 rounded-full bg-white/45" />
+                          <div className="h-1.5 w-10 rounded-full bg-white/20" />
+                          <div className="h-1 w-full rounded-full bg-white/20 overflow-hidden">
+                            <div className="h-full w-2/3" style={{ backgroundColor: tmpl.accent }} />
+                          </div>
+                        </div>
+                      </div>
+                    ) : tmpl.category === 'browser' || tmpl.skin === 'google-search' ? (
+                      <div className="w-32 rounded-lg border border-white/15 bg-white/5 p-1.5 space-y-1.5">
+                        <div className="h-2.5 w-full rounded-full bg-white/15 flex items-center px-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: tmpl.accent }} />
+                        </div>
+                        <div className="h-2 w-4/5 rounded-full bg-white/25" />
+                        <div className="h-2 w-3/5 rounded-full bg-white/15" />
+                      </div>
+                    ) : tmpl.category === 'notifications' ? (
+                      <div className="w-32 space-y-1">
+                        <div className="h-5 rounded-lg bg-white/15 border border-white/15 px-1.5 flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded" style={{ backgroundColor: tmpl.accent }} />
+                          <span className="h-1.5 w-16 rounded-full bg-white/45" />
+                        </div>
+                        <div className="h-4 rounded-lg bg-white/10 border border-white/10 mx-1" />
+                      </div>
+                    ) : tmpl.category === 'lockscreen' ? (
+                      <div className="w-11 h-16 rounded-xl border border-white/25 bg-white/5 flex flex-col items-center pt-2 gap-1">
+                        <div className="text-[10px] font-bold text-white leading-none">2:14</div>
+                        <div className="w-7 h-2.5 rounded bg-white/20" />
+                        <div className="w-7 h-2.5 rounded bg-white/15" />
+                      </div>
                     ) : (
                       <div className="w-32 space-y-1.5">
                         <div className="h-2 w-10 rounded-full" style={{ backgroundColor: tmpl.accent }} />

@@ -7,14 +7,125 @@ export type PanelCategory =
   | 'inbox'
   | 'calls'
   | 'lockscreen'
+  | 'notifications'
   | 'narration'
   | 'story-notes'
   | 'corpo'
+  | 'media'
+  | 'browser'
   | 'browser-media';
 
 export type ChatDesignVariant = 'classic' | 'discontinued' | 'ios-glass';
 export type TextSizeOption = 'small' | 'standard' | 'large';
 export type ColorOverrideOption = 'auto' | 'white' | 'black';
+export type StoryNotesVersion = 'classic' | 'minimal' | 'pov';
+export type StoryHeaderAlign = 'left' | 'center' | 'right';
+
+export interface NoteEntry {
+  id: string;
+  characterId?: string;
+  username?: string;
+  avatarUrl?: string;
+  timestamp?: string;
+  content: string;
+  audienceLabel?: string;
+  musicTitle?: string;
+  musicArtist?: string;
+  musicAlbumArt?: string;
+  mood?: string;
+  emoji?: string;
+  bgColor?: string;
+  showAvatar?: boolean;
+  showUsername?: boolean;
+  showTimestamp?: boolean;
+  showMusicBadge?: boolean;
+  showAudience?: boolean;
+}
+
+export interface ComponentTransformStyle {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  scale?: number;
+  rotation?: number;
+  zIndex?: number;
+  opacity?: number;
+  blur?: number;
+  shadow?: 'none' | 'soft' | 'elevated' | 'glow';
+  backgroundColor?: string;
+  gradient?: string;
+  textColor?: string;
+  fontFamily?: 'system' | 'jakarta' | 'serif' | 'mono';
+  fontSize?: number;
+  animation?: 'none' | 'float' | 'pulse' | 'fade-in' | 'slide-up' | 'glow';
+  locked?: boolean;
+  hidden?: boolean;
+  groupId?: string;
+}
+
+export type OverlayElementType =
+  | 'text'
+  | 'sticker'
+  | 'emoji'
+  | 'gif'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'poll'
+  | 'slider'
+  | 'question'
+  | 'mention'
+  | 'hashtag'
+  | 'link'
+  | 'countdown'
+  | 'location'
+  | 'music-sticker'
+  | 'music-card'
+  | 'lyrics'
+  | 'volume'
+  | 'button'
+  | 'badge';
+
+export interface OverlayElement {
+  id: string;
+  type: OverlayElementType;
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  rotation?: number;
+  zIndex?: number;
+  opacity?: number;
+  blur?: number;
+  shadow?: 'none' | 'soft' | 'elevated' | 'glow';
+  gradient?: string;
+  bgColor?: string;
+  textColor?: string;
+  fontFamily?: 'system' | 'jakarta' | 'serif' | 'mono';
+  fontSize?: number;
+  animation?: 'none' | 'float' | 'pulse' | 'fade-in' | 'slide-up' | 'glow';
+  locked?: boolean;
+  hidden?: boolean;
+  groupId?: string;
+  text?: string;
+  emoji?: string;
+  mediaUrl?: string;
+  prompt?: string;
+  optionA?: string;
+  optionB?: string;
+  sliderValue?: number;
+  sliderEmoji?: string;
+  targetTime?: string;
+  url?: string;
+  label?: string;
+  musicTitle?: string;
+  musicArtist?: string;
+  musicAlbumArt?: string;
+  musicLyrics?: string;
+  musicProgress?: number;
+  volumeLevel?: number;
+}
 
 export interface RelationshipLink {
   targetCharacterId: string;
@@ -140,6 +251,8 @@ export interface PanelStyleSettings {
   statusBarVolte?: boolean;
   statusBarDnd?: boolean;
   statusBarPhoneTop?: StatusBarPhoneTop;
+  statusBarCarrier?: string;
+  statusBarDeviceName?: string;
   backBadge: string;
   typingCharacterId: string;
   unsentDraft: string;
@@ -151,9 +264,47 @@ export interface PanelStyleSettings {
   shadowLevel: 'none' | 'soft' | 'elevated';
   blurIntensity: number;
   notificationBanner: NotificationBanner;
+  // Enhanced canvas/panel transforms & FX (stored inside style for Firestore compatibility)
+  rotation?: number;
+  height?: number;
+  zIndex?: number;
+  groupId?: string;
+  panelBlur?: number;
+  backgroundGradient?: string;
+  animation?: 'none' | 'float' | 'pulse' | 'fade-in' | 'slide-up' | 'glow';
+  shadowColor?: string;
+  componentStyles?: Record<string, ComponentTransformStyle>;
+}
+
+export interface NotificationItem {
+  id: string;
+  app: string;
+  title: string;
+  body: string;
+  time: string;
+  icon?: string;
+  appIconBg?: string;
+  imageUrl?: string;
+  progress?: number;
+  buttons?: string[];
+  replyPlaceholder?: string;
+  quickReplies?: string[];
+  silent?: boolean;
+  priority?: boolean;
+  groupedCount?: number;
+  calendarDate?: string;
+  calendarTime?: string;
+  calendarLocation?: string;
+  subItems?: { id: string; title: string; body: string; time: string }[];
+  senderName?: string;
 }
 
 export interface PanelPayload {
+  // Interactive overlay elements (draggable, resizable, rotatable, layered)
+  overlayElements?: OverlayElement[];
+  // Per-template customizable UI labels (buttons, tabs, headers, badges, counters)
+  uiLabels?: Record<string, string>;
+
   // Chat thread shared payload
   povCharacterId: string;
   headerCharacterId: string;
@@ -201,14 +352,59 @@ export interface PanelPayload {
 
   // Story & Live payload (also powers IG Instant)
   storyCharacterId: string;
+  storyVersion?: 'classic' | 'minimal' | 'pov';
+  storyHeaderAlign?: 'left' | 'center' | 'right';
+  storyShowAvatar?: boolean;
+  storyShowUsername?: boolean;
+  storyShowTimestamp?: boolean;
+  storyShowMedia?: boolean;
+  storyShowText?: boolean;
+  storyShowMusicSticker?: boolean;
+  storyShowStickers?: boolean;
+  storyShowProgressBar?: boolean;
+  storyShowChrome?: boolean;
+  storyMediaType?: 'image' | 'video' | 'color';
+  storyBgColor?: string;
+  storyVideoUrl?: string;
   storyMediaUrl: string;
   storyCaption: string;
   storyMusicTrack: string;
+  storyMusicArtist?: string;
+  storyMusicAlbumArt?: string;
+  storyMusicProgress?: number;
+  storyMusicDuration?: string;
+  storyLyrics?: string;
+  storyVolume?: number;
+  storyLocation?: string;
+  storyMentions?: string;
+  storyHashtags?: string;
+  storyLinkLabel?: string;
+  storyLinkUrl?: string;
+  storyCountdownTitle?: string;
+  storyCountdownTime?: string;
+  storyEmojiSliderPrompt?: string;
+  storyEmojiSliderEmoji?: string;
+  storyEmojiSliderValue?: number;
   storyStickerType: 'none' | 'poll' | 'question' | 'countdown' | 'slider';
   storyStickerPrompt: string;
   storyStickerOptionA: string;
   storyStickerOptionB: string;
   storyViewCount: string;
+  storyLikesCount?: string;
+  storyCommentsCount?: string;
+  storySharesCount?: string;
+  storyPrivacyLabel?: string;
+  storyProgressSegments?: number;
+  storyActiveSegment?: number;
+  storyViewers?: {
+    id: string;
+    characterId?: string;
+    name: string;
+    username?: string;
+    avatarUrl?: string;
+    reaction?: string;
+    time: string;
+  }[];
   storyCloseFriends?: boolean;
   storyInstantMode?: 'view-once' | 'allow-replay' | 'keep-in-chat';
   storyTimestamp?: string;
@@ -226,6 +422,59 @@ export interface PanelPayload {
   liveViewerCount: string;
   livePinnedComment: string;
 
+  // Notes category payload
+  noteVersion?: 'classic' | 'minimal' | 'pov';
+  noteHeaderAlign?: 'left' | 'center' | 'right';
+  noteShowAvatar?: boolean;
+  noteShowUsername?: boolean;
+  noteShowTimestamp?: boolean;
+  noteShowText?: boolean;
+  noteShowMusicBadge?: boolean;
+  noteShowAudience?: boolean;
+  noteShowEmoji?: boolean;
+  noteShowMood?: boolean;
+  noteTimestamp?: string;
+  noteEntries?: {
+    id: string;
+    characterId?: string;
+    username?: string;
+    avatarUrl?: string;
+    timestamp?: string;
+    content: string;
+    audienceLabel?: string;
+    musicTitle?: string;
+    musicArtist?: string;
+    musicAlbumArt?: string;
+    mood?: string;
+    emoji?: string;
+    bgColor?: string;
+    showAvatar?: boolean;
+    showUsername?: boolean;
+    showTimestamp?: boolean;
+    showMusicBadge?: boolean;
+    showAudience?: boolean;
+  }[];
+  noteBgColor?: string;
+  noteGradient?: string;
+  noteEmoji?: string;
+  noteMood?: string;
+  noteVisibility?: string;
+  noteExpiresIn?: string;
+  noteMentions?: string;
+  noteHashtags?: string;
+  noteMusicTitle?: string;
+  noteMusicArtist?: string;
+  noteMusicAlbumArt?: string;
+  noteMusicProgress?: number;
+  noteMusicTimestamp?: string;
+  noteMusicDuration?: string;
+  noteMusicLyrics?: string;
+  noteLikesCount?: string;
+  noteCommentsCount?: string;
+  noteDiscordStatus?: 'online' | 'idle' | 'dnd' | 'invisible';
+  noteMediaUrl?: string;
+  noteReplies?: { id: string; characterId?: string; author: string; text: string; time: string }[];
+
   // Call payload
   callCharacterId: string;
   callType: 'audio' | 'video';
@@ -239,7 +488,20 @@ export interface PanelPayload {
   lockDate: string;
   batteryPercent: number;
   carrierName: string;
-  notifications: { id: string; app: string; title: string; body: string; time: string }[];
+  deviceName?: string;
+  lockWidgets?: { id: string; label: string; value: string; icon?: string }[];
+  alarmLabel?: string;
+  timerRemaining?: string;
+  timerLabel?: string;
+  focusName?: string;
+  focusColor?: string;
+  pinDigits?: string;
+  patternSequence?: number[];
+  chargingWattage?: string;
+  chargingEta?: string;
+  liveActivities?: { id: string; app: string; title: string; subtitle: string; progress: number; badge: string }[];
+  quickToggles?: { id: string; label: string; active: boolean; sub?: string }[];
+  notifications: NotificationItem[];
 
   // Narration & Notes payload
   noteTitle: string;
@@ -272,8 +534,35 @@ export interface PanelPayload {
   mediaAlbumArt: string;
   mediaProgress: number;
   mediaDuration: string;
+  mediaElapsed?: string;
+  mediaSubtitle?: string;
+  mediaHost?: string;
+  mediaSpeed?: string;
+  mediaVolume?: number;
+  mediaDeviceOutput?: string;
+  mediaViews?: string;
+  mediaLikes?: string;
+  mediaChapters?: { id: string; title: string; time: string }[];
+  mediaGalleryImages?: { id: string; url: string; caption: string; date: string }[];
+  mediaCameraMode?: 'PHOTO' | 'VIDEO' | 'PORTRAIT' | 'CINEMATIC' | 'PANO';
+  mediaCameraZoom?: string;
+  mediaCameraFlash?: boolean;
+  mediaReelLikes?: string;
+  mediaReelComments?: string;
+  mediaReelShares?: string;
+  mediaLiveChat?: { id: string; user: string; text: string }[];
+  mediaTracks?: { id: string; num: string; title: string; duration: string; plays?: string }[];
+
   searchQuery: string;
   searchResults: { id: string; title: string; url: string; snippet: string }[];
+  browserUrl?: string;
+  browserTitle?: string;
+  browserPageBody?: string;
+  browserTabs?: { id: string; title: string; url: string; active?: boolean }[];
+  browserBookmarks?: { id: string; label: string; url: string; color?: string }[];
+  browserSuggestions?: string[];
+  browserDownloads?: { id: string; filename: string; size: string; progress: number; status: string }[];
+  browserHistory?: { id: string; title: string; url: string; time: string }[];
 }
 
 export interface Panel {

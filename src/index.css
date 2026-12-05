@@ -200,6 +200,41 @@
   animation: auSheetUp 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes auPanelFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes auPanelPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.015); }
+}
+
+@keyframes auPanelGlow {
+  0%, 100% { box-shadow: 0 0 18px rgba(56, 189, 248, 0.22); }
+  50% { box-shadow: 0 0 34px rgba(56, 189, 248, 0.55); }
+}
+
+.au-anim-float {
+  animation: auPanelFloat 3.6s ease-in-out infinite;
+}
+
+.au-anim-pulse {
+  animation: auPanelPulse 2.4s ease-in-out infinite;
+}
+
+.au-anim-fade-in {
+  animation: auFadeIn 450ms ease-out both;
+}
+
+.au-anim-slide-up {
+  animation: auSheetUp 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.au-anim-glow {
+  animation: auPanelGlow 2.8s ease-in-out infinite;
+}
+
 .au-sheet-down {
   animation: auSheetDown 180ms cubic-bezier(0.4, 0, 1, 1) both;
 }

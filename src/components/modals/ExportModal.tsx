@@ -5,6 +5,7 @@ import { jsPDF } from 'jspdf';
 import { Download, Loader2, X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { Project } from '../../types/studio';
+import { PanelRenderer } from '../templates/PanelRenderer';
 
 type ExportFormat = 'png' | 'jpg' | 'webp' | 'pdf' | 'zip' | 'json';
 type PhotoBackgroundChoice = 'white' | 'black' | 'auto' | 'transparent';
@@ -61,7 +62,9 @@ export function ExportModal({ project }: { project: Project }) {
     slideIndex?: number,
     totalSlides?: number
   ): Promise<string> => {
-    const el = document.getElementById(`export-panel-${panelId}`);
+    const el =
+      document.getElementById(`export-stage-${panelId}`) ||
+      document.getElementById(`export-panel-${panelId}`);
     if (!el) throw new Error('Panel element not visible on canvas. Switch out of hidden state to export.');
     const panelObj = project.panels.find((p) => p.id === panelId);
     const isDarkPanel = panelObj?.appearance === 'dark';
@@ -78,9 +81,22 @@ export function ExportModal({ project }: { project: Project }) {
           ? '#090D16'
           : '#FFFFFF';
 
+    const captureWidth = Math.ceil(
+      el.scrollWidth || el.getBoundingClientRect().width || panelObj?.width || 420
+    );
+    const captureHeight = Math.max(
+      Math.ceil(el.scrollHeight || 0),
+      Math.ceil(el.getBoundingClientRect().height || 0)
+    );
+
     const rawPng = await toPng(el, {
       pixelRatio: scale,
       backgroundColor: captureBg,
+      width: captureWidth,
+      height: captureHeight,
+      style: {
+        maxHeight: 'none',
+      },
     });
 
     const img = new Image();
@@ -540,6 +556,25 @@ export function ExportModal({ project }: { project: Project }) {
           {exporting ? 'Rendering...' : `Export ${format.toUpperCase()}`}
         </button>
       </div>
+
+      {/* Offscreen non-editable staging container so POV Story/Notes auto-expand without zoom or edit chrome */}
+      {format !== 'json' && targetPanels.length > 0 && (
+        <div
+          aria-hidden="true"
+          className="fixed left-[-100000px] top-0 pointer-events-none flex flex-col items-start gap-6 -z-10"
+        >
+          {targetPanels.map((p) => (
+            <div key={p.id} className="shrink-0" style={{ width: p.width }}>
+              <PanelRenderer
+                panel={p}
+                characters={project.characters}
+                idAttr={`export-stage-${p.id}`}
+                editable={false}
+              />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

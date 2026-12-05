@@ -29,6 +29,7 @@ import {
   getTextSizeClass,
   IosStatusBar,
 } from './sharedPrimitives';
+import { EditableImage, LiveText, LiveUiLabel, useLiveEdit } from './LiveEditContext';
 
 const CHAT_SKIN_THEMES: Record<
   string,
@@ -82,10 +83,12 @@ function VoiceMessageContent({
   msgId,
   duration,
   isLightText,
+  onCommitDuration,
 }: {
   msgId: string;
   duration?: string;
   isLightText: boolean;
+  onCommitDuration?: (val: string) => void;
 }) {
   const totalSeconds = parseVoiceDurationSeconds(duration);
   const formatted = formatVoiceSeconds(totalSeconds);
@@ -116,7 +119,11 @@ function VoiceMessageContent({
         })}
       </div>
       <span className="text-[11px] opacity-85 tabular-nums shrink-0 pl-0.5">
-        {formatted}
+        {onCommitDuration ? (
+          <LiveText value={duration || formatted} onCommit={onCommitDuration} />
+        ) : (
+          formatted
+        )}
       </span>
     </div>
   );
@@ -163,9 +170,13 @@ function getCallIcon(
 function CallEventBubble({
   msg,
   isLightText,
+  onCommitTitle,
+  onCommitSubtitle,
 }: {
   msg: ChatMessage;
   isLightText: boolean;
+  onCommitTitle?: (val: string) => void;
+  onCommitSubtitle?: (val: string) => void;
 }) {
   const kind: 'audio-call' | 'video-call' =
     msg.eventKind === 'video-call' ? 'video-call' : 'audio-call';
@@ -197,10 +208,12 @@ function CallEventBubble({
         {getCallIcon(kind, status, 'w-4 h-4 shrink-0')}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="font-semibold text-[13.5px] leading-tight truncate">{title}</div>
+        <div className="font-semibold text-[13.5px] leading-tight truncate">
+          {onCommitTitle ? <LiveText value={title} onCommit={onCommitTitle} /> : title}
+        </div>
         {subtitle && (
           <div className="text-[11.5px] opacity-80 leading-tight mt-0.5 tabular-nums truncate">
-            {subtitle}
+            {onCommitSubtitle ? <LiveText value={subtitle} onCommit={onCommitSubtitle} /> : subtitle}
           </div>
         )}
       </div>
@@ -216,11 +229,18 @@ export function ChatRenderer({
   characters: Character[];
 }) {
   const { payload, style, skin } = panel;
+  const { onUpdatePayload, onUpdateStyle, onUpdateCharacter } = useLiveEdit();
   const isDark = panel.appearance === 'dark';
   const theme = CHAT_SKIN_THEMES[skin] || CHAT_SKIN_THEMES.imessage;
   const isGlass = style.designVariant === 'ios-glass' || skin === 'imessage-glass';
   const isDiscontinued = style.designVariant === 'discontinued';
   const textSizeClass = getTextSizeClass(style.textSize);
+
+  const commitMsg = (msgId: string, patch: Partial<ChatMessage>) => {
+    onUpdatePayload({
+      messages: payload.messages.map((m) => (m.id === msgId ? { ...m, ...patch } : m)),
+    });
+  };
 
   const povId = payload.povCharacterId || characters[0]?.id;
   const explicitHeader = characters.find((c) => c.id === payload.headerCharacterId);
@@ -289,11 +309,22 @@ export function ChatRenderer({
               className={`w-4 h-4 shrink-0 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
               strokeWidth={1.85}
             />
-            <span className="font-semibold text-[15px] leading-tight truncate">{headerTitle}</span>
+            <LiveText
+              componentId="chat-discord-title"
+              value={headerTitle}
+              onCommit={(val) =>
+                payload.threadType === 'group'
+                  ? onUpdatePayload({ groupName: val })
+                  : onUpdatePayload({ contactNameOverride: val })
+              }
+              className="font-semibold text-[15px] leading-tight truncate"
+            />
             {style.backBadge && (
-              <span className="ml-1 px-1.5 py-[1px] rounded-full bg-[#5865F2] text-white text-[10.5px] font-semibold tabular-nums shrink-0">
-                {style.backBadge}
-              </span>
+              <LiveText
+                value={style.backBadge}
+                onCommit={(val) => onUpdateStyle({ backBadge: val })}
+                className="ml-1 px-1.5 py-[1px] rounded-full bg-[#5865F2] text-white text-[10.5px] font-semibold tabular-nums shrink-0"
+              />
             )}
           </div>
           <div
@@ -338,20 +369,33 @@ export function ChatRenderer({
                     </div>
                     <div className="min-w-0 flex-1 text-[13px] leading-snug">
                       <span className="font-semibold">
-                        {caller?.platformUsernames?.discord?.trim() || caller?.name || 'User'}
+                        <LiveText
+                          value={caller?.platformUsernames?.discord?.trim() || caller?.name || 'User'}
+                          onCommit={(val) => caller && onUpdateCharacter(caller.id, { name: val })}
+                        />
                       </span>{' '}
                       <span className={isDark ? 'text-slate-300' : 'text-slate-600'}>
-                        — {label}
-                        {duration ? ` (${duration})` : ''}
+                        —{' '}
+                        <LiveText value={label} onCommit={(val) => commitMsg(msg.id, { text: val })} />
+                        {duration ? (
+                          <>
+                            {' ('}
+                            <LiveText
+                              value={duration}
+                              onCommit={(val) => commitMsg(msg.id, { callDuration: val })}
+                            />
+                            {')'}
+                          </>
+                        ) : null}
                       </span>
                       {msg.timestamp && (
-                        <span
+                        <LiveText
+                          value={msg.timestamp}
+                          onCommit={(val) => commitMsg(msg.id, { timestamp: val })}
                           className={`ml-2 text-[11px] tabular-nums ${
                             isDark ? 'text-slate-400' : 'text-slate-500'
                           }`}
-                        >
-                          {msg.timestamp}
-                        </span>
+                        />
                       )}
                     </div>
                   </div>
@@ -362,13 +406,13 @@ export function ChatRenderer({
                   <div
                     className={`h-px flex-1 ${isDark ? 'bg-white/[0.08]' : 'bg-slate-200/90'}`}
                   />
-                  <span
+                  <LiveText
+                    value={msg.text}
+                    onCommit={(val) => commitMsg(msg.id, { text: val })}
                     className={`text-[11.5px] font-medium tabular-nums ${
                       isDark ? 'text-slate-400' : 'text-slate-500'
                     }`}
-                  >
-                    {msg.text}
-                  </span>
+                  />
                   <div
                     className={`h-px flex-1 ${isDark ? 'bg-white/[0.08]' : 'bg-slate-200/90'}`}
                   />
@@ -409,15 +453,18 @@ export function ChatRenderer({
                           color: sender?.colorTheme || (isDark ? '#F8FAFC' : '#0F172A'),
                         }}
                       >
-                        {sender?.platformUsernames?.discord?.trim() || sender?.name || 'User'}
+                        <LiveText
+                          value={sender?.platformUsernames?.discord?.trim() || sender?.name || 'User'}
+                          onCommit={(val) => sender && onUpdateCharacter(sender.id, { name: val })}
+                        />
                       </span>
-                      <span
+                      <LiveText
+                        value={msg.timestamp || 'Today at 12:22 PM'}
+                        onCommit={(val) => commitMsg(msg.id, { timestamp: val })}
                         className={`text-[11px] tabular-nums ${
                           isDark ? 'text-slate-400' : 'text-slate-500'
                         }`}
-                      >
-                        {msg.timestamp || 'Today at 12:22 PM'}
-                      </span>
+                      />
                     </div>
                   )}
                   {msg.replyPreviewText && (
@@ -428,16 +475,20 @@ export function ChatRenderer({
                           : 'bg-slate-100 border-slate-200/80 text-slate-600'
                       }`}
                     >
-                      {msg.replyPreviewText}
+                      <LiveText
+                        value={msg.replyPreviewText}
+                        onCommit={(val) => commitMsg(msg.id, { replyPreviewText: val })}
+                      />
                     </div>
                   )}
                   {isPhotoMessage ? (
                     <>
-                      <img
+                      <EditableImage
                         src={msg.mediaUrl}
                         alt="attachment"
-                        referrerPolicy="no-referrer"
-                        className="mt-1 block max-w-[240px] w-auto h-auto max-h-72 rounded-2xl border-0 outline-none shadow-none bg-transparent p-0"
+                        onChangeUrl={(url) => commitMsg(msg.id, { mediaUrl: url })}
+                        className="mt-1 max-w-[240px] rounded-2xl overflow-hidden"
+                        imgClassName="block max-w-[240px] w-auto h-auto max-h-72 rounded-2xl"
                       />
                       {captionText && (
                         <p
@@ -446,7 +497,11 @@ export function ChatRenderer({
                           }`}
                           style={customBg ? { backgroundColor: `${customBg}2E` } : undefined}
                         >
-                          {msg.text}
+                          <LiveText
+                            value={msg.text}
+                            onCommit={(val) => commitMsg(msg.id, { text: val })}
+                            multiline
+                          />
                         </p>
                       )}
                     </>
@@ -462,11 +517,17 @@ export function ChatRenderer({
                         msgId={msg.id}
                         duration={msg.voiceDuration}
                         isLightText={isDark}
+                        onCommitDuration={(val) => commitMsg(msg.id, { voiceDuration: val })}
                       />
                     </div>
                   ) : (
                     <p className={`${textSizeClass} whitespace-pre-wrap break-words max-w-full`}>
-                      {msg.text}
+                      <LiveText
+                        componentId={`msg-${msg.id}`}
+                        value={msg.text}
+                        onCommit={(val) => commitMsg(msg.id, { text: val })}
+                        multiline
+                      />
                     </p>
                   )}
                   {msg.reaction && (
@@ -494,9 +555,17 @@ export function ChatRenderer({
           {style.typingCharacterId && (
             <p className={`text-[12px] pl-12 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
               <span className="font-semibold">
-                {characters.find((c) => c.id === style.typingCharacterId)?.name || 'Someone'}
+                {(() => {
+                  const tc = characters.find((c) => c.id === style.typingCharacterId);
+                  return (
+                    <LiveText
+                      value={tc?.name || 'Someone'}
+                      onCommit={(val) => tc && onUpdateCharacter(tc.id, { name: val })}
+                    />
+                  );
+                })()}
               </span>{' '}
-              is typing...
+              <LiveUiLabel labelKey="chatTyping" fallback="is typing..." />
             </p>
           )}
         </div>
@@ -522,7 +591,11 @@ export function ChatRenderer({
                 }`}
               >
                 <span className={`truncate min-w-0 ${style.unsentDraft ? '' : 'opacity-60'}`}>
-                  {style.unsentDraft || `Message #${headerTitle}`}
+                  <LiveText
+                    componentId="chat-discord-draft"
+                    value={style.unsentDraft || `Message #${headerTitle}`}
+                    onCommit={(val) => onUpdateStyle({ unsentDraft: val })}
+                  />
                 </span>
                 <div className={`flex items-center gap-2 shrink-0 ${isDark ? 'text-slate-300' : 'text-slate-500'}`}>
                   <DiscordGamepadSvg className="w-4 h-4 shrink-0 opacity-75" />
@@ -636,9 +709,11 @@ export function ChatRenderer({
             <div className="flex items-center gap-1 text-[#007AFF] flex-1 min-w-0">
               <ChevronLeft className="w-5 h-5 -ml-1 shrink-0" strokeWidth={1.85} />
               {style.backBadge && (
-                <span className="text-[11px] font-semibold bg-[#007AFF] text-white px-1.5 py-[1px] min-w-[18px] text-center rounded-full leading-tight tabular-nums shrink-0">
-                  {style.backBadge}
-                </span>
+                <LiveText
+                  value={style.backBadge}
+                  onCommit={(val) => onUpdateStyle({ backBadge: val })}
+                  className="text-[11px] font-semibold bg-[#007AFF] text-white px-1.5 py-[1px] min-w-[18px] text-center rounded-full leading-tight tabular-nums shrink-0"
+                />
               )}
             </div>
             <div className="flex flex-col items-center justify-center min-w-0 max-w-[60%]">
@@ -648,9 +723,16 @@ export function ChatRenderer({
                 <AvatarCircle character={headerChar} size={36} />
               )}
               <div className="flex items-center gap-0.5 mt-1 max-w-full">
-                <span className="text-[13px] font-semibold tracking-tight leading-tight truncate">
-                  {headerTitle}
-                </span>
+                <LiveText
+                  componentId="chat-im-title"
+                  value={headerTitle}
+                  onCommit={(val) =>
+                    payload.threadType === 'group'
+                      ? onUpdatePayload({ groupName: val })
+                      : onUpdatePayload({ contactNameOverride: val })
+                  }
+                  className="text-[13px] font-semibold tracking-tight leading-tight truncate"
+                />
                 <ChevronRight
                   className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-white/55' : 'text-slate-500'}`}
                   strokeWidth={1.85}
@@ -672,13 +754,13 @@ export function ChatRenderer({
                   strokeWidth={1.85}
                 />
                 {style.backBadge && (
-                  <span
+                  <LiveText
+                    value={style.backBadge}
+                    onCommit={(val) => onUpdateStyle({ backBadge: val })}
                     className={`text-[10.5px] font-semibold px-1.5 py-[1px] rounded-full tabular-nums ${
                       isDark ? 'bg-white/15 text-white' : 'bg-slate-200 text-slate-800'
                     }`}
-                  >
-                    {style.backBadge}
-                  </span>
+                  />
                 )}
               </div>
               {payload.threadType === 'group' && payload.groupAvatarUrl ? (
@@ -688,7 +770,15 @@ export function ChatRenderer({
               )}
               <div className="min-w-0 flex-1">
                 <div className="text-[14.5px] font-semibold leading-snug truncate">
-                  {headerTitle}
+                  <LiveText
+                    componentId="chat-header-title"
+                    value={headerTitle}
+                    onCommit={(val) =>
+                      payload.threadType === 'group'
+                        ? onUpdatePayload({ groupName: val })
+                        : onUpdatePayload({ contactNameOverride: val })
+                    }
+                  />
                 </div>
                 <div
                   className={`text-[11.5px] leading-tight truncate ${
@@ -696,11 +786,35 @@ export function ChatRenderer({
                   }`}
                 >
                   {payload.threadType === 'direct' &&
-                  (skin === 'instagram-dm' || skin === 'tiktok-dm' || skin === 'telegram')
-                    ? `@${getCharacterHandle(headerChar, skin)}${
-                        headerChar?.status ? ` · ${headerChar.status}` : ''
-                      }`
-                    : headerChar?.status || 'Active now'}
+                  (skin === 'instagram-dm' || skin === 'tiktok-dm' || skin === 'telegram') ? (
+                    <>
+                      @
+                      <LiveText
+                        value={getCharacterHandle(headerChar, skin)}
+                        onCommit={(val) =>
+                          headerChar && onUpdateCharacter(headerChar.id, { username: val })
+                        }
+                      />
+                      {headerChar?.status ? (
+                        <>
+                          {' · '}
+                          <LiveText
+                            value={headerChar.status}
+                            onCommit={(val) =>
+                              headerChar && onUpdateCharacter(headerChar.id, { status: val })
+                            }
+                          />
+                        </>
+                      ) : null}
+                    </>
+                  ) : (
+                    <LiveText
+                      value={headerChar?.status || 'Active now'}
+                      onCommit={(val) =>
+                        headerChar && onUpdateCharacter(headerChar.id, { status: val })
+                      }
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -748,7 +862,10 @@ export function ChatRenderer({
                         }`
                   }
                 >
-                  {msg.text}
+                  <LiveText
+                    value={msg.text}
+                    onCommit={(val) => commitMsg(msg.id, { text: val })}
+                  />
                 </span>
               </div>
             );
@@ -819,7 +936,10 @@ export function ChatRenderer({
                     isDark ? 'text-slate-300/80' : 'text-slate-600'
                   }`}
                 >
-                  {sender?.name || 'Member'}
+                  <LiveText
+                    value={sender?.name || 'Member'}
+                    onCommit={(val) => sender && onUpdateCharacter(sender.id, { name: val })}
+                  />
                 </div>
               )}
 
@@ -835,13 +955,13 @@ export function ChatRenderer({
                 )}
 
                 {isSent && showSideTimestamp && (
-                  <span
+                  <LiveText
+                    value={msg.timestamp || ''}
+                    onCommit={(val) => commitMsg(msg.id, { timestamp: val })}
                     className={`text-[10px] tabular-nums shrink-0 pb-0.5 ${
                       isDark ? 'text-slate-400' : 'text-slate-600'
                     }`}
-                  >
-                    {msg.timestamp}
-                  </span>
+                  />
                 )}
 
                 {(() => {
@@ -863,7 +983,10 @@ export function ChatRenderer({
                                 : 'bg-slate-200/80 text-slate-700'
                             }`}
                           >
-                            {msg.replyPreviewText}
+                            <LiveText
+                              value={msg.replyPreviewText}
+                              onCommit={(val) => commitMsg(msg.id, { replyPreviewText: val })}
+                            />
                           </div>
                         )}
 
@@ -872,11 +995,12 @@ export function ChatRenderer({
                             msg.reaction ? 'mt-2' : ''
                           }`}
                         >
-                          <img
+                          <EditableImage
                             src={msg.mediaUrl}
                             alt="Media"
-                            referrerPolicy="no-referrer"
-                            className="block max-w-full w-auto h-auto max-h-72 rounded-[16px] border-0 outline-none shadow-none bg-transparent p-0"
+                            onChangeUrl={(url) => commitMsg(msg.id, { mediaUrl: url })}
+                            className="rounded-[16px] overflow-hidden max-w-full"
+                            imgClassName="block max-w-full w-auto h-auto max-h-72 rounded-[16px]"
                           />
                           {msg.reaction && (
                             <div
@@ -894,10 +1018,20 @@ export function ChatRenderer({
                             className={`relative mt-1 max-w-full px-3.5 py-2 ${radiusClass} ${textSizeClass}`}
                             style={{ ...glassStyle, color: bubbleFg }}
                           >
-                            <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                            <p className="whitespace-pre-wrap break-words">
+                              <LiveText
+                                componentId={`msg-${msg.id}`}
+                                value={msg.text}
+                                onCommit={(val) => commitMsg(msg.id, { text: val })}
+                                multiline
+                              />
+                            </p>
                             {(skin === 'whatsapp' || skin === 'telegram') && isSent && (
                               <span className="inline-flex items-center gap-0.5 ml-2 text-[10.5px] opacity-75 align-bottom tabular-nums">
-                                <span>{msg.timestamp || '12:22'}</span>
+                                <LiveText
+                                  value={msg.timestamp || '12:22'}
+                                  onCommit={(val) => commitMsg(msg.id, { timestamp: val })}
+                                />
                                 {msg.status === 'read' || msg.status === 'seen' ? (
                                   <CheckCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" strokeWidth={1.85} />
                                 ) : (
@@ -914,7 +1048,10 @@ export function ChatRenderer({
                                 isDark ? 'text-slate-300' : 'text-slate-600'
                               }`}
                             >
-                              <span>{msg.timestamp || '12:22'}</span>
+                              <LiveText
+                                value={msg.timestamp || '12:22'}
+                                onCommit={(val) => commitMsg(msg.id, { timestamp: val })}
+                              />
                               {msg.status === 'read' || msg.status === 'seen' ? (
                                 <CheckCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" strokeWidth={1.85} />
                               ) : (
@@ -942,7 +1079,10 @@ export function ChatRenderer({
                               : 'bg-slate-900/[0.06] text-slate-700'
                           }`}
                         >
-                          {msg.replyPreviewText}
+                          <LiveText
+                            value={msg.replyPreviewText}
+                            onCommit={(val) => commitMsg(msg.id, { replyPreviewText: val })}
+                          />
                         </div>
                       )}
 
@@ -950,15 +1090,25 @@ export function ChatRenderer({
                         <CallEventBubble
                           msg={msg}
                           isLightText={bubbleFg === '#FFFFFF'}
+                          onCommitTitle={(val) => commitMsg(msg.id, { text: val })}
+                          onCommitSubtitle={(val) => commitMsg(msg.id, { callDuration: val })}
                         />
                       ) : msg.type === 'voice' ? (
                         <VoiceMessageContent
                           msgId={msg.id}
                           duration={msg.voiceDuration}
                           isLightText={bubbleFg === '#FFFFFF'}
+                          onCommitDuration={(val) => commitMsg(msg.id, { voiceDuration: val })}
                         />
                       ) : (
-                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                        <p className="whitespace-pre-wrap break-words">
+                          <LiveText
+                            componentId={`msg-${msg.id}`}
+                            value={msg.text}
+                            onCommit={(val) => commitMsg(msg.id, { text: val })}
+                            multiline
+                          />
+                        </p>
                       )}
 
                       {/* Read status ticks for WhatsApp/Telegram */}
@@ -970,7 +1120,10 @@ export function ChatRenderer({
                               : 'inline-flex items-center gap-0.5 ml-2 text-[10.5px] opacity-75 align-bottom'
                           }`}
                         >
-                          <span>{msg.timestamp || '12:22'}</span>
+                          <LiveText
+                            value={msg.timestamp || '12:22'}
+                            onCommit={(val) => commitMsg(msg.id, { timestamp: val })}
+                          />
                           {msg.status === 'read' || msg.status === 'seen' ? (
                             <CheckCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" strokeWidth={1.85} />
                           ) : (
@@ -994,13 +1147,13 @@ export function ChatRenderer({
                 })()}
 
                 {!isSent && showSideTimestamp && (
-                  <span
+                  <LiveText
+                    value={msg.timestamp || ''}
+                    onCommit={(val) => commitMsg(msg.id, { timestamp: val })}
                     className={`text-[10px] tabular-nums shrink-0 pb-0.5 ${
                       isDark ? 'text-slate-400' : 'text-slate-600'
                     }`}
-                  >
-                    {msg.timestamp}
-                  </span>
+                  />
                 )}
 
                 {isSent && isWeChat && (
@@ -1026,11 +1179,16 @@ export function ChatRenderer({
                         isDark ? 'text-slate-400' : 'text-slate-500'
                       }`}
                     >
-                      {msg.status === 'read'
-                        ? 'Read'
-                        : msg.status === 'seen'
-                          ? 'Seen'
-                          : 'Delivered'}
+                      <LiveUiLabel
+                        labelKey={`chatReceipt_${msg.status}`}
+                        fallback={
+                          msg.status === 'read'
+                            ? 'Read'
+                            : msg.status === 'seen'
+                              ? 'Seen'
+                              : 'Delivered'
+                        }
+                      />
                     </div>
                   )
                 )}
@@ -1067,7 +1225,10 @@ export function ChatRenderer({
         >
           {style.userBlocked ? (
             <div className="text-center py-2 text-[12.5px] text-rose-500 font-medium">
-              You blocked this contact. Unblock to send a message.
+              <LiveUiLabel
+                labelKey="chatBlockedBanner"
+                fallback="You blocked this contact. Unblock to send a message."
+              />
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -1096,7 +1257,11 @@ export function ChatRenderer({
                 }`}
               >
                 <span className={`truncate min-w-0 ${style.unsentDraft ? '' : 'opacity-50'}`}>
-                  {style.unsentDraft || theme.appLabel}
+                  <LiveText
+                    componentId="chat-draft"
+                    value={style.unsentDraft || theme.appLabel}
+                    onCommit={(val) => onUpdateStyle({ unsentDraft: val })}
+                  />
                 </span>
                 {style.unsentDraft ? (
                   <span

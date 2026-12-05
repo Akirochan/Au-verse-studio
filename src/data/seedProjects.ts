@@ -583,6 +583,14 @@ function remapPanelCharacterRefs(
           })),
         }
       : {}),
+    ...(panel.payload.noteEntries
+      ? {
+          noteEntries: panel.payload.noteEntries.map((ne) => ({
+            ...ne,
+            ...(ne.characterId ? { characterId: mapChar(ne.characterId) } : {}),
+          })),
+        }
+      : {}),
     inboxItems: (panel.payload.inboxItems || []).map((item) => ({
       ...item,
       characterId: mapChar(item.characterId),
